@@ -1,9 +1,10 @@
 // Real-world conditions: retries, double taps, quiet hours, restarts, Telegram failures,
 // bad codes and forged sign-ins.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { listOpenInvites, runSetup } from '../src/admin/setup';
 import { validateInitData } from '../src/api/auth';
 import { app } from '../src/index';
-import { MONDAY_10AM, PEOPLE, TOKEN, workId, World } from './helpers/harness';
+import { MONDAY_10AM, ORIGIN, PEOPLE, TOKEN, workId, World } from './helpers/harness';
 
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(MONDAY_10AM); });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -40,6 +41,14 @@ describe('duplicates', () => {
     await w.say('anita', TASK);
     await w.press('anita', 'Send to students');
     expect(assigned(w, 'aarav')).toHaveLength(1);
+  });
+
+  it('adds each demo school once, however often setup is run', async () => {
+    const w = await new World().setup();
+    const before = await listOpenInvites(w.env.DB);
+    await runSetup(w.env, 'seed', ORIGIN);
+    expect(await listOpenInvites(w.env.DB)).toEqual(before);
+    expect(await w.rows('SELECT id FROM schools')).toHaveLength(2);
   });
 
   it('keeps one copy of a photo sent twice and pings the teacher once', async () => {

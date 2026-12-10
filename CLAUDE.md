@@ -47,8 +47,9 @@ hand: `grep -rn "in_progress\|excused" src public`.
 **Change reminder policy:** numbers in `policy.ts`; new behaviour in `decide()`; update the README
 table and `test/reliability.test.ts`.
 
-**Another school:** the schema is already multi-school and the demo seeds two. To create one, add it
-in `seedDemo` (school, classes, coordinator and teacher invites). Add an isolation test.
+**Another school:** the schema is already multi-school and the demo seeds two. To create one, add an
+`addSchool` block in `seedDemo` (classes, coordinator and teacher invites, students), deploy, and run
+`/setup` → First time: only the new school is created. Add an isolation test.
 
 **Another quiet-hours or timezone rule:** `schools` row; logic in `src/lib/time.ts`.
 

@@ -32,16 +32,17 @@ export async function connectBot(env: Env, origin: string) {
   return { bot: me.username, url: origin };
 }
 
-async function school(db: D1Database, name: string) {
+/** Runs `fill` only the first time a school of this name appears. */
+async function addSchool(db: D1Database, name: string, fill: (schoolId: number) => Promise<void>) {
+  if (await one(db, 'SELECT id FROM schools WHERE name = ?', name)) return;
   await run(db, `INSERT OR IGNORE INTO schools (name, created_at) VALUES (?,?)`, name, nowIso());
-  return (await one<{ id: number }>(db, 'SELECT id FROM schools WHERE name = ?', name))!.id;
+  await fill((await one<{ id: number }>(db, 'SELECT id FROM schools WHERE name = ?', name))!.id);
 }
 
-/** Fictional pilot data modelled on the brief. Safe to run twice. */
+/** Fictional pilot data modelled on the brief. Safe to run again: add a school here, run
+ *  "First time" once more, and only the new one is created. */
 export async function seedDemo(db: D1Database) {
-  const exists = await one(db, `SELECT id FROM schools WHERE name = 'Greenfield Public School'`);
-  if (!exists) {
-    const green = await school(db, 'Greenfield Public School');
+  await addSchool(db, 'Greenfield Public School', async (green) => {
     const a = (await createClass(db, green, '8A'))!;
     const b = (await createClass(db, green, '8B'))!;
     await createInvite(db, { schoolId: green, kind: 'coordinator', displayName: 'Meera' });
@@ -50,13 +51,14 @@ export async function seedDemo(db: D1Database) {
     await createInvite(db, { schoolId: green, kind: 'teacher', classId: a, subject: 'Science', displayName: 'Vikram Das' });
     await addStudents(db, green, b, ['Aarav Sharma', 'Diya Reddy']);
     await addStudents(db, green, a, ['Kabir Nair']);
+  });
 
-    // A second school, to show that nothing leaks across schools.
-    const river = await school(db, 'Riverside High School');
+  // A second school, to show that nothing leaks across schools.
+  await addSchool(db, 'Riverside High School', async (river) => {
     const r = (await createClass(db, river, '8A'))!;
     await createInvite(db, { schoolId: river, kind: 'teacher', classId: r, subject: 'Maths', displayName: 'Joseph Thomas' });
     await addStudents(db, river, r, ['Neha Verma']);
-  }
+  });
 }
 
 export async function listOpenInvites(db: D1Database) {
