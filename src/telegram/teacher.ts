@@ -4,7 +4,7 @@
 
 import { many, one, run } from '../lib/db';
 import { addDays, formatWhen, localParts, resolveDeadline, type DeadlineSpec } from '../lib/time';
-import { deny, requireTeacherAssignment, requireTeacherWork, type TeachingGrant } from '../domain/access';
+import { deny, managedFilter, requireTeacherAssignment, requireTeacherWork, type TeachingGrant } from '../domain/access';
 import { createDraft, getAssignment, sameDayWorkload, updateAssignment, cancelAssignment, publishAssignment } from '../domain/assignments';
 import { composeDigest } from '../domain/digest';
 import { giveFeedback, getWork, sendTeacherNote } from '../domain/work';
@@ -29,14 +29,14 @@ function uniqueClasses(ctx: Ctx): TeachingGrant[] {
 }
 
 async function openAssignments(ctx: Ctx) {
-  const ids = uniqueClasses(ctx).map((c) => c.classId);
-  if (!ids.length) return [];
+  if (!ctx.p.teaching.length) return [];
+  const mine = managedFilter(ctx.p);
   return many<{ id: number; class_name: string; title: string; instructions: string; due_at: string }>(
     ctx.db,
     `SELECT a.id, c.name AS class_name, a.title, a.instructions, a.due_at FROM assignments a JOIN classes c ON c.id = a.class_id
-      WHERE a.class_id IN (${ids.map(() => '?').join(',')}) AND a.status = 'published' AND a.due_at > ?
+      WHERE ${mine.sql} AND a.status = 'published' AND a.due_at > ?
       ORDER BY a.due_at LIMIT 15`,
-    ...ids, new Date(ctx.now.getTime() - 3 * 86400_000).toISOString(),
+    ...mine.params, new Date(ctx.now.getTime() - 3 * 86400_000).toISOString(),
   );
 }
 
@@ -167,7 +167,9 @@ export async function createFromIntent(ctx: Ctx, intent: TeacherIntent, original
     targetIds = ids;
   }
 
-  const subject = intent.subject ?? ctx.p.teaching.find((t) => t.classId === grant!.classId)?.subject ?? null;
+  // A task is filed under a subject this teacher actually teaches there, whatever the model guessed.
+  const theirs = ctx.p.teaching.filter((t) => t.classId === grant!.classId && t.subject).map((t) => t.subject!);
+  const subject = theirs.find((s) => s.toLowerCase() === intent.subject?.toLowerCase()) ?? theirs[0] ?? intent.subject ?? null;
   const { assignment } = await createDraft(ctx.db, {
     schoolId: grant.schoolId,
     classId: grant.classId,

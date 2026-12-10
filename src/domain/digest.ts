@@ -31,7 +31,7 @@ export function digestList(t: Triage): string {
 
 export async function composeDigest(env: Env, p: Principal, now: Date = new Date(), triage?: Triage): Promise<string> {
   const classIds = teachingClassIds(p);
-  const t = triage ?? (await buildTriage(env.DB, classIds, now));
+  const t = triage ?? (await buildTriage(env.DB, p, now));
   if (!t.total) return 'No active assignments right now. Send me one to get started.';
   const list = digestList(t);
   if (!t.needsYou.length) return list;
@@ -76,7 +76,7 @@ export async function sendMorningDigests(env: Env, now: Date = new Date(), limit
     const schoolId = p.teaching[0]?.schoolId;
     if (!schoolId) continue;
     handled++;
-    const t = await buildTriage(env.DB, teachingClassIds(p), now);
+    const t = await buildTriage(env.DB, p, now);
     if (!t.needsYou.length && !t.toReview.length) {
       // Nothing to say: leave a marker so we do not re-check every minute.
       await run(env.DB, `INSERT OR IGNORE INTO outbox (school_id, user_id, kind, dedupe_key, not_before, status, created_at) VALUES (?,?,'digest',?,?,'skipped',?)`,

@@ -3,7 +3,7 @@
 // without remembering anything. The unique key on `reminders` stops repeats.
 
 import type { Env } from '../env';
-import { many, marks, nowIso } from '../lib/db';
+import { many, nowIso } from '../lib/db';
 import { log } from '../lib/log';
 import { inQuietHours } from '../lib/time';
 import { writeReminder, type ReminderWording } from '../llm/understand';
@@ -91,10 +91,10 @@ export interface ReminderLine {
   detail: string;
 }
 
-export async function runReminders(env: Env, opts: { asOf?: Date; classIds?: number[] } = {}): Promise<ReminderLine[]> {
+export async function runReminders(env: Env, opts: { asOf?: Date; only?: { sql: string; params: unknown[] } } = {}): Promise<ReminderLine[]> {
   const db = env.DB;
   const now = opts.asOf ?? new Date();
-  const classFilter = opts.classIds?.length ? `AND a.class_id IN (${marks(opts.classIds.length)})` : '';
+  const scope = opts.only ? `AND ${opts.only.sql}` : '';
   const candidates = await many<Candidate>(
     db,
     `SELECT w.id AS work_id, w.student_id, s.name AS student_name, s.user_id, u.reachable, w.status, w.delivered_at,
@@ -105,10 +105,10 @@ export async function runReminders(env: Env, opts: { asOf?: Date; classIds?: num
        JOIN students s ON s.id = w.student_id
        JOIN schools sc ON sc.id = a.school_id
        LEFT JOIN users u ON u.id = s.user_id
-      WHERE w.status NOT IN ('completed','cancelled','excused') AND a.due_at > ? ${classFilter}
+      WHERE w.status NOT IN ('completed','cancelled','excused') AND a.due_at > ? ${scope}
       ORDER BY a.due_at LIMIT 1000`,
     nowIso(new Date(now.getTime() - 7 * 24 * HOUR)),
-    ...(opts.classIds ?? []),
+    ...(opts.only?.params ?? []),
   );
   if (!candidates.length) return [];
 

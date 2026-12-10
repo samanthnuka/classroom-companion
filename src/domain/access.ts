@@ -2,7 +2,7 @@
 // API routes load a Principal and then go through these functions; nothing trusts
 // an id that arrived from a client without checking it here.
 
-import { many, one } from '../lib/db';
+import { many, marks, one } from '../lib/db';
 import { record } from '../lib/log';
 
 export interface UserRow {
@@ -155,9 +155,30 @@ export async function requireCoordinator(db: D1Database, p: Principal, schoolId:
   if (!coordinates(p, schoolId)) await deny(db, p, `school ${schoolId}`);
 }
 
+/**
+ * Teaching a class is not enough to touch every task in it: two subject teachers share
+ * 8B. A teacher manages the tasks they set, and tasks of a subject they teach in that
+ * class (so a replacement phone or a substitute keeps working). A co-teacher of another
+ * subject sees only the title and date, through the "same day" warning.
+ */
+export const manages = (p: Principal, a: { class_id: number; teacher_id: number; subject: string | null }) =>
+  p.teaching.some((t) => t.classId === a.class_id &&
+    (a.teacher_id === p.user.id || (!!t.subject && !!a.subject && t.subject.toLowerCase() === a.subject.toLowerCase())));
+
+/** The same rule as a SQL condition on an `assignments a` join, for lists. */
+export function managedFilter(p: Principal): { sql: string; params: unknown[] } {
+  const ids = teachingClassIds(p);
+  return {
+    sql: `(a.class_id IN (${marks(ids.length)}) AND (a.teacher_id = ? OR EXISTS (SELECT 1 FROM staff g
+            WHERE g.user_id = ? AND g.class_id = a.class_id AND g.role = 'teacher' AND lower(g.subject) = lower(a.subject))))`,
+    params: [...ids, p.user.id, p.user.id],
+  };
+}
+
 export async function requireTeacherAssignment(db: D1Database, p: Principal, assignmentId: number) {
-  const row = await one<{ id: number; class_id: number }>(db, 'SELECT id, class_id FROM assignments WHERE id = ?', assignmentId);
-  if (!row || !teaches(p, row.class_id)) return deny(db, p, `assignment ${assignmentId}`);
+  const row = await one<{ id: number; class_id: number; teacher_id: number; subject: string | null }>(
+    db, 'SELECT id, class_id, teacher_id, subject FROM assignments WHERE id = ?', assignmentId);
+  if (!row || !manages(p, row)) return deny(db, p, `assignment ${assignmentId}`);
   return row;
 }
 
@@ -169,12 +190,13 @@ export interface WorkScope {
   class_id: number;
   school_id: number;
   teacher_id: number;
+  subject: string | null;
 }
 
 async function loadWorkScope(db: D1Database, workId: number) {
   return one<WorkScope>(
     db,
-    `SELECT w.id, w.assignment_id, w.student_id, w.status, a.class_id, a.school_id, a.teacher_id
+    `SELECT w.id, w.assignment_id, w.student_id, w.status, a.class_id, a.school_id, a.teacher_id, a.subject
        FROM work w JOIN assignments a ON a.id = w.assignment_id
       WHERE w.id = ? AND a.status <> 'draft'`,
     workId,
@@ -183,7 +205,7 @@ async function loadWorkScope(db: D1Database, workId: number) {
 
 export async function requireTeacherWork(db: D1Database, p: Principal, workId: number): Promise<WorkScope> {
   const row = await loadWorkScope(db, workId);
-  if (!row || !teaches(p, row.class_id)) return deny(db, p, `work ${workId}`);
+  if (!row || !manages(p, row)) return deny(db, p, `work ${workId}`);
   return row;
 }
 

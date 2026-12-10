@@ -2,8 +2,9 @@
 // It separates the cases a WhatsApp group cannot: could not get it, no sign of seeing it,
 // saw it but silent, stuck, done on paper. Computed entirely by rules from stored facts.
 
-import { many, marks, nowIso } from '../lib/db';
+import { many, nowIso } from '../lib/db';
 import { formatWhen } from '../lib/time';
+import { managedFilter, type Principal } from './access';
 import { isOpen, STATUS_LABEL, type WorkStatus } from './status';
 
 export interface TriageItem {
@@ -62,8 +63,9 @@ export function reasonFor(r: Row, now: Date): { code: string; label: string; sco
   return null;
 }
 
-export async function buildTriage(db: D1Database, classIds: number[], now: Date = new Date()): Promise<Triage> {
-  if (!classIds.length) return { needsYou: [], toReview: [], onTrack: 0, total: 0 };
+export async function buildTriage(db: D1Database, p: Principal, now: Date = new Date()): Promise<Triage> {
+  if (!p.teaching.length) return { needsYou: [], toReview: [], onTrack: 0, total: 0 };
+  const mine = managedFilter(p);
   const rows = await many<Row>(
     db,
     `SELECT w.id AS work_id, w.status, w.flag, w.note, w.delivered_at, w.seen_at, w.submitted_at,
@@ -75,10 +77,10 @@ export async function buildTriage(db: D1Database, classIds: number[], now: Date 
        JOIN classes c ON c.id = a.class_id
        JOIN schools sc ON sc.id = a.school_id
        LEFT JOIN users u ON u.id = s.user_id
-      WHERE a.class_id IN (${marks(classIds.length)})
+      WHERE ${mine.sql}
         AND w.status NOT IN ('cancelled','excused')
         AND (a.due_at > ? OR w.status IN ('submitted','blocked') OR w.flag IS NOT NULL)`,
-    ...classIds,
+    ...mine.params,
     nowIso(new Date(now.getTime() - 7 * 24 * HOUR)),
   );
 

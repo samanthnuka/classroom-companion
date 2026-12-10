@@ -190,6 +190,29 @@ describe('identity and access', () => {
     expect(await w.rows('SELECT user_id FROM students WHERE name = ?', 'Aarav Sharma')).toEqual([{ user_id: null }]);
   });
 
+  it('keeps a subject teacher out of another subject, even in a shared class', async () => {
+    const w = await classroom();
+    await w.join('farah'); // English, also 8B
+    await w.say('anita', TASK);
+    await w.press('anita', 'Send to students');
+    await w.photo('aarav', 'page');
+    const [{ id }] = await w.rows<{ id: number }>('SELECT id FROM assignments');
+    const [{ id: file }] = await w.rows<{ id: number }>('SELECT id FROM submissions');
+    const work = await workId(w, 'Aarav Sharma');
+
+    expect((await w.api('farah', '/teacher/assignments')).body.assignments).toEqual([]);
+    expect((await w.api('farah', '/teacher/today')).body.total).toBe(0);
+    for (const res of [
+      await w.api('farah', `/teacher/assignments/${id}`),
+      await w.api('farah', `/teacher/assignments/${id}/cancel`, {}),
+      await w.api('farah', `/teacher/work/${work}/feedback`, { text: 'ok', decision: 'completed', requestId: 'forged-request-1' }),
+      await w.api('farah', `/submissions/${file}/file`),
+    ]) expect(res.status).toBe(404);
+    await w.tap('farah', `cxl:${id}`); // a forged button does nothing either
+    expect(await w.rows('SELECT status FROM assignments')).toEqual([{ status: 'published' }]);
+    expect((await w.api('anita', `/teacher/assignments/${id}`)).status).toBe(200);
+  });
+
   it('handles one family phone with two students', async () => {
     const w = await classroom();
     await w.say('aarav', `/start ${await w.code('kabir')}`); // sibling on the same phone

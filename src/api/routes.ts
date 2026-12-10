@@ -9,7 +9,7 @@ import { record } from '../lib/log';
 import { formatWhen, fromLocalInput, inQuietHours, toLocalInput } from '../lib/time';
 import {
   AccessDenied, deny, loadPrincipal, ownsStudent, requireClassManager, requireCoordinator, requireOwnWork,
-  requireTeacherAssignment, requireTeacherClass, requireTeacherWork, teaches, teachingClassIds, coordinates,
+  requireTeacherAssignment, requireTeacherClass, requireTeacherWork, managedFilter, manages, teachingClassIds, coordinates,
   type Principal, type UserRow,
 } from '../domain/access';
 import { cancelAssignment, createDraft, getAssignment, publishAssignment, sameDayWorkload, updateAssignment } from '../domain/assignments';
@@ -84,12 +84,12 @@ api.get('/me', (c) => {
 
 // ================================ teacher ================================
 
-api.get('/teacher/today', async (c) => c.json(await buildTriage(c.env.DB, teachingClassIds(c.get('p')))));
+api.get('/teacher/today', async (c) => c.json(await buildTriage(c.env.DB, c.get('p'))));
 
 api.get('/teacher/assignments', async (c) => {
   const p = c.get('p');
-  const ids = teachingClassIds(p);
-  if (!ids.length) return c.json({ assignments: [] });
+  if (!p.teaching.length) return c.json({ assignments: [] });
+  const mine = managedFilter(p);
   const rows = await many<any>(
     c.env.DB,
     `SELECT a.id, a.title, a.subject, a.due_at, a.status, c.name AS class_name,
@@ -101,9 +101,9 @@ api.get('/teacher/assignments', async (c) => {
             SUM(w.status = 'assigned' AND w.flag IS NOT NULL) AS replied,
             SUM(w.status IN ('acknowledged','in_progress','needs_revision')) AS active
        FROM assignments a JOIN classes c ON c.id = a.class_id LEFT JOIN work w ON w.assignment_id = a.id
-      WHERE a.class_id IN (${marks(ids.length)}) AND a.status <> 'cancelled'
+      WHERE ${mine.sql} AND a.status <> 'cancelled'
       GROUP BY a.id ORDER BY (a.status = 'draft') DESC, a.due_at DESC LIMIT 40`,
-    ...ids,
+    ...mine.params,
   );
   const tz = p.teaching[0].timezone;
   return c.json({ assignments: rows.map((r) => ({ ...r, due: formatWhen(r.due_at, tz), past: r.due_at < nowIso() })) });
@@ -264,9 +264,11 @@ api.get('/teacher/classes', async (c) => {
 });
 
 api.get('/teacher/activity', async (c) => {
-  const ids = teachingClassIds(c.get('p'));
+  const p = c.get('p');
+  const ids = teachingClassIds(p);
   if (!ids.length) return c.json({ events: [] });
-  const tz = c.get('p').teaching[0].timezone;
+  const tz = p.teaching[0].timezone;
+  const mine = managedFilter(p);
   const rows = await many<any>(
     c.env.DB,
     `SELECT e.type, e.detail, e.created_at, s.name AS student, a.title, cl.name AS class_name
@@ -274,10 +276,10 @@ api.get('/teacher/activity', async (c) => {
        LEFT JOIN students s ON s.id = e.student_id
        LEFT JOIN assignments a ON a.id = e.assignment_id
        LEFT JOIN classes cl ON cl.id = COALESCE(e.class_id, a.class_id)
-      WHERE (e.class_id IN (${marks(ids.length)}) OR a.class_id IN (${marks(ids.length)}))
+      WHERE (${mine.sql} OR (e.assignment_id IS NULL AND e.class_id IN (${marks(ids.length)})))
         AND e.type NOT IN ('access_denied')
       ORDER BY e.id DESC LIMIT 40`,
-    ...ids, ...ids,
+    ...mine.params, ...ids,
   );
   return c.json({ events: rows.map((r) => ({ type: r.type, detail: r.detail, student: r.student, title: r.title, className: r.class_name, at: formatWhen(r.created_at, tz) })) });
 });
@@ -375,12 +377,12 @@ api.post('/student/work/:id/submit', async (c) => {
 /** Files are proxied so the bot token (part of Telegram's file URL) never reaches a client. */
 api.get('/submissions/:id/file', async (c) => {
   const p = c.get('p');
-  const s = await one<{ file_id: string | null; mime: string | null; student_id: number; class_id: number }>(
+  const s = await one<{ file_id: string | null; mime: string | null; student_id: number; class_id: number; teacher_id: number; subject: string | null }>(
     c.env.DB,
-    `SELECT sub.file_id, sub.mime, w.student_id, a.class_id FROM submissions sub JOIN work w ON w.id = sub.work_id JOIN assignments a ON a.id = w.assignment_id WHERE sub.id = ?`,
+    `SELECT sub.file_id, sub.mime, w.student_id, a.class_id, a.teacher_id, a.subject FROM submissions sub JOIN work w ON w.id = sub.work_id JOIN assignments a ON a.id = w.assignment_id WHERE sub.id = ?`,
     idParam(c.req.param('id')),
   );
-  if (!s || !(teaches(p, s.class_id) || ownsStudent(p, s.student_id))) return deny(c.env.DB, p, `file ${c.req.param('id')}`);
+  if (!s || !(manages(p, s) || ownsStudent(p, s.student_id))) return deny(c.env.DB, p, `file ${c.req.param('id')}`);
   const file = s.file_id ? await downloadFile(c.env, s.file_id) : null;
   if (!file) return c.json({ error: 'The file is not available from Telegram right now. Ask the student to send it again.' }, 404);
   return new Response(file.bytes, {
@@ -502,10 +504,9 @@ api.post('/coordinator/schools/:id/settings', async (c) => {
 api.post('/demo/remind', async (c) => {
   const p = c.get('p');
   if (!demoMode(c.env)) throw new AccessDenied('demo');
-  const classIds = teachingClassIds(p);
-  if (!classIds.length) await deny(c.env.DB, p, 'run reminders');
+  if (!p.teaching.length) await deny(c.env.DB, p, 'run reminders');
   const { hours } = await body(c, z.object({ hours: z.number().refine((h) => DEMO_JUMPS.includes(h), 'Pick one of the offered times.') }));
   const asOf = new Date(Date.now() + hours * 3600_000);
-  const lines = await runReminders(c.env, { asOf, classIds });
+  const lines = await runReminders(c.env, { asOf, only: managedFilter(p) });
   return c.json({ asOf: formatWhen(asOf, p.teaching[0].timezone), lines, summary: describeRun(lines) });
 });
