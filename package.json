@@ -1,0 +1,30 @@
+{
+  "name": "classroom-companion",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Telegram bot + Mini App that tells a teacher who to talk to tomorrow, and why.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "wrangler dev --test-scheduled",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "e2e": "node scripts/e2e-local.mjs",
+    "eval": "tsx evals/run.ts"
+  },
+  "dependencies": {
+    "hono": "^5.0.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261209.1",
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.173.1"
+  }
+}

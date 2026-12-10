@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "classroom-companion",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-09-01",
+  // The Mini App is static files in ./public; every other path goes to the Worker.
+  "assets": { "directory": "./public", "binding": "ASSETS" },
+  // No database_id on purpose: Wrangler creates the D1 database on first deploy.
+  "d1_databases": [{ "binding": "DB", "database_name": "classroom-companion" }],
+  // Delivery + reminder job, every minute. All its state is in D1, so restarts lose nothing.
+  "triggers": { "crons": ["* * * * *"] },
+  "observability": { "enabled": true },
+  // Keep variables set in the Cloudflare dashboard across deploys.
+  "keep_vars": true
+}
