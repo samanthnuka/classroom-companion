@@ -33,6 +33,15 @@ describe('duplicates', () => {
     expect(assigned(w, 'aarav')).toHaveLength(1);
   });
 
+  it('sends what a request queued before that request ends, as the clock moves during it', async () => {
+    const w = await classroom();
+    const prepare = w.env.DB.prepare.bind(w.env.DB);
+    w.env.DB.prepare = (sql: string) => { vi.setSystemTime(Date.now() + 5); return prepare(sql); };
+    await w.say('anita', TASK);
+    await w.press('anita', 'Send to students');
+    expect(assigned(w, 'aarav')).toHaveLength(1);
+  });
+
   it('keeps one copy of a photo sent twice and pings the teacher once', async () => {
     const w = await classroom();
     await w.say('anita', TASK);

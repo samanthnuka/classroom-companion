@@ -4,7 +4,7 @@
 import { many, marks, nowIso, one, run } from '../lib/db';
 import { record } from '../lib/log';
 import { localDayKey } from '../lib/time';
-import { enqueue } from '../messaging/outbox';
+import { ASAP, enqueue } from '../messaging/outbox';
 import { OPEN_STATUSES } from './status';
 
 export interface Assignment {
@@ -96,7 +96,7 @@ export async function queueAssignmentMessages(db: D1Database, where: string, ...
        JOIN assignments a ON a.id = w.assignment_id
        JOIN students s ON s.id = w.student_id
       WHERE a.status = 'published' AND s.user_id IS NOT NULL AND w.status IN (${marks(OPEN_STATUSES.length)}) AND ${where}`,
-    now, now, ...OPEN_STATUSES, ...params,
+    ASAP, now, ...OPEN_STATUSES, ...params,
   );
 }
 

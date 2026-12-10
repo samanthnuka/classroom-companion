@@ -11,6 +11,12 @@ import { render, type OutboxKind } from './render';
 
 export const SEND_BATCH = 20; // stays inside the free-plan per-invocation limits
 export const MAX_ATTEMPTS = 5;
+/**
+ * `not_before` for a new message: send on the very next flush. Only retries and quiet-hour
+ * holds carry a time. (Stamping "now" here made messages miss the flush of the request that
+ * queued them, because that flush's clock was read earlier.)
+ */
+export const ASAP = '';
 
 interface Row {
   id: number; school_id: number; user_id: number | null; student_id: number | null; work_id: number | null;
@@ -30,7 +36,7 @@ export async function enqueue(
     `INSERT OR IGNORE INTO outbox (school_id, user_id, student_id, work_id, assignment_id, kind, payload, dedupe_key, not_before, created_at)
      VALUES (?,?,?,?,?,?,?,?,?,?)`,
     m.schoolId, m.userId ?? null, m.studentId ?? null, m.workId ?? null, m.assignmentId ?? null, m.kind,
-    JSON.stringify(m.payload ?? {}), m.dedupeKey, now, now,
+    JSON.stringify(m.payload ?? {}), m.dedupeKey, ASAP, now,
   );
   return changes > 0;
 }

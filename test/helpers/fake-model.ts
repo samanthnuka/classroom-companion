@@ -27,7 +27,7 @@ function teacher(message: string) {
     const title = /lab report/.test(m) ? 'Lab report' : /exercise 4\.2/.test(m) ? 'Exercise 4.2, Q1 to Q8' : 'Homework';
     return {
       ...teacherBase, intent: 'create_assignment', class_name: classMatch?.[1].toUpperCase() ?? null,
-      title, instructions: message.replace(/^\s*(8[ab]|9[ab])[^:]*:\s*/i, ''), deadline,
+      title, instructions: message.replace(/^\s*(8[ab]|9[ab])[^:]*:\s*/i, '').replace(/^./, (c) => c.toUpperCase()), deadline,
     };
   }
   return { ...teacherBase, intent: 'other', confidence: 0.9 };
