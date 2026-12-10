@@ -3,6 +3,7 @@
 // card. Nothing is sent to students until the teacher taps it.
 
 import { many, one, run } from '../lib/db';
+import { record } from '../lib/log';
 import { addDays, formatWhen, localParts, resolveDeadline, type DeadlineSpec } from '../lib/time';
 import { deny, managedFilter, requireTeacherAssignment, requireTeacherWork, type TeachingGrant } from '../domain/access';
 import { createDraft, getAssignment, sameDayWorkload, updateAssignment, cancelAssignment, publishAssignment } from '../domain/assignments';
@@ -302,6 +303,7 @@ export async function feedbackDecision(ctx: Ctx, decision: 'completed' | 'needs_
 }
 
 export async function briefing(ctx: Ctx) {
+  await record(ctx.db, { type: 'triage_viewed', actorUserId: ctx.p.user.id, schoolId: ctx.p.teaching[0]?.schoolId, detail: 'chat' });
   return say(ctx, await composeDigest(ctx.env, ctx.p, ctx.now), [openApp(ctx.publicUrl, 'Open the list')]);
 }
 

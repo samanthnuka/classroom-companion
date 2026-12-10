@@ -102,7 +102,7 @@ describe('minimum live scenario', () => {
     expect((await w.rows("SELECT * FROM events WHERE type = 'access_denied'")).length).toBeGreaterThanOrEqual(8);
 
     // The logs the brief asks for.
-    expect(w.events()).toEqual(expect.arrayContaining(['assignment_created', 'reminder_sent', 'submission_received', 'feedback_sent']));
+    expect(w.events()).toEqual(expect.arrayContaining(['assignment_created', 'reminder_sent', 'submission_received', 'feedback_sent', 'triage_viewed']));
     expect(w.problems()).toEqual([]);
   });
 

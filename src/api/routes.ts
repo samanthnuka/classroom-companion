@@ -84,7 +84,12 @@ api.get('/me', (c) => {
 
 // ================================ teacher ================================
 
-api.get('/teacher/today', async (c) => c.json(await buildTriage(c.env.DB, c.get('p'))));
+api.get('/teacher/today', async (c) => {
+  const p = c.get('p');
+  // The success measure for the morning list: which teachers open it, on which days.
+  if (p.teaching.length) await record(c.env.DB, { type: 'triage_viewed', actorUserId: p.user.id, schoolId: p.teaching[0].schoolId, detail: 'app' });
+  return c.json(await buildTriage(c.env.DB, p));
+});
 
 api.get('/teacher/assignments', async (c) => {
   const p = c.get('p');
