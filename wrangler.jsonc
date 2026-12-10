@@ -7,6 +7,8 @@
   "assets": { "directory": "./public", "binding": "ASSETS" },
   // No database_id on purpose: Wrangler creates the D1 database on first deploy.
   "d1_databases": [{ "binding": "DB", "database_name": "classroom-companion" }],
+  // Cloudflare's built-in models: message reading and voice notes, with no API key.
+  "ai": { "binding": "AI" },
   // Delivery + reminder job, every minute. All its state is in D1, so restarts lose nothing.
   "triggers": { "crons": ["* * * * *"] },
   "observability": { "enabled": true },

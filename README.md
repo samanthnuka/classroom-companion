@@ -54,7 +54,7 @@ flowchart TB
     cron["cron, every minute"]
   end
   db[("D1 (SQLite)")]
-  model["Language model and speech to text<br/>Groq by default"]
+  model["Language model and speech to text<br/>Cloudflare Workers AI"]
 
   chat --> hook --> access
   app --> api --> access
@@ -67,6 +67,18 @@ flowchart TB
 
 One Worker, one database, no queue service and no always-on server. Anything that must happen
 later is a row in the database, so a restart loses nothing.
+
+## Which model
+
+Cloudflare's built-in models, called through the Worker's `AI` binding: `gpt-oss-120b` reads
+messages and `whisper-large-v3-turbo` transcribes voice notes. No API key is needed. The free
+allowance is 10,000 neurons a day; when it runs out, the bot falls back to buttons and the form.
+Cloudflare says it
+[does not train on this content](https://developers.cloudflare.com/workers-ai/platform/data-usage/).
+Gemini was ruled out: its API terms do not allow apps that under-18s are likely to use.
+
+To use another provider, set `LLM_API_KEY` (Groq by default, or any OpenAI-compatible API, or
+Anthropic). See [.env.example](.env.example).
 
 ## Domain and access model
 
@@ -204,7 +216,8 @@ said on a Friday means next week; "next Friday" offers a one-tap "I meant a week
 
 - `npm test` uses a scripted model, including broken, hostile and low-confidence replies.
 - `npm run eval` scores the **real** model on [evals/cases.json](evals/cases.json) (30 messages in
-  English and mixed Hindi/Telugu, including the pilot pack's examples) and fails below 85%.
+  English and mixed Hindi/Telugu, including the pilot pack's examples) and fails below 85%. It calls
+  the model over HTTP, so it needs `LLM_API_KEY`; it does not go through the `AI` binding.
 - As the product grows: add every real misread (with consent, names removed) to the golden set, and
   run it on every prompt or model change.
 
@@ -237,7 +250,7 @@ npm run typecheck
 With a real bot on your machine:
 
 ```bash
-cp .env.example .dev.vars     # fill in the token, setup secret and model key
+cp .env.example .dev.vars     # fill in the token and setup secret (and a model key, see below)
 # in a second terminal, start any https tunnel to port 8787, for example:
 #   cloudflared tunnel --url http://localhost:8787
 # put the tunnel's address in .dev.vars as PUBLIC_URL, then:
@@ -245,6 +258,10 @@ npm run dev
 # open <tunnel address>/setup
 # locally the job has no timer; run it with: curl "http://localhost:8787/__scheduled"
 ```
+
+`npm run dev` leaves the `AI` binding unconnected, so it needs no Cloudflare login. To use the AI
+locally, put an `LLM_API_KEY` in `.dev.vars`, or run `npx wrangler login` and then
+`npx wrangler dev --test-scheduled`.
 
 To put it online see [docs/DEPLOY.md](docs/DEPLOY.md).
 
@@ -260,7 +277,7 @@ To put it online see [docs/DEPLOY.md](docs/DEPLOY.md).
 | Restart | Redeploy. Nothing is held in memory |
 | Back up | `npx wrangler d1 export classroom-companion --remote --output=backup.sql` |
 | Bot does not answer | `/setup` → Reconnect the bot |
-| Messages not understood | Look for `model_failure`: wrong key or rate limit. Buttons and the form keep working |
+| Messages not understood | Look for `model_failure` (daily AI allowance used up, or a wrong key). `/setup` → Reconnect also tests the model. Buttons and the form keep working |
 | Nothing arrives at night | Quiet hours: coordinator → Invites & settings |
 | Rotate the bot token | `/revoke` in BotFather, update the secret, `/setup` → Reconnect |
 
@@ -320,13 +337,14 @@ feed the Activity tab.
 - Teachers cannot attach files to a task, and one task goes to one class.
 - A teacher with two subjects in one class gets the first subject on tasks made with the form.
 - Demo time jumps record reminders at the pretend time. Jump forwards in order, or reset.
-- Free tiers: 20 queued messages go per run and the rest follow a minute at a time. A whole school
-  writing at once would hit the model provider's rate limit, which falls back to buttons.
+- Free tiers: 20 queued messages go per run and the rest follow a minute at a time. A busy day can
+  use up the free AI allowance or hit a rate limit, which falls back to buttons.
 - One reminder pass reads at most 1,000 open items, those still worth reminding first. A larger
   deployment needs paging per school or a queue.
 - Morning briefings go out two a minute between 7 and 10 am, so about 360 teachers fit.
 - No schema migrations: tables are created if missing, never altered.
-- The golden set is small and written for this project, not collected from the school.
+- The golden set is small and written for this project, not collected from the school. It has not
+  yet been run against a real model.
 - The setup page is protected only by a long secret, with no rate limit.
 - No data retention or deletion policy yet. For real students (13 to 14) that needs parental
   consent and a decision on what the model provider may receive.

@@ -79,7 +79,8 @@ async function startWorker() {
     TELEGRAM_API_BASE: `http://127.0.0.1:${TG_PORT}`, LLM_BASE_URL: `http://127.0.0.1:${LLM_PORT}`,
   };
   worker = spawn('npx', [
-    'wrangler', 'dev', '--ip', '127.0.0.1', '--port', String(APP_PORT), '--persist-to', `${STATE}/data`,
+    // --local leaves the AI binding unconnected, so no Cloudflare login is needed.
+    'wrangler', 'dev', '--local', '--ip', '127.0.0.1', '--port', String(APP_PORT), '--persist-to', `${STATE}/data`,
     '--test-scheduled', '--show-interactive-dev-session=false',
     ...Object.entries(vars).flatMap(([k, v]) => ['--var', `${k}:${v}`]),
   ], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });

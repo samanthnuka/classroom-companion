@@ -1,6 +1,8 @@
 export interface Env {
   DB: D1Database;
   ASSETS?: Fetcher;
+  /** Cloudflare Workers AI (see wrangler.jsonc). Used when there is no LLM_API_KEY. */
+  AI?: { run(model: string, input: Record<string, unknown>): Promise<unknown> };
 
   // secrets
   TELEGRAM_BOT_TOKEN: string;

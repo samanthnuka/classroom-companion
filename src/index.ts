@@ -7,6 +7,7 @@ import { runReminders } from './domain/reminders';
 import type { Env } from './env';
 import { getSetting, nowIso, run, setSetting } from './lib/db';
 import { log } from './lib/log';
+import { checkModel } from './llm/understand';
 import { flushOutbox } from './messaging/outbox';
 import { handleUpdate, type TgUpdate } from './telegram/webhook';
 
@@ -43,7 +44,8 @@ app.post('/admin/setup', async (c) => {
   if (!['init', 'seed', 'reset'].includes(body.action ?? '')) return c.json({ error: 'Unknown action.' }, 400);
   try {
     const origin = c.env.PUBLIC_URL?.replace(/\/+$/, '') || new URL(c.req.url).origin;
-    return c.json(await runSetup(c.env, body.action!, origin));
+    const result = await runSetup(c.env, body.action!, origin);
+    return c.json({ ...result, ai: await checkModel(c.env) });
   } catch (err) {
     log('setup_error', { error: (err as Error).message });
     return c.json({ error: (err as Error).message }, 500);

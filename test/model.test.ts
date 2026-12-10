@@ -1,5 +1,7 @@
 // The language-model boundary: what happens when it is wrong, unsure, down or malicious.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { replyText } from '../src/llm/client';
+import { app } from '../src/index';
 import { fakeModel } from './helpers/fake-model';
 import { MONDAY_10AM, workId, World } from './helpers/harness';
 
@@ -100,5 +102,74 @@ describe('bad model output', () => {
     const reply = await w.say('anita', 'send this to 8A');
     expect(reply[0].text).toContain('You don’t teach 8A');
     expect(await w.rows('SELECT id FROM assignments')).toHaveLength(1);
+  });
+});
+
+describe('the model built into Cloudflare', () => {
+  const binding = (reply: (model: string, input: any) => unknown) => {
+    const calls: { model: string; input: any }[] = [];
+    return { calls, AI: { run: async (model: string, input: any) => { calls.push({ model, input }); return reply(model, input); } } };
+  };
+  const reading = (_model: string, input: any) =>
+    input.audio ? { text: 'mam i am stuck on question 5' } : { response: JSON.stringify(fakeModel(input.messages[0].content, input.messages[1].content)) };
+  const classroomWith = async (AI: ReturnType<typeof binding>['AI']) => {
+    const w = await new World({ LLM_API_KEY: undefined, AI }).setup();
+    await w.join('anita');
+    await w.join('aarav');
+    await w.say('anita', TASK);
+    await w.press('anita', 'Send to students');
+    return w;
+  };
+
+  it('reads messages with no API key and no HTTP call', async () => {
+    const ai = binding(reading);
+    const w = await classroomWith(ai.AI);
+    await w.say('aarav', 'mam i am stuck');
+    expect((await status(w)).status).toBe('blocked');
+    expect(ai.calls[0].model).toBe('@cf/openai/gpt-oss-120b');
+    expect(ai.calls[0].input.max_tokens).toBeGreaterThan(1000);
+    expect(w.modelCalls).toHaveLength(0);
+  });
+
+  it('turns a voice note into text with Whisper', async () => {
+    const ai = binding(reading);
+    const w = await classroomWith(ai.AI);
+    await w.deliver(w.update('aarav', { voice: { file_id: 'v1', file_unique_id: 'v1' } }));
+    expect((await status(w)).status).toBe('blocked');
+    const heard = ai.calls.find((c) => c.input.audio)!;
+    expect(heard.model).toBe('@cf/openai/whisper-large-v3-turbo');
+    expect(atob(heard.input.audio).length).toBe(4);
+    expect(w.problems()).toEqual([]);
+  });
+
+  it('keeps the message and offers buttons when the binding fails', async () => {
+    let down = false;
+    const w = await classroomWith(binding((model, input) => { if (down) throw new Error('3040: Capacity temporarily exceeded'); return reading(model, input); }).AI);
+    down = true;
+    const reply = await w.say('aarav', 'mam q5 is not coming');
+    expect(reply[0].text).toContain("I've kept it");
+    expect((await status(w)).status).toBe('assigned');
+    expect(w.logs.find((l) => l.event === 'model_failure')?.detail).toContain('unavailable (3040');
+  });
+
+  it('reads every reply shape Workers AI uses', () => {
+    const json = '{"a":1}';
+    expect(replyText({ response: json })).toBe(json);
+    expect(replyText({ response: { a: 1 } })).toBe(json);
+    expect(replyText({ choices: [{ message: { content: json } }] })).toBe(json);
+    expect(replyText({ output: [{ type: 'reasoning', content: [{ text: 'thinking {' }] }, { type: 'message', content: [{ type: 'output_text', text: json }] }] })).toBe(json);
+    expect(() => replyText({ result: 1 })).toThrow('unrecognised reply, fields: result');
+  });
+
+  it('says at setup whether the model works', async () => {
+    const setup = async (reply: (model: string, input: any) => unknown) => {
+      const w = new World({ LLM_API_KEY: undefined, AI: binding(reply).AI });
+      const res = await app.request('/admin/setup', { method: 'POST', body: JSON.stringify({ secret: 'setup-secret', action: 'seed' }) }, w.env);
+      return (await res.json()) as { invites: unknown[]; ai: { ok: boolean; using: string; error?: string } };
+    };
+    expect((await setup(reading)).ai).toEqual({ ok: true, using: 'workers-ai, @cf/openai/gpt-oss-120b' });
+    const broken = await setup(() => { throw new Error('5007: No such model'); });
+    expect(broken.ai).toMatchObject({ ok: false, error: '5007: No such model' });
+    expect(broken.invites.length).toBeGreaterThan(0); // setup itself still succeeds
   });
 });

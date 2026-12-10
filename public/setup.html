@@ -56,10 +56,11 @@
       }
     });
 
-    function show({ bot, url, invites }) {
+    function show({ bot, url, invites, ai }) {
       const head = el('div', 'card');
       head.append(el('h3', null, `Connected @${bot}`), el('div', 'muted', url),
         el('div', 'muted', `Mini App link (after you set the Main Mini App in @BotFather to the address above): https://t.me/${bot}?startapp`));
+      if (ai) head.append(el('div', ai.ok ? 'muted' : 'warn', ai.ok ? `AI check passed (${ai.using})` : `AI check failed (${ai.using}): ${ai.error}. Buttons and the form still work.`));
       const nodes = [head];
       let school = '';
       for (const i of invites ?? []) {

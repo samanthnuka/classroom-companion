@@ -6,7 +6,7 @@
 
 import { z } from 'zod';
 import type { Env } from '../env';
-import { askJson } from './client';
+import { askJson, probe } from './client';
 
 const blankToNull = (v: unknown) => (v === '' || v === 'null' || v === undefined ? null : v);
 const optionalText = (max: number) => z.preprocess(blankToNull, z.string().trim().max(max).nullable()).default(null);
@@ -141,6 +141,10 @@ export function interpretStudent(
     schoolId: input.schoolId,
   });
 }
+
+/** Run by /setup: the real student prompt on a made-up message. */
+export const checkModel = (env: Env) =>
+  probe(env, STUDENT_SYSTEM, 'OPEN WORK:\n1. Maths Worksheet 3 — due tomorrow — assigned\n<message>mam i am stuck on question 5</message>', StudentIntentSchema);
 
 // ---- wording -------------------------------------------------------------
 
