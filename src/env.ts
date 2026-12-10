@@ -13,6 +13,8 @@ export interface Env {
   LLM_MODEL?: string;
   STT_MODEL?: string;
   DEMO_MODE?: string;
+  /** Only needed behind a local tunnel, where the Worker cannot see its own https address. */
+  PUBLIC_URL?: string;
   TELEGRAM_API_BASE?: string;
 }
 

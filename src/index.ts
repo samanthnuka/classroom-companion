@@ -42,7 +42,8 @@ app.post('/admin/setup', async (c) => {
   if (!c.env.SETUP_SECRET || !safeEqual(body.secret ?? '', c.env.SETUP_SECRET)) return c.json({ error: 'Wrong setup secret.' }, 403);
   if (!['init', 'seed', 'reset'].includes(body.action ?? '')) return c.json({ error: 'Unknown action.' }, 400);
   try {
-    return c.json(await runSetup(c.env, body.action!, new URL(c.req.url).origin));
+    const origin = c.env.PUBLIC_URL?.replace(/\/+$/, '') || new URL(c.req.url).origin;
+    return c.json(await runSetup(c.env, body.action!, origin));
   } catch (err) {
     log('setup_error', { error: (err as Error).message });
     return c.json({ error: (err as Error).message }, 500);
