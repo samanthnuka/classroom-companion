@@ -1,0 +1,505 @@
+// Mini App API. Identity comes only from validated initData; every route then checks
+// that this person may touch the class, student or piece of work named in the request.
+
+import { Hono } from 'hono';
+import { z } from 'zod';
+import { demoMode, type Env } from '../env';
+import { getSetting, many, marks, nowIso, one, run } from '../lib/db';
+import { record } from '../lib/log';
+import { formatWhen, fromLocalInput, inQuietHours, toLocalInput } from '../lib/time';
+import {
+  AccessDenied, deny, loadPrincipal, ownsStudent, requireClassManager, requireCoordinator, requireOwnWork,
+  requireTeacherAssignment, requireTeacherClass, requireTeacherWork, teaches, teachingClassIds, coordinates,
+  type Principal, type UserRow,
+} from '../domain/access';
+import { cancelAssignment, createDraft, getAssignment, publishAssignment, sameDayWorkload, updateAssignment } from '../domain/assignments';
+import { addStudents, createClass, createInvite, moveStudent, reinviteStudent } from '../domain/onboarding';
+import { runReminders } from '../domain/reminders';
+import { isOpen, isOverdue, STATUS_LABEL, type WorkStatus } from '../domain/status';
+import { buildTriage } from '../domain/triage';
+import { acknowledge, addSubmission, giveFeedback, getWork, markSeen, receivedInClass, reportBlocked, reportProgress, sendTeacherNote } from '../domain/work';
+import { writeReminder } from '../llm/understand';
+import { enqueue, flushOutbox } from '../messaging/outbox';
+import { downloadFile } from '../telegram/api';
+import { DEMO_JUMPS, describeRun } from '../telegram/demo';
+import { validateInitData } from './auth';
+
+type App = { Bindings: Env; Variables: { p: Principal } };
+export const api = new Hono<App>();
+
+api.use('*', async (c, next) => {
+  const header = c.req.header('authorization') ?? '';
+  const tgUser = await validateInitData(header.startsWith('tma ') ? header.slice(4) : '', c.env.TELEGRAM_BOT_TOKEN);
+  if (!tgUser) return c.json({ error: 'Please open this from inside Telegram. (Sign-in missing or expired.)' }, 401);
+
+  const name = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ') || null;
+  // In a private chat the chat id equals the user id.
+  await run(c.env.DB, `INSERT OR IGNORE INTO users (tg_id, chat_id, tg_name, tg_username, created_at) VALUES (?,?,?,?,?)`,
+    tgUser.id, tgUser.id, name, tgUser.username ?? null, nowIso());
+  const user = (await one<UserRow>(c.env.DB, 'SELECT * FROM users WHERE tg_id = ?', tgUser.id))!;
+  c.set('p', await loadPrincipal(c.env.DB, user));
+  await next();
+  if (c.req.method !== 'GET') await flushOutbox(c.env);
+});
+
+class BadRequest extends Error {}
+
+api.onError((err, c) => {
+  if (err instanceof AccessDenied) return c.json({ error: 'Not found.' }, 404);
+  if (err instanceof BadRequest) return c.json({ error: err.message }, 400);
+  if (err instanceof z.ZodError) return c.json({ error: err.issues[0]?.message ?? 'Check the form and try again.' }, 400);
+  console.log(JSON.stringify({ event: 'api_error', path: c.req.path, error: err.message }));
+  return c.json({ error: 'Something went wrong. Please try again.' }, 500);
+});
+
+const idParam = (v: string) => {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n <= 0) throw new BadRequest('Bad id');
+  return n;
+};
+async function body<T extends z.ZodType>(c: { req: { json: () => Promise<unknown> } }, schema: T): Promise<z.output<T>> {
+  return schema.parse(await c.req.json().catch(() => ({})));
+}
+const requestId = z.string().min(8).max(64);
+const text = (max: number) => z.string().trim().min(1, 'This cannot be empty.').max(max);
+
+const inviteLink = async (db: D1Database, code: string) => {
+  const bot = await getSetting(db, 'bot_username');
+  return bot ? `https://t.me/${bot}?start=${code}` : code;
+};
+
+api.get('/me', (c) => {
+  const p = c.get('p');
+  const classes = new Map(p.teaching.map((t) => [t.classId, { classId: t.classId, className: t.className, schoolName: t.schoolName, subject: t.subject, name: t.displayName, timezone: t.timezone }]));
+  return c.json({
+    demo: demoMode(c.env),
+    telegramName: p.user.tg_name,
+    coordinator: p.coordinatorOf.map(({ schoolId, schoolName }) => ({ schoolId, schoolName })),
+    teacher: [...classes.values()],
+    students: p.students.map(({ studentId, name, className, schoolName }) => ({ studentId, name, className, schoolName })),
+    actingAs: p.user.acting_as,
+  });
+});
+
+// ================================ teacher ================================
+
+api.get('/teacher/today', async (c) => c.json(await buildTriage(c.env.DB, teachingClassIds(c.get('p')))));
+
+api.get('/teacher/assignments', async (c) => {
+  const p = c.get('p');
+  const ids = teachingClassIds(p);
+  if (!ids.length) return c.json({ assignments: [] });
+  const rows = await many<any>(
+    c.env.DB,
+    `SELECT a.id, a.title, a.subject, a.due_at, a.status, c.name AS class_name,
+            COUNT(w.id) AS total,
+            SUM(w.status = 'submitted') AS submitted,
+            SUM(w.status = 'completed') AS completed,
+            SUM(w.status = 'blocked') AS blocked,
+            SUM(w.status = 'assigned') AS silent,
+            SUM(w.status IN ('acknowledged','in_progress','needs_revision')) AS active
+       FROM assignments a JOIN classes c ON c.id = a.class_id LEFT JOIN work w ON w.assignment_id = a.id
+      WHERE a.class_id IN (${marks(ids.length)}) AND a.status <> 'cancelled'
+      GROUP BY a.id ORDER BY (a.status = 'draft') DESC, a.due_at DESC LIMIT 40`,
+    ...ids,
+  );
+  const tz = p.teaching[0].timezone;
+  return c.json({ assignments: rows.map((r) => ({ ...r, due: formatWhen(r.due_at, tz), past: r.due_at < nowIso() })) });
+});
+
+api.get('/teacher/assignments/:id', async (c) => {
+  const p = c.get('p');
+  const db = c.env.DB;
+  const { id, class_id } = await requireTeacherAssignment(db, p, idParam(c.req.param('id')));
+  const a = (await getAssignment(db, id))!;
+  const grant = p.teaching.find((t) => t.classId === class_id)!;
+  const work = await many<any>(
+    db,
+    `SELECT w.*, s.name, s.user_id FROM work w JOIN students s ON s.id = w.student_id WHERE w.assignment_id = ? ORDER BY s.name`, id,
+  );
+  const submissions = await many<any>(
+    db, `SELECT sub.id, sub.work_id, sub.kind, sub.text, sub.mime, sub.file_name, sub.file_id IS NOT NULL AS has_file, sub.created_at
+           FROM submissions sub JOIN work w ON w.id = sub.work_id WHERE w.assignment_id = ? ORDER BY sub.id`, id,
+  );
+  const feedback = await many<any>(
+    db, `SELECT f.work_id, f.text, f.decision, f.created_at FROM feedback f JOIN work w ON w.id = f.work_id WHERE w.assignment_id = ? ORDER BY f.id`, id,
+  );
+  const when = (v: string | null) => (v ? formatWhen(v, grant.timezone) : null);
+  return c.json({
+    assignment: {
+      id: a.id, classId: a.class_id, className: grant.className, subject: a.subject, title: a.title, instructions: a.instructions,
+      status: a.status, due: when(a.due_at), dueLocal: toLocalInput(a.due_at, grant.timezone),
+    },
+    work: work.map((w) => ({
+      workId: w.id, name: w.name, linked: w.user_id != null, status: w.status, statusLabel: STATUS_LABEL[w.status as WorkStatus],
+      overdue: isOverdue(w.status, a.due_at), delivered: !!w.delivered_at, seen: !!w.seen_at, note: w.note, flag: w.flag,
+      submissions: submissions.filter((s) => s.work_id === w.id).map((s) => ({ id: s.id, kind: s.kind, text: s.text, mime: s.mime, fileName: s.file_name, hasFile: !!s.has_file, at: when(s.created_at) })),
+      feedback: feedback.filter((f) => f.work_id === w.id).map((f) => ({ text: f.text, decision: f.decision, at: when(f.created_at) })),
+    })),
+  });
+});
+
+const dueFrom = (local: string, tz: string) => {
+  const d = fromLocalInput(local, tz);
+  if (!d) throw new BadRequest('Pick a due date and time.');
+  if (d.getTime() <= Date.now()) throw new BadRequest('The due time must be in the future.');
+  return d.toISOString();
+};
+
+api.get('/teacher/workload', async (c) => {
+  const p = c.get('p');
+  const cls = await requireTeacherClass(c.env.DB, p, idParam(c.req.query('classId') ?? ''));
+  const tz = p.teaching.find((t) => t.classId === cls.id)!.timezone;
+  const due = fromLocalInput(c.req.query('due') ?? '', tz);
+  if (!due) return c.json({ clashes: [] });
+  const clashes = await sameDayWorkload(c.env.DB, cls.id, due.toISOString(), tz, Number(c.req.query('exclude') ?? 0));
+  return c.json({ clashes: clashes.map((x) => ({ title: x.title, teacher: x.teacher })) });
+});
+
+/** The deterministic path: works with no language model at all. */
+api.post('/teacher/assignments', async (c) => {
+  const p = c.get('p');
+  const db = c.env.DB;
+  const input = await body(c, z.object({
+    classId: z.number().int(), title: text(120), instructions: text(1500), dueLocal: z.string(),
+    studentIds: z.array(z.number().int()).max(60).optional(), requestId,
+  }));
+  const cls = await requireTeacherClass(db, p, input.classId);
+  const grant = p.teaching.find((t) => t.classId === cls.id)!;
+
+  let targetIds: number[] | null = null;
+  if (input.studentIds?.length) {
+    const inClass = await many<{ student_id: number }>(db, `SELECT student_id FROM enrolments WHERE class_id = ? AND active = 1`, cls.id);
+    const allowed = new Set(inClass.map((r) => r.student_id));
+    if (!input.studentIds.every((s) => allowed.has(s))) await deny(db, p, `target students outside class ${cls.id}`);
+    targetIds = input.studentIds.length === allowed.size ? null : input.studentIds;
+  }
+  const { assignment } = await createDraft(db, {
+    schoolId: cls.school_id, classId: cls.id, teacherId: p.user.id, subject: grant.subject, title: input.title,
+    instructions: input.instructions, dueAt: dueFrom(input.dueLocal, grant.timezone), targetIds, sourceKey: `app:${p.user.id}:${input.requestId}`,
+  });
+  const result = await publishAssignment(db, assignment.id, p.user.id);
+  return c.json({ assignmentId: assignment.id, ...result });
+});
+
+api.patch('/teacher/assignments/:id', async (c) => {
+  const p = c.get('p');
+  const db = c.env.DB;
+  const { id, class_id } = await requireTeacherAssignment(db, p, idParam(c.req.param('id')));
+  const grant = p.teaching.find((t) => t.classId === class_id)!;
+  const input = await body(c, z.object({ title: text(120), instructions: text(1500), dueLocal: z.string() }).partial());
+  const current = (await getAssignment(db, id))!;
+  // Only treat the date as changed if the form value really differs (avoids losing seconds).
+  const dueAt = input.dueLocal && input.dueLocal !== toLocalInput(current.due_at, grant.timezone) ? dueFrom(input.dueLocal, grant.timezone) : null;
+  const r = await updateAssignment(db, id, { title: input.title, instructions: input.instructions, dueAt }, p.user.id);
+  return c.json(r);
+});
+
+api.post('/teacher/assignments/:id/publish', async (c) => {
+  const p = c.get('p');
+  const { id } = await requireTeacherAssignment(c.env.DB, p, idParam(c.req.param('id')));
+  return c.json(await publishAssignment(c.env.DB, id, p.user.id));
+});
+
+api.post('/teacher/assignments/:id/cancel', async (c) => {
+  const p = c.get('p');
+  const { id } = await requireTeacherAssignment(c.env.DB, p, idParam(c.req.param('id')));
+  return c.json(await cancelAssignment(c.env.DB, id, p.user.id));
+});
+
+api.post('/teacher/work/:id/feedback', async (c) => {
+  const p = c.get('p');
+  const w = await requireTeacherWork(c.env.DB, p, idParam(c.req.param('id')));
+  const input = await body(c, z.object({ text: text(1500), decision: z.enum(['completed', 'needs_revision']), requestId }));
+  const result = await giveFeedback(c.env.DB, { workId: w.id, teacherId: p.user.id, text: input.text, decision: input.decision, sourceKey: `app:${p.user.id}:${input.requestId}` });
+  if (result === 'not_allowed') throw new BadRequest('There is no submission waiting for this decision.');
+  return c.json({ result });
+});
+
+api.post('/teacher/work/:id/received', async (c) => {
+  const p = c.get('p');
+  const w = await requireTeacherWork(c.env.DB, p, idParam(c.req.param('id')));
+  return c.json({ ok: await receivedInClass(c.env.DB, w.id, p.user.id) });
+});
+
+api.post('/teacher/work/:id/message', async (c) => {
+  const p = c.get('p');
+  const w = await requireTeacherWork(c.env.DB, p, idParam(c.req.param('id')));
+  const input = await body(c, z.object({ text: text(1500), requestId }));
+  await sendTeacherNote(c.env.DB, (await getWork(c.env.DB, w.id))!, input.text, p.user.id, `app:${p.user.id}:${input.requestId}`);
+  return c.json({ ok: true });
+});
+
+api.post('/teacher/work/:id/nudge', async (c) => {
+  const p = c.get('p');
+  const db = c.env.DB;
+  const w = await requireTeacherWork(db, p, idParam(c.req.param('id')));
+  if (!isOpen(w.status)) throw new BadRequest('Nothing to nudge: this is already submitted or closed.');
+  const full = (await getWork(db, w.id))!;
+  const student = (await one<{ user_id: number | null; name: string }>(db, 'SELECT user_id, name FROM students WHERE id = ?', w.student_id))!;
+  if (student.user_id == null) throw new BadRequest(`${student.name} has not joined yet, so I cannot message them. Share their invite code.`);
+  const wording = w.status === 'blocked' ? 'blocked' : w.status === 'needs_revision' ? 'revision' : w.status === 'assigned' ? 'silent' : 'due_soon';
+  const a = (await getAssignment(db, w.assignment_id))!;
+  const queued = await enqueue(db, {
+    schoolId: w.school_id, kind: 'reminder', studentId: w.student_id, workId: w.id, assignmentId: w.assignment_id,
+    payload: { reminderKind: 'manual', text: await writeReminder(c.env, wording, a.subject, full.title) },
+    dedupeKey: `nudge:${w.id}:${new Date().toISOString().slice(0, 13)}`, // at most one an hour
+  });
+  const school = (await one<{ quiet_start: string; quiet_end: string; timezone: string }>(db, 'SELECT quiet_start, quiet_end, timezone FROM schools WHERE id = ?', w.school_id))!;
+  const held = inQuietHours(new Date(), school.quiet_start, school.quiet_end, school.timezone);
+  return c.json({ message: !queued ? 'Already nudged in the last hour.' : held ? `Quiet hours: it will go at ${school.quiet_end}.` : 'Nudge sent.' });
+});
+
+api.get('/teacher/classes', async (c) => {
+  const p = c.get('p');
+  const out = [];
+  for (const classId of teachingClassIds(p)) {
+    const t = p.teaching.find((x) => x.classId === classId)!;
+    out.push({ classId, className: t.className, students: await roster(c.env.DB, classId) });
+  }
+  return c.json({ classes: out });
+});
+
+api.get('/teacher/activity', async (c) => {
+  const ids = teachingClassIds(c.get('p'));
+  if (!ids.length) return c.json({ events: [] });
+  const tz = c.get('p').teaching[0].timezone;
+  const rows = await many<any>(
+    c.env.DB,
+    `SELECT e.type, e.detail, e.created_at, s.name AS student, a.title, cl.name AS class_name
+       FROM events e
+       LEFT JOIN students s ON s.id = e.student_id
+       LEFT JOIN assignments a ON a.id = e.assignment_id
+       LEFT JOIN classes cl ON cl.id = COALESCE(e.class_id, a.class_id)
+      WHERE (e.class_id IN (${marks(ids.length)}) OR a.class_id IN (${marks(ids.length)}))
+        AND e.type NOT IN ('access_denied')
+      ORDER BY e.id DESC LIMIT 40`,
+    ...ids, ...ids,
+  );
+  return c.json({ events: rows.map((r) => ({ type: r.type, detail: r.detail, student: r.student, title: r.title, className: r.class_name, at: formatWhen(r.created_at, tz) })) });
+});
+
+async function roster(db: D1Database, classId: number) {
+  const rows = await many<{ id: number; name: string; user_id: number | null; code: string | null }>(
+    db,
+    `SELECT s.id, s.name, s.user_id,
+            (SELECT code FROM invites i WHERE i.student_id = s.id AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ? ORDER BY i.created_at DESC LIMIT 1) AS code
+       FROM students s JOIN enrolments e ON e.student_id = s.id AND e.active = 1
+      WHERE e.class_id = ? ORDER BY s.name`,
+    nowIso(), classId,
+  );
+  const out = [];
+  for (const r of rows) {
+    out.push({ studentId: r.id, name: r.name, linked: r.user_id != null, code: r.user_id == null ? r.code : null, link: r.user_id == null && r.code ? await inviteLink(db, r.code) : null });
+  }
+  return out;
+}
+
+// ---- roster management: class teacher or school coordinator ----
+
+api.post('/classes/:classId/students', async (c) => {
+  const p = c.get('p');
+  const cls = await requireClassManager(c.env.DB, p, idParam(c.req.param('classId')));
+  const input = await body(c, z.object({ names: z.array(z.string().max(80)).min(1, 'Add at least one name.').max(60) }));
+  const added = await addStudents(c.env.DB, cls.school_id, cls.id, input.names);
+  await record(c.env.DB, { type: 'students_added', schoolId: cls.school_id, classId: cls.id, actorUserId: p.user.id, detail: `${added.length}` });
+  return c.json({ added: await Promise.all(added.map(async (a) => ({ name: a.name, code: a.code, link: await inviteLink(c.env.DB, a.code) }))) });
+});
+
+api.post('/students/:id/reinvite', async (c) => {
+  const p = c.get('p');
+  const studentId = idParam(c.req.param('id'));
+  const e = await one<{ class_id: number }>(c.env.DB, 'SELECT class_id FROM enrolments WHERE student_id = ? AND active = 1', studentId);
+  if (!e) throw new AccessDenied('student');
+  const cls = await requireClassManager(c.env.DB, p, e.class_id);
+  const code = await reinviteStudent(c.env.DB, studentId);
+  if (!code) throw new AccessDenied('student');
+  await record(c.env.DB, { type: 'student_reinvited', schoolId: cls.school_id, classId: cls.id, studentId, actorUserId: p.user.id });
+  return c.json({ code, link: await inviteLink(c.env.DB, code) });
+});
+
+// ================================ student ================================
+
+api.get('/student/:studentId/work', async (c) => {
+  const p = c.get('p');
+  const db = c.env.DB;
+  const studentId = idParam(c.req.param('studentId'));
+  if (!ownsStudent(p, studentId)) await deny(db, p, `student ${studentId}`);
+  const me = p.students.find((s) => s.studentId === studentId)!;
+  const rows = await many<any>(
+    db,
+    `SELECT w.id, w.status, w.note, a.title, a.subject, a.instructions, a.due_at,
+            (SELECT display_name FROM staff WHERE user_id = a.teacher_id AND class_id = a.class_id LIMIT 1) AS teacher
+       FROM work w JOIN assignments a ON a.id = w.assignment_id
+      WHERE w.student_id = ? AND a.status <> 'draft' ORDER BY a.due_at DESC LIMIT 40`,
+    studentId,
+  );
+  const submissions = await many<any>(db, `SELECT sub.id, sub.work_id, sub.kind, sub.text, sub.mime, sub.file_id IS NOT NULL AS has_file, sub.created_at
+    FROM submissions sub JOIN work w ON w.id = sub.work_id WHERE w.student_id = ? ORDER BY sub.id`, studentId);
+  const feedback = await many<any>(db, `SELECT f.work_id, f.text, f.decision, f.created_at FROM feedback f JOIN work w ON w.id = f.work_id WHERE w.student_id = ? ORDER BY f.id`, studentId);
+  const when = (v: string) => formatWhen(v, me.timezone);
+
+  const items = rows.map((w) => ({
+    workId: w.id, title: w.title, subject: w.subject, instructions: w.instructions, teacher: w.teacher, due: when(w.due_at), dueAt: w.due_at,
+    status: w.status, statusLabel: w.status === 'assigned' ? 'New' : STATUS_LABEL[w.status as WorkStatus], overdue: isOverdue(w.status, w.due_at),
+    submissions: submissions.filter((s) => s.work_id === w.id).map((s) => ({ id: s.id, kind: s.kind, text: s.text, mime: s.mime, hasFile: !!s.has_file, at: when(s.created_at) })),
+    feedback: feedback.filter((f) => f.work_id === w.id).map((f) => ({ text: f.text, decision: f.decision, at: when(f.created_at) })),
+  }));
+  const todo = items.filter((i) => isOpen(i.status)).sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+  await markSeen(db, todo.map((i) => i.workId)); // they are looking at it right now
+  return c.json({ todo, done: items.filter((i) => !isOpen(i.status)) });
+});
+
+api.post('/student/work/:id/action', async (c) => {
+  const p = c.get('p');
+  const w = await requireOwnWork(c.env.DB, p, idParam(c.req.param('id')));
+  const input = await body(c, z.object({ action: z.enum(['acknowledge', 'progress', 'block']), note: z.string().trim().max(200).optional() }));
+  const ok =
+    input.action === 'acknowledge' ? await acknowledge(c.env.DB, w.id, p.user.id)
+    : input.action === 'progress' ? await reportProgress(c.env.DB, w.id, p.user.id)
+    : await reportBlocked(c.env.DB, w.id, p.user.id, input.note || null);
+  return c.json({ ok });
+});
+
+api.post('/student/work/:id/submit', async (c) => {
+  const p = c.get('p');
+  const w = await requireOwnWork(c.env.DB, p, idParam(c.req.param('id')));
+  const input = await body(c, z.object({ text: text(4000), requestId }));
+  const result = await addSubmission(c.env.DB, { workId: w.id, kind: 'text', text: input.text, sourceKey: `app:${p.user.id}:${input.requestId}`, actorUserId: p.user.id });
+  return c.json({ result });
+});
+
+/** Files are proxied so the bot token (part of Telegram's file URL) never reaches a client. */
+api.get('/submissions/:id/file', async (c) => {
+  const p = c.get('p');
+  const s = await one<{ file_id: string | null; mime: string | null; student_id: number; class_id: number }>(
+    c.env.DB,
+    `SELECT sub.file_id, sub.mime, w.student_id, a.class_id FROM submissions sub JOIN work w ON w.id = sub.work_id JOIN assignments a ON a.id = w.assignment_id WHERE sub.id = ?`,
+    idParam(c.req.param('id')),
+  );
+  if (!s || !(teaches(p, s.class_id) || ownsStudent(p, s.student_id))) return deny(c.env.DB, p, `file ${c.req.param('id')}`);
+  const file = s.file_id ? await downloadFile(c.env, s.file_id) : null;
+  if (!file) return c.json({ error: 'The file is not available from Telegram right now. Ask the student to send it again.' }, 404);
+  return new Response(file.bytes, {
+    headers: {
+      'content-type': s.mime ?? 'application/octet-stream',
+      'cache-control': 'private, max-age=300',
+      'x-content-type-options': 'nosniff',
+      'content-security-policy': "default-src 'none'",
+    },
+  });
+});
+
+// ============================== coordinator ==============================
+
+api.get('/coordinator/schools/:id', async (c) => {
+  const p = c.get('p');
+  const db = c.env.DB;
+  const schoolId = idParam(c.req.param('id'));
+  await requireCoordinator(db, p, schoolId);
+  const school = (await one<any>(db, 'SELECT name, quiet_start, quiet_end, timezone FROM schools WHERE id = ?', schoolId))!;
+  const now = nowIso();
+  const weekAgo = new Date(Date.now() - 7 * 86400_000).toISOString();
+
+  // Counts only: a coordinator sees how classes are doing, not what children wrote.
+  const classes = await many<any>(
+    db,
+    `SELECT c.id AS classId, c.name,
+            (SELECT COUNT(*) FROM enrolments e WHERE e.class_id = c.id AND e.active = 1) AS students,
+            (SELECT COUNT(*) FROM enrolments e JOIN students s ON s.id = e.student_id WHERE e.class_id = c.id AND e.active = 1 AND s.user_id IS NOT NULL) AS linked,
+            (SELECT COUNT(*) FROM assignments a WHERE a.class_id = c.id AND a.status = 'published' AND a.due_at > ?1) AS openTasks,
+            (SELECT COUNT(*) FROM work w JOIN assignments a ON a.id = w.assignment_id WHERE a.class_id = c.id AND a.status = 'published' AND a.due_at > ?2 AND a.due_at <= ?1 AND w.status NOT IN ('excused','cancelled')) AS pastDue,
+            (SELECT COUNT(*) FROM work w JOIN assignments a ON a.id = w.assignment_id WHERE a.class_id = c.id AND a.status = 'published' AND a.due_at > ?2 AND a.due_at <= ?1 AND w.status IN ('submitted','completed')) AS pastDueDone,
+            (SELECT COUNT(*) FROM work w JOIN assignments a ON a.id = w.assignment_id WHERE a.class_id = c.id AND a.status = 'published' AND a.due_at <= ?1 AND a.due_at > ?2 AND w.status IN ('assigned','acknowledged','in_progress','blocked','needs_revision')) AS overdue,
+            (SELECT COUNT(*) FROM work w JOIN assignments a ON a.id = w.assignment_id WHERE a.class_id = c.id AND a.status = 'published' AND w.status = 'blocked') AS stuck,
+            (SELECT COUNT(DISTINCT w.student_id) FROM work w JOIN assignments a ON a.id = w.assignment_id WHERE a.class_id = c.id AND a.status = 'published' AND a.due_at > ?1 AND w.status = 'assigned') AS silent,
+            (SELECT group_concat(display_name || COALESCE(' (' || subject || ')', ''), ', ') FROM staff t WHERE t.class_id = c.id AND t.role = 'teacher') AS teachers
+       FROM classes c WHERE c.school_id = ?3 ORDER BY c.name`,
+    now, weekAgo, schoolId,
+  );
+  const health = await one<any>(
+    db,
+    `SELECT (SELECT COUNT(*) FROM outbox WHERE school_id = ?1 AND status = 'pending') AS pendingMessages,
+            (SELECT COUNT(*) FROM outbox WHERE school_id = ?1 AND status = 'failed' AND created_at > ?2) AS failedMessages,
+            (SELECT COUNT(*) FROM events WHERE (school_id = ?1 OR school_id IS NULL) AND type = 'model_failure' AND created_at > ?3) AS modelFailures24h`,
+    schoolId, weekAgo, new Date(Date.now() - 86400_000).toISOString(),
+  );
+  const lastTick = await getSetting(db, 'last_tick');
+  const invites = await many<any>(
+    db,
+    `SELECT i.code, i.display_name, i.kind, i.subject, c.name AS class_name FROM invites i LEFT JOIN classes c ON c.id = i.class_id
+      WHERE i.school_id = ? AND i.kind <> 'student' AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ? ORDER BY i.created_at`,
+    schoolId, now,
+  );
+  return c.json({
+    school: { name: school.name, quietStart: school.quiet_start, quietEnd: school.quiet_end },
+    classes: classes.map((x) => ({
+      ...x,
+      completionRate: x.pastDue ? Math.round((100 * x.pastDueDone) / x.pastDue) : null,
+      fallingBehind: x.pastDue >= 2 && x.pastDueDone / x.pastDue < 0.6,
+    })),
+    staffInvites: await Promise.all(invites.map(async (i) => ({ name: i.display_name, kind: i.kind, subject: i.subject, className: i.class_name, code: i.code, link: await inviteLink(db, i.code) }))),
+    health: { ...health, lastJobRun: lastTick ? formatWhen(lastTick, school.timezone) : null },
+  });
+});
+
+api.get('/coordinator/classes/:classId/roster', async (c) => {
+  const cls = await requireClassManager(c.env.DB, c.get('p'), idParam(c.req.param('classId')));
+  return c.json({ students: await roster(c.env.DB, cls.id) });
+});
+
+api.post('/coordinator/schools/:id/classes', async (c) => {
+  const p = c.get('p');
+  const schoolId = idParam(c.req.param('id'));
+  await requireCoordinator(c.env.DB, p, schoolId);
+  const { name } = await body(c, z.object({ name: text(20) }));
+  const classId = await createClass(c.env.DB, schoolId, name);
+  await record(c.env.DB, { type: 'class_created', schoolId, classId, actorUserId: p.user.id, detail: name });
+  return c.json({ classId });
+});
+
+api.post('/coordinator/classes/:classId/teachers', async (c) => {
+  const p = c.get('p');
+  const cls = await requireClassManager(c.env.DB, p, idParam(c.req.param('classId')));
+  if (!coordinates(p, cls.school_id)) await deny(c.env.DB, p, `invite teacher to class ${cls.id}`);
+  const input = await body(c, z.object({ name: text(80), subject: z.string().trim().max(40).optional() }));
+  const code = await createInvite(c.env.DB, { schoolId: cls.school_id, kind: 'teacher', classId: cls.id, subject: input.subject || null, displayName: input.name });
+  await record(c.env.DB, { type: 'teacher_invited', schoolId: cls.school_id, classId: cls.id, actorUserId: p.user.id, detail: input.name });
+  return c.json({ code, link: await inviteLink(c.env.DB, code) });
+});
+
+api.post('/coordinator/students/:id/move', async (c) => {
+  const p = c.get('p');
+  const studentId = idParam(c.req.param('id'));
+  const s = await one<{ school_id: number }>(c.env.DB, 'SELECT school_id FROM students WHERE id = ?', studentId);
+  if (!s) throw new AccessDenied('student');
+  await requireCoordinator(c.env.DB, p, s.school_id);
+  const { classId } = await body(c, z.object({ classId: z.number().int() }));
+  const moved = await moveStudent(c.env.DB, studentId, classId, p.user.id);
+  if (!moved) throw new BadRequest('Pick a different class in the same school.');
+  return c.json({ ok: true });
+});
+
+api.post('/coordinator/schools/:id/settings', async (c) => {
+  const p = c.get('p');
+  const schoolId = idParam(c.req.param('id'));
+  await requireCoordinator(c.env.DB, p, schoolId);
+  const hm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM, 24-hour.');
+  const input = await body(c, z.object({ quietStart: hm, quietEnd: hm }));
+  await run(c.env.DB, 'UPDATE schools SET quiet_start = ?, quiet_end = ? WHERE id = ?', input.quietStart, input.quietEnd, schoolId);
+  await record(c.env.DB, { type: 'settings_changed', schoolId, actorUserId: p.user.id, detail: `quiet ${input.quietStart}-${input.quietEnd}` });
+  return c.json({ ok: true });
+});
+
+// ================================= demo ==================================
+
+api.post('/demo/remind', async (c) => {
+  const p = c.get('p');
+  if (!demoMode(c.env)) throw new AccessDenied('demo');
+  const classIds = teachingClassIds(p);
+  if (!classIds.length) await deny(c.env.DB, p, 'run reminders');
+  const { hours } = await body(c, z.object({ hours: z.number().refine((h) => DEMO_JUMPS.includes(h), 'Pick one of the offered times.') }));
+  const asOf = new Date(Date.now() + hours * 3600_000);
+  const lines = await runReminders(c.env, { asOf, classIds });
+  return c.json({ asOf: formatWhen(asOf, p.teaching[0].timezone), lines, summary: describeRun(lines) });
+});
