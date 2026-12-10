@@ -15,7 +15,7 @@ import {
 import { cancelAssignment, createDraft, getAssignment, publishAssignment, sameDayWorkload, updateAssignment } from '../domain/assignments';
 import { addStudents, createClass, createInvite, moveStudent, reinviteStudent } from '../domain/onboarding';
 import { runReminders } from '../domain/reminders';
-import { isOpen, isOverdue, STATUS_LABEL, type WorkStatus } from '../domain/status';
+import { isOpen, isOverdue, statusText, studentStatusText, type WorkStatus } from '../domain/status';
 import { buildTriage } from '../domain/triage';
 import { acknowledge, addSubmission, giveFeedback, getWork, markSeen, receivedInClass, reportBlocked, reportProgress, sendTeacherNote } from '../domain/work';
 import { writeReminder } from '../llm/understand';
@@ -97,7 +97,8 @@ api.get('/teacher/assignments', async (c) => {
             SUM(w.status = 'submitted') AS submitted,
             SUM(w.status = 'completed') AS completed,
             SUM(w.status = 'blocked') AS blocked,
-            SUM(w.status = 'assigned') AS silent,
+            SUM(w.status = 'assigned' AND w.flag IS NULL) AS silent,
+            SUM(w.status = 'assigned' AND w.flag IS NOT NULL) AS replied,
             SUM(w.status IN ('acknowledged','in_progress','needs_revision')) AS active
        FROM assignments a JOIN classes c ON c.id = a.class_id LEFT JOIN work w ON w.assignment_id = a.id
       WHERE a.class_id IN (${marks(ids.length)}) AND a.status <> 'cancelled'
@@ -132,7 +133,7 @@ api.get('/teacher/assignments/:id', async (c) => {
       status: a.status, due: when(a.due_at), dueLocal: toLocalInput(a.due_at, grant.timezone),
     },
     work: work.map((w) => ({
-      workId: w.id, name: w.name, linked: w.user_id != null, status: w.status, statusLabel: STATUS_LABEL[w.status as WorkStatus],
+      workId: w.id, name: w.name, linked: w.user_id != null, status: w.status, statusLabel: statusText(w.status as WorkStatus, w.flag),
       overdue: isOverdue(w.status, a.due_at), delivered: !!w.delivered_at, seen: !!w.seen_at, note: w.note, flag: w.flag,
       submissions: submissions.filter((s) => s.work_id === w.id).map((s) => ({ id: s.id, kind: s.kind, text: s.text, mime: s.mime, fileName: s.file_name, hasFile: !!s.has_file, at: when(s.created_at) })),
       feedback: feedback.filter((f) => f.work_id === w.id).map((f) => ({ text: f.text, decision: f.decision, at: when(f.created_at) })),
@@ -343,7 +344,7 @@ api.get('/student/:studentId/work', async (c) => {
 
   const items = rows.map((w) => ({
     workId: w.id, title: w.title, subject: w.subject, instructions: w.instructions, teacher: w.teacher, due: when(w.due_at), dueAt: w.due_at,
-    status: w.status, statusLabel: w.status === 'assigned' ? 'New' : STATUS_LABEL[w.status as WorkStatus], overdue: isOverdue(w.status, w.due_at),
+    status: w.status, statusLabel: studentStatusText(w.status as WorkStatus), overdue: isOverdue(w.status, w.due_at),
     submissions: submissions.filter((s) => s.work_id === w.id).map((s) => ({ id: s.id, kind: s.kind, text: s.text, mime: s.mime, hasFile: !!s.has_file, at: when(s.created_at) })),
     feedback: feedback.filter((f) => f.work_id === w.id).map((f) => ({ text: f.text, decision: f.decision, at: when(f.created_at) })),
   }));
@@ -414,7 +415,7 @@ api.get('/coordinator/schools/:id', async (c) => {
             (SELECT COUNT(*) FROM work w JOIN assignments a ON a.id = w.assignment_id WHERE a.class_id = c.id AND a.status = 'published' AND a.due_at > ?2 AND a.due_at <= ?1 AND w.status IN ('submitted','completed')) AS pastDueDone,
             (SELECT COUNT(*) FROM work w JOIN assignments a ON a.id = w.assignment_id WHERE a.class_id = c.id AND a.status = 'published' AND a.due_at <= ?1 AND a.due_at > ?2 AND w.status IN ('assigned','acknowledged','in_progress','blocked','needs_revision')) AS overdue,
             (SELECT COUNT(*) FROM work w JOIN assignments a ON a.id = w.assignment_id WHERE a.class_id = c.id AND a.status = 'published' AND w.status = 'blocked') AS stuck,
-            (SELECT COUNT(DISTINCT w.student_id) FROM work w JOIN assignments a ON a.id = w.assignment_id WHERE a.class_id = c.id AND a.status = 'published' AND a.due_at > ?1 AND w.status = 'assigned') AS silent,
+            (SELECT COUNT(DISTINCT w.student_id) FROM work w JOIN assignments a ON a.id = w.assignment_id WHERE a.class_id = c.id AND a.status = 'published' AND a.due_at > ?1 AND w.status = 'assigned' AND w.flag IS NULL) AS silent,
             (SELECT group_concat(display_name || COALESCE(' (' || subject || ')', ''), ', ') FROM staff t WHERE t.class_id = c.id AND t.role = 'teacher') AS teachers
        FROM classes c WHERE c.school_id = ?3 ORDER BY c.name`,
     now, weekAgo, schoolId,

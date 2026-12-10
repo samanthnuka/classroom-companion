@@ -7,6 +7,8 @@ import { acknowledge, getWork, raiseFlag, receivedInClass, reportBlocked, report
 import { run } from '../lib/db';
 import { formatWhen, type DeadlineSpec } from '../lib/time';
 import { clearState, say, setState, takeState, type Ctx } from './context';
+import { sendFile } from './api';
+import { openApp } from '../messaging/render';
 import { remindRun } from './demo';
 import { confirmLink, declineLink, switchTo } from './onboarding';
 import { resumePending } from './student';
@@ -99,11 +101,20 @@ export async function handleCallback(ctx: Ctx, data: string): Promise<unknown> {
       await setState(ctx, 'feedback', { workId: id });
       const full = (await getWork(ctx.db, w.id))!;
       const last = await ctx.db.prepare(
-        `SELECT s.kind, s.text, s.created_at, st.name FROM submissions s JOIN work wk ON wk.id = s.work_id JOIN students st ON st.id = wk.student_id
+        `SELECT s.kind, s.text, s.file_id, s.created_at, st.name FROM submissions s JOIN work wk ON wk.id = s.work_id JOIN students st ON st.id = wk.student_id
           WHERE s.work_id = ? ORDER BY s.id DESC LIMIT 1`,
-      ).bind(id).first<{ kind: string; text: string | null; created_at: string; name: string }>();
-      const preview = last ? `${last.name} sent ${last.kind === 'text' ? `“${(last.text ?? '').slice(0, 300)}”` : `a ${last.kind} (open the app to see it)`} · ${formatWhen(last.created_at, ctx.p.teaching[0].timezone)}\n\n` : '';
-      return say(ctx, `${preview}Type your feedback for "${full.title}".`, [[{ text: '✖ Cancel', data: 'nvm' }]]);
+      ).bind(id).first<{ kind: string; text: string | null; file_id: string | null; created_at: string; name: string }>();
+      let preview = '';
+      if (last) {
+        const when = formatWhen(last.created_at, ctx.p.teaching[0].timezone);
+        let what = last.kind === 'text' ? `“${(last.text ?? '').slice(0, 300)}”` : `a ${last.kind}`;
+        if (last.file_id && (last.kind === 'photo' || last.kind === 'document' || last.kind === 'voice')) {
+          const shown = await sendFile(ctx.env, ctx.chatId, last.kind, last.file_id, `${last.name} · ${full.title}`).then(() => true, () => false);
+          what += shown ? ' (above)' : ' (open the app to see it)';
+        }
+        preview = `${last.name} sent ${what} · ${when}\n\n`;
+      }
+      return say(ctx, `${preview}Type your feedback for "${full.title}".`, [openApp(ctx.publicUrl, 'Open in app'), [{ text: '✖ Cancel', data: 'nvm' }]]);
     }
     case 'fd': return teacher.feedbackDecision(ctx, a === 'needs_revision' ? 'needs_revision' : 'completed');
     case 'reply': {

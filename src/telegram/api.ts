@@ -50,6 +50,14 @@ export function sendMessage(env: Env, chatId: number, text: string, buttons?: Bu
   });
 }
 
+const SEND_FILE = { photo: ['sendPhoto', 'photo'], document: ['sendDocument', 'document'], voice: ['sendVoice', 'voice'] } as const;
+
+/** Re-sends a file Telegram already holds, so a teacher can look at it without leaving the chat. */
+export function sendFile(env: Env, chatId: number, kind: keyof typeof SEND_FILE, fileId: string, caption: string) {
+  const [method, field] = SEND_FILE[kind];
+  return tg(env, method, { chat_id: chatId, [field]: fileId, caption: clip(caption, 1000) });
+}
+
 export async function downloadFile(env: Env, fileId: string): Promise<{ bytes: ArrayBuffer; path: string } | null> {
   try {
     const file = await tg<{ file_path?: string }>(env, 'getFile', { file_id: fileId });

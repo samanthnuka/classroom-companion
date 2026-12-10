@@ -5,7 +5,7 @@
 import { many, one } from '../lib/db';
 import { formatWhen } from '../lib/time';
 import type { StudentProfile } from '../domain/access';
-import { OPEN_STATUSES, STATUS_LABEL, type WorkStatus } from '../domain/status';
+import { OPEN_STATUSES, studentStatusText, type WorkStatus } from '../domain/status';
 import { acknowledge, addSubmission, raiseFlag, reportBlocked, reportProgress } from '../domain/work';
 import { CONFIDENCE_FLOOR, interpretStudent, type StudentIntent } from '../llm/understand';
 import { transcribe } from '../llm/client';
@@ -100,7 +100,7 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
 
   const res = await interpretStudent(ctx.env, {
     message: text,
-    open: open.map((w, i) => ({ n: i + 1, subject: w.subject, title: w.title, due: formatWhen(w.due_at, student.timezone), status: STATUS_LABEL[w.status] })),
+    open: open.map((w, i) => ({ n: i + 1, subject: w.subject, title: w.title, due: formatWhen(w.due_at, student.timezone), status: studentStatusText(w.status) })),
     actorUserId: ctx.p.user.id,
     schoolId: student.schoolId,
   });
@@ -215,6 +215,6 @@ export async function resend(ctx: Ctx, student: StudentProfile, open: OpenWork[]
 export async function studentToday(ctx: Ctx, student: StudentProfile) {
   const open = await openWork(ctx, student.studentId);
   if (!open.length) return say(ctx, 'Nothing due. 🎉', [openApp(ctx.publicUrl, 'See past work')]);
-  const lines = open.map((w, i) => `${i + 1}. ${label(w)}\n    ${STATUS_LABEL[w.status]} · due ${formatWhen(w.due_at, student.timezone)}`);
+  const lines = open.map((w, i) => `${i + 1}. ${label(w)}\n    ${studentStatusText(w.status)} · due ${formatWhen(w.due_at, student.timezone)}`);
   return say(ctx, `📚 ${student.name.split(' ')[0]}, your work:\n\n${lines.join('\n')}`, [openApp(ctx.publicUrl)]);
 }

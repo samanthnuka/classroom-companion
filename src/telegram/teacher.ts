@@ -15,7 +15,8 @@ import { inQuietHours } from '../lib/time';
 import { downloadFile, type Button } from './api';
 import { clearState, peekState, say, setState, sourceKey, takeState, type Ctx, type Incoming } from './context';
 
-export const TEACHER_EXAMPLE = '“8B maths: exercise 4.2 q1 to q8, bring it day after. Those who did the extra sheet can skip q8.”';
+/** Always shown with the teacher's own class, never someone else's. */
+export const teacherExample = (className = '8B') => `“${className}: exercise 4.2 q1 to q8, bring it day after. Those who did the extra sheet can skip q8.”`;
 
 const tzOf = (ctx: Ctx) => ctx.p.teaching[0]?.timezone ?? 'Asia/Kolkata';
 const classKey = (name: string) => name.toUpperCase().replace(/CLASS|GRADE|SECTION|STD|[^A-Z0-9]/g, '');
@@ -97,7 +98,7 @@ export async function handleTeacher(ctx: Ctx, m: Incoming) {
   if (intent.intent === 'who_needs_attention') return briefing(ctx);
   if (intent.intent === 'other') return help(ctx);
   if (intent.confidence < CONFIDENCE_FLOOR) {
-    return say(ctx, `I'm not sure what you meant, so nothing was sent. Say it another way, e.g. ${TEACHER_EXAMPLE} — or use the form.`, [openApp(appUrl(ctx, 'new=1'), 'New task form')]);
+    return say(ctx, `I'm not sure what you meant, so nothing was sent. Say it another way, e.g. ${teacherExample(classes[0].className)} — or use the form.`, [openApp(appUrl(ctx, 'new=1'), 'New task form')]);
   }
 
   if (intent.intent === 'create_assignment') {
@@ -136,7 +137,7 @@ export async function createFromIntent(ctx: Ctx, intent: TeacherIntent, original
     return say(ctx, 'Which class is this for?', [classes.map((c) => ({ text: c.className, data: `cls:${c.classId}` }))]);
   }
 
-  if (!intent.title && !intent.instructions) return say(ctx, `What should they do? For example: ${TEACHER_EXAMPLE}`);
+  if (!intent.title && !intent.instructions) return say(ctx, `What should they do? For example: ${teacherExample(grant.className)}`);
 
   const due = resolveDeadline(intent.deadline as DeadlineSpec | null, ctx.now, grant.timezone);
   if (!due.ok) {
@@ -305,7 +306,7 @@ export async function briefing(ctx: Ctx) {
 export function help(ctx: Ctx) {
   return say(
     ctx,
-    `Tell me things like:\n• ${TEACHER_EXAMPLE}\n• “Lab report is due Monday not Friday”\n• “Cancel the lab report”\n• “Who is at risk this week?”\n\nCommands: /today /new /app /switch`,
+    `Tell me things like:\n• ${teacherExample(ctx.p.teaching[0]?.className)}\n• “Lab report is due Monday not Friday”\n• “Cancel the lab report”\n• “Who is at risk this week?”\n\nCommands: /today /new /app /switch`,
     [openApp(ctx.publicUrl)],
   );
 }

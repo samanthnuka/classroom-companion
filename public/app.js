@@ -73,7 +73,13 @@ const EVENT_LABEL = {
   work_completed: 'Completed', submission_received: 'Submission received', feedback_sent: 'Feedback sent', feedback_delivered: 'Feedback delivered',
   reminder_sent: 'Reminder sent', flag_question: 'Question', flag_cant_upload: 'Cannot upload', flag_not_received: 'Asked to resend',
   teacher_replied: 'Teacher replied', student_linked: 'Joined', teacher_linked: 'Teacher joined', send_failed: 'Message failed', student_moved: 'Moved class',
+  students_added: 'Students added', student_reinvited: 'New invite code', teacher_invited: 'Teacher invited', class_created: 'Class created',
+  invite_declined: 'Invite refused (“not me”)',
 };
+function eventDetail(e) {
+  if (e.type === 'students_added') return `${e.detail} student${e.detail === '1' ? '' : 's'}`;
+  return e.title ?? (e.detail === e.student ? null : e.detail);
+}
 
 // ----------------------------------------------------------------- shell ---
 function hats(me) {
@@ -100,13 +106,10 @@ function chrome() {
     student: me.students.find((s) => s.studentId === hatId())?.className ?? '',
     coordinator: 'School overview',
   }[role()];
-  $('header').replaceChildren(
-    h('div', null, h('h1', null, 'Classroom Companion'), h('div', { class: 'sub' }, subtitle)),
-    list.length > 1
-      ? h('select', { 'aria-label': 'Role', onchange: (e) => { state.hat = e.target.value; state.tab = TABS[role()][0][0]; state.detail = null; show(); } },
-          list.map((x) => h('option', { value: x.key, selected: x.key === state.hat }, x.label)))
-      : null,
-  );
+  const switcher = h('select', { 'aria-label': 'Role', onchange: (e) => { state.hat = e.target.value; state.tab = TABS[role()][0][0]; state.detail = null; show(); } },
+    list.map((x) => h('option', { value: x.key, selected: x.key === state.hat }, x.label)));
+  // h() skips null children; replaceChildren() would print the word "null".
+  $('header').replaceChildren(h('div', null, h('h1', null, 'Classroom Companion'), h('div', { class: 'sub' }, subtitle)), ...(list.length > 1 ? [switcher] : []));
   $('tabs').replaceChildren(...TABS[role()].map(([key, label]) =>
     h('button', { class: key === state.tab && !state.detail ? 'on' : '', onclick: () => { state.tab = key; state.detail = null; show(); } }, label)));
 }
@@ -183,7 +186,7 @@ VIEWS['teacher.tasks'] = async () => {
   fab();
   if (!assignments.length) return empty('No tasks yet. Tap “+ New task”, or just type one to the bot.');
   return assignments.map((a) => {
-    const parts = [[a.completed, 'green', 'done'], [a.submitted, 'amber', 'to review'], [a.active, 'blue', 'working'], [a.blocked, 'red', 'stuck'], [a.silent, 'grey', 'no reply']];
+    const parts = [[a.completed, 'green', 'done'], [a.submitted, 'amber', 'to review'], [a.active, 'blue', 'working'], [a.replied, 'blue', 'replied'], [a.blocked, 'red', 'stuck'], [a.silent, 'grey', 'no reply']];
     return h('div', { class: 'card tap', onclick: () => open({ type: 'assignment', id: a.id }) },
       h('div', { class: 'row' }, h('h3', null, a.title), a.status === 'draft' ? chip('Draft', 'amber') : chip(a.class_name)),
       h('div', { class: 'muted' }, `${a.subject ?? ''} · due ${a.due}${a.past ? ' (past)' : ''}`),
@@ -235,7 +238,8 @@ DETAIL.assignment = async ({ id, focus }) => {
       h('div', { class: 'row' }, h('h3', null, w.name),
         h('span', null, w.overdue ? chip('Overdue', 'red') : null, ' ', chip(w.statusLabel, STATUS_COLOUR[w.status]))),
       evidence ? h('div', { class: 'muted' }, evidence) : null,
-      w.note ? h('div', { class: 'muted' }, `“${w.note}”`) : null,
+      w.note && !['completed', 'cancelled', 'excused'].includes(w.status)
+        ? h('div', { class: 'muted' }, w.status === 'submitted' ? `Said earlier: “${w.note}”` : `“${w.note}”`) : null,
       w.submissions.map(submissionView),
       w.feedback.map(feedbackView),
       w.status === 'submitted' ? [feedbackBox, h('div', { class: 'actions' }, button('✅ Complete', send('completed')), button('🔁 Needs redo', send('needs_revision'), 'ghost'))] : null,
@@ -370,8 +374,8 @@ VIEWS['teacher.activity'] = async () => {
   const { events } = await api('/teacher/activity');
   if (!events.length) return empty('Nothing has happened yet.');
   return h('div', { class: 'card' }, events.map((e) => h('div', { class: 'item' },
-    h('div', { class: 'row' }, h('div', null, [EVENT_LABEL[e.type] ?? e.type, e.student].filter(Boolean).join(' · ')), h('span', { class: 'muted' }, e.at)),
-    h('div', { class: 'muted' }, [e.className, e.title ?? e.detail].filter(Boolean).join(' · ')))));
+    h('div', { class: 'row' }, h('div', null, [EVENT_LABEL[e.type] ?? e.type.replaceAll('_', ' '), e.student].filter(Boolean).join(' · ')), h('span', { class: 'muted when' }, e.at)),
+    h('div', { class: 'muted' }, [e.className, eventDetail(e)].filter(Boolean).join(' · ')))));
 };
 
 // --------------------------------------------------------------- student ---
@@ -433,9 +437,10 @@ VIEWS['coordinator.classes'] = async () => {
       h('div', { class: 'row' }, h('h3', null, c.name), c.fallingBehind ? chip('Falling behind', 'red') : c.stuck ? chip(`${c.stuck} stuck`, 'amber') : null),
       h('div', { class: 'muted' }, c.teachers ?? 'No teacher yet'),
       h('div', { class: 'stats' },
-        [[`${c.linked}/${c.students}`, 'joined'], [c.openTasks, 'open tasks'], [c.completionRate == null ? '—' : `${c.completionRate}%`, 'handed in (7d)'],
+        [[`${c.linked}/${c.students}`, 'joined'], [c.openTasks, 'open tasks'], [c.completionRate == null ? '—' : `${c.completionRate}%`, 'handed in*'],
           [c.overdue, 'overdue'], [c.stuck, 'stuck'], [c.silent, 'no reply']].map(([n, l]) => h('div', { class: 'stat' }, h('b', null, n), h('span', null, l)))),
       h('div', { class: 'actions' }, button('Students & teachers', () => open({ type: 'class', schoolId: hatId(), classId: c.classId, name: c.name, classes: data.classes }), 'ghost')))),
+    data.classes.length ? h('p', { class: 'muted' }, '* Share of work that fell due in the last 7 days and was handed in. “—” means nothing fell due.') : null,
     h('div', { class: 'card' }, h('label', null, 'New class'), name, h('div', { class: 'actions' }, button('Create class', async () => {
       await api(`/coordinator/schools/${hatId()}/classes`, { method: 'POST', body: { name: name.value } });
       return show();
@@ -493,10 +498,12 @@ VIEWS['coordinator.people'] = async () => {
 
 VIEWS['coordinator.health'] = async () => {
   const { health } = await api(`/coordinator/schools/${hatId()}`);
-  return h('div', { class: 'stats' },
-    [[health.pendingMessages, 'messages waiting'], [health.failedMessages, 'failed (7d)'], [health.modelFailures24h, 'AI failures (24h)']]
-      .map(([n, l]) => h('div', { class: 'stat card' }, h('b', null, n), h('span', null, l)))),
-  h('p', { class: 'muted center' }, `Background job last ran: ${health.lastJobRun ?? 'not yet'}`);
+  return [
+    h('div', { class: 'stats' },
+      [[health.pendingMessages, 'messages waiting'], [health.failedMessages, 'failed (7d)'], [health.modelFailures24h, 'AI failures (24h)']]
+        .map(([n, l]) => h('div', { class: 'stat card' }, h('b', null, n), h('span', null, l)))),
+    h('p', { class: 'muted center' }, `Background job last ran: ${health.lastJobRun ?? 'not yet'}`),
+  ];
 };
 
 // ----------------------------------------------------------------- start ---

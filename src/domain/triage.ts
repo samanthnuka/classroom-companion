@@ -41,8 +41,8 @@ export function reasonFor(r: Row, now: Date): { code: string; label: string; sco
   const overdue = open && hoursLeft < 0;
 
   if (r.status === 'blocked') return { code: 'stuck', label: r.note ? `Stuck: ${r.note}` : 'Stuck', score: 100 };
-  if (r.flag === 'question') return { code: 'question', label: r.note ? `Asked: ${r.note}` : 'Asked a question', score: 92 };
-  if (r.flag === 'not_received') return { code: 'not_received', label: 'Says they did not get it', score: 86 };
+  if (r.flag === 'question') return { code: 'question', label: r.note ? `❓ ${r.note}` : 'Asked a question', score: 92 };
+  if (r.flag === 'not_received') return { code: 'not_received', label: 'Said they never got it, so it was re-sent', score: 86 };
   if (!open) return null;
   if (r.flag === 'cant_upload') return { code: 'cant_upload', label: 'Says it is done but cannot send it', score: 70 };
   if (r.user_id == null) return { code: 'not_linked', label: 'Cannot receive it: has not joined yet', score: overdue ? 95 : 75 };

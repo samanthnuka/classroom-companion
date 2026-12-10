@@ -8,7 +8,7 @@ import { enqueue } from '../messaging/outbox';
 import { openApp } from '../messaging/render';
 import type { Button } from './api';
 import { say, type Ctx } from './context';
-import { TEACHER_EXAMPLE } from './teacher';
+import { teacherExample } from './teacher';
 
 const BAD_CODE = "That code didn't work. It may be mistyped, already used or expired. Ask your teacher for a new one.";
 
@@ -49,7 +49,7 @@ export async function confirmLink(ctx: Ctx, code: string) {
     );
   }
   if (invite.kind === 'teacher') {
-    return say(ctx, `Welcome, ${invite.display_name} 👋 You can now assign work to ${invite.class_name}. Just type it, for example:\n${TEACHER_EXAMPLE}`, [openApp(ctx.publicUrl)]);
+    return say(ctx, `Welcome, ${invite.display_name} 👋 You can now assign work to ${invite.class_name}. Just type it, for example:\n${teacherExample(invite.class_name ?? undefined)}`, [openApp(ctx.publicUrl)]);
   }
   return say(ctx, `Welcome, ${invite.display_name} 👋 Open the app to see how each class is doing and to add classes, teachers and students.`, [openApp(ctx.publicUrl)]);
 }
@@ -80,7 +80,7 @@ export async function help(ctx: Ctx) {
   if (who.type === 'student') {
     return say(ctx, `Send me:\n• "got it" when you see a task\n• what you're stuck on\n• a photo, file, voice note or typed answer to submit\n\n/today – what's due\n/switch – change student\n\nGot a new code? Just send it.`, [openApp(ctx.publicUrl, 'My work')]);
   }
-  const teacherLines = ctx.p.teaching.length ? `Type a task, a change, or a question:\n• ${TEACHER_EXAMPLE}\n• “Who is at risk this week?”\n\n/today – who to talk to\n` : '';
+  const teacherLines = ctx.p.teaching.length ? `Type a task, a change, or a question:\n• ${teacherExample(ctx.p.teaching[0].className)}\n• “Who is at risk this week?”\n\n/today – who to talk to\n` : '';
   return say(ctx, `${teacherLines}/app – open the app\n/switch – change role`, [openApp(ctx.publicUrl)]);
 }
 

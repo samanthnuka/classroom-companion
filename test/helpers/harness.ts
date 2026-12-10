@@ -76,6 +76,9 @@ export class World {
         this.sent.push({ chatId: body.chat_id, messageId, text: body.text, buttons });
         return Response.json({ ok: true, result: { message_id: messageId } });
       }
+      if (method === 'sendPhoto' || method === 'sendDocument' || method === 'sendVoice') {
+        this.sent.push({ chatId: body.chat_id, messageId: ++this.messageId, text: `[${method} ${body.photo ?? body.document ?? body.voice}] ${body.caption}`, buttons: [] });
+      }
       return Response.json({ ok: true, result: true });
     }
     if (url.endsWith('/chat/completions')) {

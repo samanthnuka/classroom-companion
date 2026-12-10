@@ -64,7 +64,7 @@ Reply with one JSON object with these keys:
 - "class_name": the class the teacher named, e.g. "8B", else null
 - "subject": the subject if stated or obvious, else null
 - "title": short task name, at most 8 words
-- "instructions": the task written clearly for students, keeping every condition and exception the teacher stated
+- "instructions": the task written clearly for students, keeping every condition and exception the teacher stated. Leave the due date and time out: they are stored separately and can change later
 - "deadline": WHEN it is due, as the teacher said it. Do not calculate calendar dates.
     {"type":"relative","days":N}   today=0, tomorrow=1, "day after"/"day after tomorrow"=2, "in 3 days"=3
     {"type":"weekday","weekday":"mon".."sun","said_next":true if they said "next"}

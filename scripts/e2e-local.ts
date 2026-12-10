@@ -53,6 +53,10 @@ const telegram = createServer(async (req, res) => {
     console.log(`   bot → ${names.get(body.chat_id)}: ${String(body.text).replace(/\n/g, '\n      ')}${shown}`);
     result = { message_id: message.message_id };
   }
+  if (method === 'sendPhoto' || method === 'sendDocument' || method === 'sendVoice') {
+    sent.push({ chat_id: body.chat_id, message_id: 5000 + sent.length, text: `[${method}] ${body.caption}`, buttons: [] });
+    console.log(`   bot → ${names.get(body.chat_id)}: [${method}] ${body.caption}`);
+  }
   res.setHeader('content-type', 'application/json');
   res.end(JSON.stringify({ ok: true, result }));
 });

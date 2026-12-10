@@ -60,6 +60,7 @@ describe('minimum live scenario', () => {
     expect(got[0].text).toContain('Received for "Exercise 4.2');
     expect(w.inbox('anita').at(-1)!.text).toContain('Aarav Sharma (8B) submitted');
     await w.press('anita', 'Give feedback');
+    expect(w.inbox('anita').at(-2)!.text).toContain('[sendPhoto '); // the work itself, in the chat
     await w.say('anita', 'Good work. Check the sign in question 5.');
     await w.press('anita', 'Complete');
     const feedback = w.inbox('aarav').at(-1)!;

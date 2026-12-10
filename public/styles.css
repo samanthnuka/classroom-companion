@@ -40,6 +40,8 @@ button.btn:disabled { opacity: .5; }
 .muted { color: var(--muted); font-size: 13px; }
 .center { text-align: center; padding: 20px 0; }
 .item { border-top: 1px solid color-mix(in srgb, var(--muted) 20%, transparent); margin-top: 10px; padding-top: 10px; }
+.card > .item:first-child { border-top: 0; margin-top: 0; padding-top: 0; }
+.when { white-space: nowrap; flex: none; }
 .bar { display: flex; height: 8px; border-radius: 99px; overflow: hidden; background: color-mix(in srgb, var(--muted) 18%, transparent); margin: 8px 0 4px; }
 .bar i { display: block; height: 100%; background: var(--c); }
 .pre { white-space: pre-wrap; overflow-wrap: anywhere; }
