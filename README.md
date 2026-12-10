@@ -248,6 +248,22 @@ npm run dev
 
 To put it online see [docs/DEPLOY.md](docs/DEPLOY.md).
 
+## Runbook
+
+| Task | How |
+|---|---|
+| Deploy | Push to `main` (Cloudflare builds it), or `npm run deploy`. First time: [docs/DEPLOY.md](docs/DEPLOY.md) |
+| Create tables and demo data | `/setup` → First time |
+| Check it is alive | `GET /healthz` shows `lastJobRun` from the last two minutes; `/help` gets an answer |
+| Read logs | Cloudflare → the Worker → Logs, or `npx wrangler tail` |
+| Roll back | Worker → Deployments → previous version, or `npx wrangler rollback`. Data is not rolled back |
+| Restart | Redeploy. Nothing is held in memory |
+| Back up | `npx wrangler d1 export classroom-companion --remote --output=backup.sql` |
+| Bot does not answer | `/setup` → Reconnect the bot |
+| Messages not understood | Look for `model_failure`: wrong key or rate limit. Buttons and the form keep working |
+| Nothing arrives at night | Quiet hours: coordinator → Invites & settings |
+| Rotate the bot token | `/revoke` in BotFather, update the secret, `/setup` → Reconnect |
+
 ## Test accounts
 
 `/setup` → "First time" creates this fictional data and shows a single-use invite link for each.
