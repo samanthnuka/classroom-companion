@@ -68,6 +68,18 @@ describe('quiet hours and background jobs', () => {
     expect(w.problems()).toEqual([]);
   });
 
+  it('releases held messages when the coordinator changes quiet hours', async () => {
+    const w = await classroom();
+    await w.join('meera');
+    vi.setSystemTime(new Date('2026-12-14T23:00:00+05:30'));
+    await w.say('anita', TASK);
+    await w.press('anita', 'Send to students');
+    expect(assigned(w, 'aarav')).toHaveLength(0);
+    const school = (await w.rows<{ id: number }>("SELECT id FROM schools WHERE name LIKE 'Greenfield%'"))[0].id;
+    expect((await w.api('meera', `/coordinator/schools/${school}/settings`, { quietStart: '00:00', quietEnd: '00:00' })).status).toBe(200);
+    expect(assigned(w, 'aarav')).toHaveLength(1);
+  });
+
   it('carries on from the database after a restart without repeating reminders', async () => {
     const w = await classroom();
     await w.say('anita', TASK);

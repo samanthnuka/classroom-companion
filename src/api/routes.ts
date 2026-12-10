@@ -487,6 +487,8 @@ api.post('/coordinator/schools/:id/settings', async (c) => {
   const hm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM, 24-hour.');
   const input = await body(c, z.object({ quietStart: hm, quietEnd: hm }));
   await run(c.env.DB, 'UPDATE schools SET quiet_start = ?, quiet_end = ? WHERE id = ?', input.quietStart, input.quietEnd, schoolId);
+  // Messages already held for the old window are looked at again under the new one.
+  await run(c.env.DB, `UPDATE outbox SET not_before = ? WHERE school_id = ? AND status = 'pending' AND attempts = 0`, nowIso(), schoolId);
   await record(c.env.DB, { type: 'settings_changed', schoolId, actorUserId: p.user.id, detail: `quiet ${input.quietStart}-${input.quietEnd}` });
   return c.json({ ok: true });
 });
