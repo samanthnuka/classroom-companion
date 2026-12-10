@@ -1,0 +1,321 @@
+# Classroom Companion
+
+A Telegram bot and Mini App that tells a teacher **who to talk to tomorrow morning, and why**.
+
+Teachers type homework the way they would in a WhatsApp group. Students answer in their own words,
+with a photo, a file or a voice note. The system keeps the state, nudges the right students at the
+right time, and turns forty messages into one short list.
+
+- Product thinking: [docs/PRD.md](docs/PRD.md) · [docs/IMPLEMENTATION_NOTE.md](docs/IMPLEMENTATION_NOTE.md)
+- Put it live: [docs/DEPLOY.md](docs/DEPLOY.md)
+- Changing it: [CLAUDE.md](CLAUDE.md)
+
+## Chat or Mini App?
+
+**Chat is for events and one-step actions. The Mini App is for state, scanning and decisions.**
+
+| In the bot chat | In the Mini App |
+|---|---|
+| Teacher types or says a task, a change, a question | Today: who needs attention, what to review |
+| Draft card → **Send** | Tasks: every student's status, submissions, feedback history |
+| Student gets the task: **Got it / I'm stuck / I'll show it in class** | Student: to do, done, feedback |
+| Student replies in plain words, sends photos, files, voice | Coordinator: classes at a glance, add classes, people, quiet hours |
+| Reminders, alerts, feedback, morning briefing | A task form that works with no language model |
+
+Why: teachers are on their phones between classes and students already live in chat. A message is the
+fastest way to say something; a screen is the fastest way to understand where thirty students are.
+
+## The one thing built to be great: the "Talk to" list
+
+Each morning (and on `/today` or "who is at risk this week?") a teacher gets the few students to
+talk to, ordered by urgency, with the reason. It separates what a WhatsApp group cannot:
+
+stuck · asked a question · never got it · cannot receive it (not joined, or blocked the bot) ·
+done but cannot send it · overdue, saw it and never replied · overdue, no sign they saw it ·
+due soon and silent · redo not sent
+
+The list is computed by rules from stored facts ([src/domain/triage.ts](src/domain/triage.ts)).
+The model only writes a one-or-two-line introduction, which is dropped if it names a student who
+is not on the list.
+
+## Architecture
+
+```mermaid
+flowchart TB
+  chat["Telegram chats<br/>teacher and student"]
+  app["Mini App<br/>teacher, student, coordinator"]
+  subgraph worker["Cloudflare Worker"]
+    hook["POST /telegram/webhook<br/>secret header, update_id dedupe"]
+    api["/api<br/>Telegram initData signature check"]
+    access["access.ts<br/>every permission decision"]
+    domain["domain<br/>assignments, work, reminders, triage"]
+    llm["llm<br/>schema check, one retry, fallback"]
+    outbox["outbox<br/>quiet hours, retries, no duplicates"]
+    cron["cron, every minute"]
+  end
+  db[("D1 (SQLite)")]
+  model["Language model and speech to text<br/>Groq by default"]
+
+  chat --> hook --> access
+  app --> api --> access
+  access --> domain
+  hook --> llm --> model
+  cron --> domain
+  domain <--> db
+  domain --> outbox --> chat
+```
+
+One Worker, one database, no queue service and no always-on server. Anything that must happen
+later is a row in the database, so a restart loses nothing.
+
+## Domain and access model
+
+```mermaid
+erDiagram
+  SCHOOL ||--o{ SCHOOL_CLASS : has
+  SCHOOL ||--o{ STAFF : grants
+  USER ||--o{ STAFF : holds
+  SCHOOL_CLASS ||--o{ STAFF : "teacher of"
+  USER ||--o{ STUDENT : "signs in as"
+  STUDENT ||--o{ ENROLMENT : has
+  SCHOOL_CLASS ||--o{ ENROLMENT : has
+  SCHOOL_CLASS ||--o{ ASSIGNMENT : has
+  ASSIGNMENT ||--o{ WORK : "one per targeted student"
+  STUDENT ||--o{ WORK : owns
+  WORK ||--o{ SUBMISSION : has
+  WORK ||--o{ FEEDBACK : has
+  WORK ||--o{ REMINDER : has
+```
+
+A `USER` is a Telegram account. A `STUDENT` is a school record. They are separate on purpose: one
+family phone can hold two siblings, and one adult can be a teacher and a coordinator.
+
+| | Student | Teacher | Coordinator |
+|---|---|---|---|
+| Own tasks, submissions, feedback | read and act | | |
+| Tasks they set, or in their subject in that class | | full | |
+| Another subject's task in a shared class | | title and teacher only, in the same-day warning | |
+| Class roster and invite codes | | own classes | own school |
+| Student work and submitted files | own | tasks they manage | never |
+| Class counts, teachers, moves, quiet hours | | | own school |
+
+All of this is enforced in [src/domain/access.ts](src/domain/access.ts), on the server, for both
+the API and every bot button. "Not yours" and "does not exist" return the same answer, and each
+refusal is logged as `access_denied`.
+
+## Identity model
+
+- A Telegram account is **nobody** until it redeems a code (`CC-XXXX-XXXX`) or its invite link.
+- A code is for one person, single use, valid 14 days, and shows *"You are joining as … Is that
+  you?"* before linking. This catches a code handed to the wrong child or class.
+- "No, that's not me" tells the class teachers. Five wrong codes in an hour pauses that account.
+- Names come from the school roster, never from the Telegram profile.
+- Siblings on one phone: `/switch`. Replying to a task, reminder or feedback message always acts on
+  the child it was about.
+- Lost phone or wrong person: reset the link in the Mini App; the old link stops working.
+- The Mini App sends Telegram's signed `initData`; the server checks the HMAC and age (24 hours).
+
+## State model
+
+An **assignment** is `draft → published → cancelled`. A change after publishing keeps the status,
+bumps a version and tells students who already received it. Each student's **work** has its own state:
+
+```mermaid
+stateDiagram-v2
+  [*] --> assigned
+  assigned --> acknowledged: got it
+  assigned --> in_progress: working
+  acknowledged --> in_progress: working
+  in_progress --> blocked: stuck
+  blocked --> in_progress: unstuck
+  assigned --> submitted: sends work
+  in_progress --> submitted: sends work
+  blocked --> submitted: sends work
+  submitted --> completed: teacher accepts
+  submitted --> needs_revision: redo
+  needs_revision --> submitted: sends again
+  assigned --> completed: received in class
+  assigned --> cancelled: task cancelled
+  assigned --> excused: moved class
+```
+
+The diagram shows the usual paths; the exact rules are the table in
+[src/domain/status.ts](src/domain/status.ts). Differences from the brief's list, and why:
+
+- **Overdue is not stored.** It is "still open and past the due time", so it can never be stale.
+- **Draft and cancelled belong to the assignment**; a cancellation then closes the open work.
+- **`excused` was added** for a student who changes class before finishing.
+- **Flags** (asked a question, cannot send it, asked for it again) sit beside the status, because
+  they do not change how far the work has got.
+
+Every change is a compare-and-set (`UPDATE … WHERE status IN (…)`), so a double tap or a Telegram
+retry cannot apply twice.
+
+## Reminder policy
+
+The numbers are in one file: [src/policy.ts](src/policy.ts).
+
+| Situation | What happens |
+|---|---|
+| No reply, 4 hours after delivery | One gentle "did you see this?" |
+| Due within 18 hours, no reply / started | A due-soon reminder (wording differs) |
+| Said "stuck", no teacher reply for 3 hours | A supportive check-in to the student **and** an alert to the teacher. Never a deadline nag |
+| Redo requested, nothing for 24 hours | One nudge |
+| Past due | One "send what you have, or say what stopped you"; nothing after 48 hours |
+| Submitted, completed, cancelled, excused | Nothing |
+| Not linked, or blocked the bot | Nothing to the student; shown to the teacher |
+
+Limits: at most 2 a day per student across all subjects, at least 3 hours apart, one of each kind
+per due date (a new due date resets this). When limits bite, the most urgent kind wins.
+
+**Quiet hours** (default 21:00 to 07:00, per school) hold every message the system starts,
+including teacher alerts. Messages are written when they are *sent*, so one held overnight carries
+the latest due date, and one for a cancelled task is dropped. A reply to something a person just
+typed is sent straight away.
+
+**Run it by hand** (while `DEMO_MODE` is on): a teacher sends `/remind` or uses the card on the
+Today tab, and picks now, +5 h, +20 h, +30 h or +3 days. The result says who was nudged and why
+others were not.
+
+## Where the model decides, and where code does
+
+| Step | Model | Code |
+|---|---|---|
+| Teacher message | Intent, title, instructions, what was *said* about the deadline, names, which open task | Picks the class (only theirs), calculates the date, matches names to the roster, shows a draft to confirm |
+| Student message | One of ten intents, which task, a short note | Acts only at confidence 0.6 or more; otherwise offers buttons. Applies state rules |
+| Reminder | One line of wording with `{name}` | Decides who and when. Rejects wording with dates or times; falls back to a fixed line |
+| Morning briefing | A short introduction | Builds the list. Rejects an introduction that names someone not on it |
+| Voice note | Transcript | If it fails, the voice note itself is kept |
+
+How bad output is contained:
+
+- Replies must parse and match a schema (zod); one retry with the error, then a fallback.
+- Intents are a fixed list. There is no "do whatever the text says" path.
+- Message text is passed as data to describe. Even a successful prompt injection can only pick one
+  of those intents, which code then checks against the sender's permissions.
+- Nothing reaches students until a teacher confirms.
+- Data sent to the model is minimal: no rosters, no other student's work. Names are sent only when
+  someone types them, or in the morning briefing for students already on that teacher's list.
+
+**Defaults the code applies:** a day with no time means 8:00 pm; "evening" is 6:00 pm; "Friday"
+said on a Friday means next week; "next Friday" offers a one-tap "I meant a week later".
+
+### Testing the language understanding
+
+- `npm test` uses a scripted model, including broken, hostile and low-confidence replies.
+- `npm run eval` scores the **real** model on [evals/cases.json](evals/cases.json) (30 messages in
+  English and mixed Hindi/Telugu, including the pilot pack's examples) and fails below 85%.
+- As the product grows: add every real misread (with consent, names removed) to the golden set, and
+  run it on every prompt or model change.
+
+## Failure handling
+
+| What goes wrong | What happens |
+|---|---|
+| Model down, slow or returns junk | Teacher is told nothing was sent and offered the form; student gets buttons and the message is kept; wording falls back to fixed text. Logged as `model_failure` |
+| Telegram retries an update | `update_id` is claimed once |
+| Double tap | Publishing, linking and status changes only work once |
+| Same photo or file twice | Stored once; the student is told |
+| Telegram API fails while sending | Retried with backoff, up to 5 attempts |
+| Student blocked the bot | Marked unreachable and shown on the teacher's list |
+| Worker restarts or is redeployed | State is in D1; cron resumes; half-sent rows are released after 5 minutes |
+| File no longer available | The app says to ask the student to send it again |
+| Unknown command or old button | Help text; nothing changes |
+| Wrong class or school | Refused, and logged |
+
+## Run it
+
+Requires Node 22.12 or newer.
+
+```bash
+npm install
+npm test            # unit and scenario tests
+npm run e2e         # the interview scenario on the real Workers runtime, no accounts needed
+npm run typecheck
+```
+
+With a real bot on your machine:
+
+```bash
+cp .env.example .dev.vars     # fill in the token, setup secret and model key
+# in a second terminal, start any https tunnel to port 8787, for example:
+#   cloudflared tunnel --url http://localhost:8787
+# put the tunnel's address in .dev.vars as PUBLIC_URL, then:
+npm run dev
+# open <tunnel address>/setup
+# locally the job has no timer; run it with: curl "http://localhost:8787/__scheduled"
+```
+
+To put it online see [docs/DEPLOY.md](docs/DEPLOY.md).
+
+## Test accounts
+
+`/setup` → "First time" creates this fictional data and shows a single-use invite link for each.
+Codes are random, so none are written here.
+
+| School | Person | Role |
+|---|---|---|
+| Greenfield Public School | Meera | Coordinator |
+| | Anita Rao | Teacher, 8B Maths |
+| | Farah Khan | Teacher, 8B English |
+| | Vikram Das | Teacher, 8A Science |
+| | Aarav Sharma, Diya Reddy | Students, 8B |
+| | Kabir Nair | Student, 8A |
+| Riverside High School | Joseph Thomas | Teacher, 8A Maths |
+| | Neha Verma | Student, 8A |
+
+The second school exists to show that nothing crosses schools.
+
+## Representative test cases
+
+Automated versions are in `test/`; these can be repeated by hand.
+
+1. **Assign with a relative date, then change it.** As Anita: `8B maths: do exercise 4.2 q1 to q8,
+   bring it day after. Those who did the extra sheet can skip q8.` Expect a draft due two days
+   later at 8:00 pm. Send it. Then `maths homework is due Friday now` → Apply. The student sees the
+   old and new date.
+2. **Stuck and silent are treated differently.** Aarav replies `stuck on question 5`; Anita gets an
+   alert. Diya says nothing. Anita sends `/remind` → +5 hours. Aarav gets a check-in and Anita a
+   "still stuck" alert; Diya gets a gentle "did you see this?" nudge. (Do this in school hours, or
+   turn quiet hours off first.)
+3. **Wrong class and reused code.** Anita sends `8A: do exercise 1 tomorrow` → refused. Another
+   account sends Aarav's used code → "That code didn't work".
+
+## Logs
+
+One JSON line per event (Cloudflare → the Worker → Logs, or `npx wrangler tail`). Most of them also
+feed the Activity tab.
+
+`assignment_created`, `assignment_published`, `assignment_updated`, `assignment_cancelled`,
+`reminder_run`, `reminder_sent`, `submission_received`, `feedback_sent`, `feedback_delivered`,
+`model_failure`, `send_failed`, `access_denied`, `duplicate_ignored`, `triage_viewed`
+
+```json
+{"event":"reminder_sent","at":"…","schoolId":1,"assignmentId":3,"studentId":2,"detail":"silent_nudge"}
+```
+
+`GET /healthz` returns the last time the background job ran.
+
+## Known limitations
+
+- "Seen" means the student tapped, replied or opened the app. Telegram gives bots no read receipts.
+- A direct reply that fails to send is not retried (the action is still saved).
+- Targeting particular students needs a full or unique first name.
+- Teachers cannot attach files to a task, and one task goes to one class.
+- A teacher with two subjects in one class gets the first subject on tasks made with the form.
+- Demo time jumps record reminders at the pretend time. Jump forwards in order, or reset.
+- Free tiers: 20 queued messages go per run and the rest follow a minute at a time. A whole school
+  writing at once would hit the model provider's rate limit, which falls back to buttons.
+- No schema migrations: tables are created if missing, never altered.
+- The golden set is small and written for this project, not collected from the school.
+- The setup page is protected only by a long secret, with no rate limit.
+- No data retention or deletion policy yet. For real students (13 to 14) that needs parental
+  consent and a decision on what the model provider may receive.
+
+**Production next:** a queue for sending, migrations, per-school settings and onboarding import,
+names replaced before model calls, alerting on `model_failure` and `send_failed`, retention rules.
+
+## Built with
+
+Written with an AI coding agent (Claude). TypeScript on Cloudflare Workers and D1; libraries Hono
+and zod; wrangler and vitest for tooling. No starter template.
