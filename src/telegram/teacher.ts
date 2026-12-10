@@ -1,0 +1,308 @@
+// A teacher's chat: "type it the way you would in WhatsApp". The model reads the message;
+// code picks the class (only ones this teacher teaches), works out the date, and shows a
+// card. Nothing is sent to students until the teacher taps it.
+
+import { many, one, run } from '../lib/db';
+import { addDays, formatWhen, localParts, resolveDeadline, type DeadlineSpec } from '../lib/time';
+import { deny, requireTeacherAssignment, requireTeacherWork, type TeachingGrant } from '../domain/access';
+import { createDraft, getAssignment, sameDayWorkload, updateAssignment, cancelAssignment, publishAssignment } from '../domain/assignments';
+import { composeDigest } from '../domain/digest';
+import { giveFeedback, getWork, sendTeacherNote } from '../domain/work';
+import { CONFIDENCE_FLOOR, interpretTeacher, type TeacherIntent } from '../llm/understand';
+import { transcribe } from '../llm/client';
+import { openApp } from '../messaging/render';
+import { inQuietHours } from '../lib/time';
+import { downloadFile, type Button } from './api';
+import { clearState, peekState, say, setState, sourceKey, takeState, type Ctx, type Incoming } from './context';
+
+export const TEACHER_EXAMPLE = '“8B maths: exercise 4.2 q1 to q8, bring it day after. Those who did the extra sheet can skip q8.”';
+
+const tzOf = (ctx: Ctx) => ctx.p.teaching[0]?.timezone ?? 'Asia/Kolkata';
+const classKey = (name: string) => name.toUpperCase().replace(/CLASS|GRADE|SECTION|STD|[^A-Z0-9]/g, '');
+const appUrl = (ctx: Ctx, query: string) => (ctx.publicUrl ? `${ctx.publicUrl}/?${query}` : null);
+
+function uniqueClasses(ctx: Ctx): TeachingGrant[] {
+  const seen = new Map<number, TeachingGrant>();
+  for (const t of ctx.p.teaching) if (!seen.has(t.classId)) seen.set(t.classId, t);
+  return [...seen.values()];
+}
+
+async function openAssignments(ctx: Ctx) {
+  const ids = uniqueClasses(ctx).map((c) => c.classId);
+  if (!ids.length) return [];
+  return many<{ id: number; class_name: string; title: string; instructions: string; due_at: string }>(
+    ctx.db,
+    `SELECT a.id, c.name AS class_name, a.title, a.instructions, a.due_at FROM assignments a JOIN classes c ON c.id = a.class_id
+      WHERE a.class_id IN (${ids.map(() => '?').join(',')}) AND a.status = 'published' AND a.due_at > ?
+      ORDER BY a.due_at LIMIT 15`,
+    ...ids, new Date(ctx.now.getTime() - 3 * 86400_000).toISOString(),
+  );
+}
+
+export async function handleTeacher(ctx: Ctx, m: Incoming) {
+  let text = m.text;
+
+  if (m.file) {
+    if (m.file.kind !== 'voice') return say(ctx, 'I can’t attach files to tasks yet. Describe the task in text or a voice note.');
+    const audio = await downloadFile(ctx.env, m.file.fileId);
+    const heard = audio ? await transcribe(ctx.env, audio.bytes, 'voice.ogg', m.file.mime ?? 'audio/ogg') : null;
+    if (!heard) return say(ctx, 'I could not read that voice note. Please type it, or use the form.', [openApp(appUrl(ctx, 'new=1'), 'New task form')]);
+    text = heard;
+    await say(ctx, `🎙 I heard: “${heard}”`);
+  }
+  if (!text) return;
+
+  const state = await peekState(ctx);
+  if (state?.state === 'feedback') {
+    await setState(ctx, 'feedback_decide', { workId: state.data.workId, text, key: sourceKey(ctx, m.messageId) });
+    return say(ctx, `Your feedback:\n“${text}”\n\nMark it as?`, [
+      [{ text: '✅ Complete', data: 'fd:completed' }, { text: '🔁 Needs redo', data: 'fd:needs_revision' }],
+      [{ text: '✖ Cancel', data: 'nvm' }],
+    ]);
+  }
+  if (state?.state === 'reply') {
+    await clearState(ctx);
+    const scope = await requireTeacherWork(ctx.db, ctx.p, state.data.workId);
+    await sendTeacherNote(ctx.db, (await getWork(ctx.db, scope.id))!, text, ctx.p.user.id, sourceKey(ctx, m.messageId));
+    return say(ctx, `Sent to the student.${await quietNote(ctx)}`);
+  }
+  let original = text;
+  let forcedClass: number | undefined;
+  if (state?.state === 'need_due') {
+    await clearState(ctx);
+    original = `${state.data.original}\nDue: ${text}`;
+    forcedClass = state.data.classId;
+  }
+
+  const classes = uniqueClasses(ctx);
+  if (!classes.length) {
+    return say(ctx, 'You are set up as a coordinator. Manage classes, teachers and students in the app.', [openApp(ctx.publicUrl)]);
+  }
+
+  const open = await openAssignments(ctx);
+  const tz = tzOf(ctx);
+  const res = await interpretTeacher(ctx.env, {
+    message: original,
+    classes: ctx.p.teaching.map((t) => `${t.className}${t.subject ? ` (${t.subject})` : ''}`),
+    nowLocal: formatWhen(ctx.now, tz),
+    open: open.map((a, i) => ({ n: i + 1, className: a.class_name, title: a.title, due: formatWhen(a.due_at, tz), instructions: a.instructions })),
+    actorUserId: ctx.p.user.id,
+    schoolId: classes[0].schoolId,
+  });
+  if (!res.ok) {
+    // Deterministic fallback: the app form does the same job without any model.
+    return say(ctx, "I couldn't read that just now. Nothing was sent. Use the form instead — it works without AI.", [openApp(appUrl(ctx, 'new=1'), 'New task form')]);
+  }
+  const intent = res.data;
+  if (intent.intent === 'who_needs_attention') return briefing(ctx);
+  if (intent.intent === 'other' || intent.confidence < CONFIDENCE_FLOOR) return help(ctx);
+
+  if (intent.intent === 'create_assignment') {
+    return createFromIntent(ctx, intent, original, sourceKey(ctx, m.messageId), forcedClass);
+  }
+
+  const target = intent.assignment_number ? open[intent.assignment_number - 1] : open.length === 1 ? open[0] : undefined;
+  if (!open.length) return say(ctx, 'There are no open tasks to change.');
+  if (!target) {
+    await setState(ctx, 'pick_change', { intent });
+    return say(ctx, 'Which task do you mean?', open.slice(0, 8).map((a) => [{ text: `${a.class_name}: ${a.title}`.slice(0, 60), data: `chg:${a.id}` }]));
+  }
+  return proposeChange(ctx, intent, target.id);
+}
+
+export async function createFromIntent(ctx: Ctx, intent: TeacherIntent, original: string, key: string, classId?: number) {
+  const classes = uniqueClasses(ctx);
+  let grant = classId ? classes.find((c) => c.classId === classId) : undefined;
+
+  if (!grant && intent.class_name) {
+    grant = classes.find((c) => classKey(c.className) === classKey(intent.class_name!));
+    if (!grant) {
+      // The class was named but is not theirs: refuse, and keep a record of the attempt.
+      const exists = await one<{ id: number }>(ctx.db, `SELECT id FROM classes WHERE school_id = ? AND upper(name) = ?`, classes[0].schoolId, classKey(intent.class_name));
+      if (exists) await deny(ctx.db, ctx.p, `create assignment for class ${exists.id}`).catch(() => {});
+      return say(ctx, `You don’t teach ${intent.class_name}, so I can’t post there. Your class${classes.length > 1 ? 'es' : ''}: ${classes.map((c) => c.className).join(', ')}.`);
+    }
+  }
+  if (!grant) {
+    const bySubject = intent.subject ? ctx.p.teaching.filter((t) => t.subject?.toLowerCase() === intent.subject!.toLowerCase()) : [];
+    if (classes.length === 1) grant = classes[0];
+    else if (bySubject.length === 1) grant = bySubject[0];
+  }
+  if (!grant) {
+    await setState(ctx, 'pick_class', { intent, original, key });
+    return say(ctx, 'Which class is this for?', [classes.map((c) => ({ text: c.className, data: `cls:${c.classId}` }))]);
+  }
+
+  if (!intent.title && !intent.instructions) return say(ctx, `What should they do? For example: ${TEACHER_EXAMPLE}`);
+
+  const due = resolveDeadline(intent.deadline as DeadlineSpec | null, ctx.now, grant.timezone);
+  if (!due.ok) {
+    await setState(ctx, 'need_due', { intent, original, key, classId: grant.classId });
+    const why = due.reason === 'past' ? 'That time has already passed.' : due.reason === 'too_far' ? 'That date is very far away.' : '';
+    return say(ctx, `${why} When is it due? Tap one, or type it (e.g. “Monday 6pm”).`.trim(), [
+      [{ text: 'Tomorrow', data: 'due:1' }, { text: 'In 2 days', data: 'due:2' }, { text: 'In a week', data: 'due:7' }],
+      [{ text: '✖ Cancel', data: 'nvm' }],
+    ]);
+  }
+
+  // "Only for Aarav and Diya": names are matched to the roster by code, never guessed.
+  let targetIds: number[] | null = null;
+  if (intent.student_names.length) {
+    const roster = await many<{ id: number; name: string }>(
+      ctx.db, `SELECT s.id, s.name FROM students s JOIN enrolments e ON e.student_id = s.id AND e.active = 1 WHERE e.class_id = ?`, grant.classId,
+    );
+    const ids: number[] = [];
+    const unknown: string[] = [];
+    for (const wanted of intent.student_names) {
+      const w = wanted.trim().toLowerCase();
+      const hits = roster.filter((s) => s.name.toLowerCase() === w || s.name.toLowerCase().split(' ')[0] === w);
+      if (hits.length === 1) ids.push(hits[0].id);
+      else unknown.push(wanted);
+    }
+    if (unknown.length) return say(ctx, `I couldn’t match ${unknown.join(', ')} to exactly one student in ${grant.className}. Send it again with full names.`);
+    targetIds = ids;
+  }
+
+  const subject = intent.subject ?? ctx.p.teaching.find((t) => t.classId === grant!.classId)?.subject ?? null;
+  const { assignment } = await createDraft(ctx.db, {
+    schoolId: grant.schoolId,
+    classId: grant.classId,
+    teacherId: ctx.p.user.id,
+    subject,
+    title: intent.title ?? intent.instructions!.slice(0, 60),
+    instructions: intent.instructions ?? intent.title!,
+    dueAt: due.dueAt.toISOString(),
+    targetIds,
+    sourceKey: key,
+  });
+  return showDraft(ctx, assignment.id, !!intent.deadline?.said_next);
+}
+
+export async function showDraft(ctx: Ctx, assignmentId: number, saidNext = false) {
+  const a = await getAssignment(ctx.db, assignmentId);
+  if (!a || a.status !== 'draft') return say(ctx, 'That draft is no longer open.');
+  const grant = ctx.p.teaching.find((t) => t.classId === a.class_id)!;
+  const tz = grant.timezone;
+  const targets: number[] = a.target_ids ? JSON.parse(a.target_ids) : [];
+  const roster = await many<{ id: number; name: string; user_id: number | null }>(
+    ctx.db, `SELECT s.id, s.name, s.user_id FROM students s JOIN enrolments e ON e.student_id = s.id AND e.active = 1 WHERE e.class_id = ?`, a.class_id,
+  );
+  const who = targets.length ? roster.filter((r) => targets.includes(r.id)) : roster;
+  const notJoined = who.filter((r) => r.user_id == null).length;
+  const clash = await sameDayWorkload(ctx.db, a.class_id, a.due_at, tz, a.id);
+
+  const lines = [
+    `📝 Draft for ${grant.className}${a.subject ? ` · ${a.subject}` : ''}`,
+    '',
+    a.title,
+    a.instructions,
+    '',
+    `⏰ Due ${formatWhen(a.due_at, tz)}`,
+    `👥 ${targets.length ? who.map((r) => r.name).join(', ') : `Whole class (${who.length})`}${notJoined ? ` — ${notJoined} not joined yet` : ''}`,
+  ];
+  if (clash.length) {
+    lines.push(`⚠️ ${grant.className} already has ${clash.length} other task${clash.length > 1 ? 's' : ''} due that day: ${clash.map((c) => `${c.title}${c.teacher ? ` (${c.teacher})` : ''}`).join(', ')}`);
+  }
+  const edit = appUrl(ctx, `assignment=${a.id}`);
+  const buttons: Button[][] = [
+    [{ text: '✅ Send to students', data: `pub:${a.id}` }, { text: '✖ Discard', data: `disc:${a.id}` }],
+    [{ text: '📅 +1 day', data: `plus:${a.id}:1` }, ...(saidNext ? [{ text: '📅 I meant a week later', data: `plus:${a.id}:7` }] : []), ...(edit ? [{ text: '✏️ Edit', webApp: edit }] : [])],
+  ];
+  return say(ctx, lines.join('\n'), buttons);
+}
+
+export async function moveDraft(ctx: Ctx, assignmentId: number, days: number) {
+  await requireTeacherAssignment(ctx.db, ctx.p, assignmentId);
+  const a = (await getAssignment(ctx.db, assignmentId))!;
+  if (a.status !== 'draft') return say(ctx, 'That one is already sent. Tell me the new date instead.');
+  await run(ctx.db, `UPDATE assignments SET due_at = ? WHERE id = ? AND status = 'draft'`, addDays(a.due_at, days), a.id);
+  return showDraft(ctx, a.id);
+}
+
+export async function publish(ctx: Ctx, assignmentId: number) {
+  await requireTeacherAssignment(ctx.db, ctx.p, assignmentId);
+  const r = await publishAssignment(ctx.db, assignmentId, ctx.p.user.id);
+  if (r.status !== 'published') return say(ctx, r.status === 'already' ? 'Already sent ✅' : 'That task was cancelled.');
+  const missing = r.unlinked.length ? `\nNot joined yet: ${r.unlinked.join(', ')} (share their invite code from the app).` : '';
+  return say(ctx, `✅ Assigned to ${r.recipients} student${r.recipients === 1 ? '' : 's'}.${missing}${await quietNote(ctx)}`, [openApp(appUrl(ctx, `assignment=${assignmentId}`), 'Track in app')]);
+}
+
+async function quietNote(ctx: Ctx) {
+  const s = await one<{ quiet_start: string; quiet_end: string; timezone: string }>(
+    ctx.db, `SELECT quiet_start, quiet_end, timezone FROM schools WHERE id = ?`, ctx.p.teaching[0]?.schoolId ?? 0,
+  );
+  if (!s || !inQuietHours(ctx.now, s.quiet_start, s.quiet_end, s.timezone)) return '';
+  return `\n🌙 It's quiet hours, so students will get it at ${s.quiet_end}.`;
+}
+
+export async function proposeChange(ctx: Ctx, intent: TeacherIntent, assignmentId: number) {
+  await requireTeacherAssignment(ctx.db, ctx.p, assignmentId);
+  const a = (await getAssignment(ctx.db, assignmentId))!;
+  const grant = ctx.p.teaching.find((t) => t.classId === a.class_id)!;
+  const tz = grant.timezone;
+  const token = crypto.randomUUID().slice(0, 8);
+
+  if (intent.intent === 'cancel_assignment') {
+    return say(ctx, `Cancel “${a.title}” for ${grant.className}? Students who have it will be told.`, [
+      [{ text: 'Yes, cancel it', data: `cxl:${a.id}` }, { text: 'Keep it', data: 'nvm' }],
+    ]);
+  }
+
+  let dueAt: string | null = null;
+  if (intent.deadline && intent.deadline.type !== 'none') {
+    const spec = { ...(intent.deadline as DeadlineSpec) };
+    if (!spec.time && !spec.part_of_day) {
+      // "Now due Monday" keeps the old time of day.
+      const old = localParts(new Date(a.due_at), tz);
+      spec.time = `${String(old.hour).padStart(2, '0')}:${String(old.minute).padStart(2, '0')}`;
+    }
+    const due = resolveDeadline(spec, ctx.now, tz);
+    if (!due.ok) return say(ctx, 'I could not work out a future date from that. Try “move it to Monday 6pm”.');
+    dueAt = due.dueAt.toISOString();
+  }
+  const instructions = intent.instructions && intent.instructions !== a.instructions ? intent.instructions : null;
+  const title = intent.title && intent.title !== a.title ? intent.title : null;
+  if (!dueAt && !instructions && !title) return say(ctx, `What should change in “${a.title}”?`);
+
+  const lines = [`✏️ Change “${a.title}” (${grant.className})`];
+  if (dueAt) lines.push(`Due: ${formatWhen(a.due_at, tz)} → ${formatWhen(dueAt, tz)}`);
+  if (title) lines.push(`Name: ${title}`);
+  if (instructions) lines.push(`Instructions will read:\n${instructions}`);
+  await setState(ctx, 'change', { token, assignmentId: a.id, dueAt, instructions, title });
+  return say(ctx, lines.join('\n\n'), [[{ text: '✅ Apply & tell students', data: `apply:${token}` }, { text: '✖ Leave it', data: 'nvm' }]]);
+}
+
+export async function applyChange(ctx: Ctx, token: string) {
+  const pending = await takeState(ctx, 'change');
+  if (!pending || pending.token !== token) return say(ctx, 'That change was already applied or has expired.');
+  await requireTeacherAssignment(ctx.db, ctx.p, pending.assignmentId);
+  const r = await updateAssignment(ctx.db, pending.assignmentId, pending, ctx.p.user.id);
+  return say(ctx, r.changed ? `✅ Updated. Students who already had it are being told.${await quietNote(ctx)}` : 'Nothing to change.');
+}
+
+export async function cancel(ctx: Ctx, assignmentId: number) {
+  await requireTeacherAssignment(ctx.db, ctx.p, assignmentId);
+  const r = await cancelAssignment(ctx.db, assignmentId, ctx.p.user.id);
+  return say(ctx, r.changed ? `❌ Cancelled. Students who had it are being told.${await quietNote(ctx)}` : 'Already cancelled.');
+}
+
+export async function feedbackDecision(ctx: Ctx, decision: 'completed' | 'needs_revision') {
+  const pending = await takeState(ctx, 'feedback_decide');
+  if (!pending) return say(ctx, 'That feedback was already sent or has expired.');
+  await requireTeacherWork(ctx.db, ctx.p, pending.workId);
+  const r = await giveFeedback(ctx.db, { workId: pending.workId, teacherId: ctx.p.user.id, text: pending.text, decision, sourceKey: pending.key });
+  const replies = { sent: `✅ Feedback sent.${await quietNote(ctx)}`, duplicate: 'Already sent ✅', not_allowed: 'That work is not waiting for review any more.' };
+  return say(ctx, replies[r]);
+}
+
+export async function briefing(ctx: Ctx) {
+  return say(ctx, await composeDigest(ctx.env, ctx.p, ctx.now), [openApp(ctx.publicUrl, 'Open the list')]);
+}
+
+export function help(ctx: Ctx) {
+  return say(
+    ctx,
+    `Tell me things like:\n• ${TEACHER_EXAMPLE}\n• “Lab report is due Monday not Friday”\n• “Cancel the lab report”\n• “Who is at risk this week?”\n\nCommands: /today /new /app /switch`,
+    [openApp(ctx.publicUrl)],
+  );
+}

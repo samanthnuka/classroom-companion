@@ -74,6 +74,7 @@ export async function alertTeacher(
 
 export async function acknowledge(db: D1Database, workId: number, actorUserId: number) {
   await markSeen(db, [workId]);
+  await run(db, `UPDATE work SET flag = NULL WHERE id = ? AND flag = 'not_received'`, workId);
   return transition(db, workId, 'acknowledge', actorUserId);
 }
 

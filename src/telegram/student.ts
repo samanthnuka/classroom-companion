@@ -1,0 +1,220 @@
+// A student's chat: updates, blockers and submissions in their own words.
+// The model suggests what a message means; if it is unsure (or down) the student picks
+// with a button. Nothing a student types can touch anyone else's data.
+
+import { many, one } from '../lib/db';
+import { formatWhen } from '../lib/time';
+import type { StudentProfile } from '../domain/access';
+import { OPEN_STATUSES, STATUS_LABEL, type WorkStatus } from '../domain/status';
+import { acknowledge, addSubmission, raiseFlag, reportBlocked, reportProgress } from '../domain/work';
+import { CONFIDENCE_FLOOR, interpretStudent, type StudentIntent } from '../llm/understand';
+import { transcribe } from '../llm/client';
+import { studentButtons, openApp } from '../messaging/render';
+import { downloadFile, type Button } from './api';
+import { clearState, peekState, say, setState, sourceKey, takeState, type Ctx, type Incoming, type IncomingFile } from './context';
+
+export interface OpenWork {
+  id: number;
+  status: WorkStatus;
+  title: string;
+  subject: string | null;
+  instructions: string;
+  due_at: string;
+  teacher_name: string | null;
+}
+
+export async function openWork(ctx: Ctx, studentId: number): Promise<OpenWork[]> {
+  return many<OpenWork>(
+    ctx.db,
+    `SELECT w.id, w.status, a.title, a.subject, a.instructions, a.due_at,
+            (SELECT display_name FROM staff WHERE user_id = a.teacher_id AND class_id = a.class_id LIMIT 1) AS teacher_name
+       FROM work w JOIN assignments a ON a.id = w.assignment_id
+      WHERE w.student_id = ? AND a.status = 'published' AND w.status IN (${[...OPEN_STATUSES, 'submitted'].map(() => '?').join(',')})
+      ORDER BY (w.status = 'submitted'), a.due_at LIMIT 12`,
+    studentId, ...OPEN_STATUSES, 'submitted',
+  );
+}
+
+const teacher = (w: OpenWork) => w.teacher_name ?? 'your teacher';
+const label = (w: OpenWork) => `${w.subject ? `${w.subject}: ` : ''}${w.title}`.slice(0, 60);
+
+type Pending =
+  | { text: string; file?: IncomingFile; intent?: StudentIntent['intent']; note?: string | null; workId?: number; key: string; studentId?: number };
+
+const pickButtons = (list: OpenWork[]): Button[][] => list.slice(0, 8).map((w) => [{ text: label(w), data: `pick:${w.id}` }]);
+
+const intentButtons: Button[][] = [
+  [{ text: "I'm working on it ✍️", data: 'as:progress' }, { text: "I'm stuck 🙋", data: 'as:blocked' }],
+  [{ text: 'This is my answer 📤', data: 'as:answer' }, { text: 'Ask my teacher ❓', data: 'as:question' }],
+];
+
+export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incoming) {
+  const open = await openWork(ctx, student.studentId);
+  const hold = (state: string, data: Record<string, unknown>) => setState(ctx, state, { ...data, studentId: student.studentId });
+
+  // Replying to one of our messages is the clearest way to say which task you mean.
+  let replied: OpenWork | undefined;
+  if (m.replyToMessageId) {
+    const row = await one<{ work_id: number }>(ctx.db, `SELECT work_id FROM outbox WHERE chat_id = ? AND tg_message_id = ?`, ctx.chatId, m.replyToMessageId);
+    replied = open.find((w) => w.id === row?.work_id);
+  }
+
+  const state = await peekState(ctx);
+  const waiting = state && ['awaiting_answer', 'blocked_note'].includes(state.state) ? open.find((w) => w.id === state.data.workId) : undefined;
+
+  if (state?.state === 'awaiting_answer' && waiting && (m.file || m.text)) {
+    await clearState(ctx);
+    return submit(ctx, waiting, m.file, m.text, sourceKey(ctx, m.messageId));
+  }
+  if (state?.state === 'blocked_note' && waiting && !m.file && m.text) {
+    await clearState(ctx);
+    await reportBlocked(ctx.db, waiting.id, ctx.p.user.id, m.text.slice(0, 200));
+    return say(ctx, `Thanks. I've told ${teacher(waiting)}: “${m.text.slice(0, 200)}”`);
+  }
+
+  if (!open.length) {
+    return say(ctx, `You have no open work right now, ${student.name.split(' ')[0]} 🎉`, [openApp(ctx.publicUrl, 'See past work')]);
+  }
+
+  let target = replied ?? (open.length === 1 ? open[0] : undefined);
+
+  if (m.file && m.file.kind !== 'voice') {
+    if (target) return submit(ctx, target, m.file, m.text, sourceKey(ctx, m.messageId));
+    await hold('pending', { text: m.text, file: m.file, intent: 'answer', key: sourceKey(ctx, m.messageId) } satisfies Pending);
+    return say(ctx, 'Got the file. Which task is it for?', pickButtons(open));
+  }
+
+  let text = m.text;
+  if (m.file?.kind === 'voice') {
+    const audio = await downloadFile(ctx.env, m.file.fileId);
+    const heard = audio ? await transcribe(ctx.env, audio.bytes, 'voice.ogg', m.file.mime ?? 'audio/ogg') : null;
+    if (!heard) {
+      // No transcript: keep the voice note itself as the submission rather than lose it.
+      if (target) return submit(ctx, target, m.file, '', sourceKey(ctx, m.messageId));
+      await hold('pending', { text: '', file: m.file, intent: 'answer', key: sourceKey(ctx, m.messageId) } satisfies Pending);
+      return say(ctx, 'Got your voice note. Which task is it for?', pickButtons(open));
+    }
+    text = heard;
+  }
+  if (!text) return say(ctx, 'Send me a message, photo, file or voice note about your homework.');
+
+  const res = await interpretStudent(ctx.env, {
+    message: text,
+    open: open.map((w, i) => ({ n: i + 1, subject: w.subject, title: w.title, due: formatWhen(w.due_at, student.timezone), status: STATUS_LABEL[w.status] })),
+    actorUserId: ctx.p.user.id,
+    schoolId: student.schoolId,
+  });
+  const read = res.ok ? res.data : null;
+  if (!replied && read?.item && open[read.item - 1]) target = open[read.item - 1];
+
+  const pending: Pending = { text, file: m.file, note: read?.note, workId: target?.id, key: sourceKey(ctx, m.messageId) };
+
+  if (!read || read.confidence < CONFIDENCE_FLOOR || read.intent === 'unclear') {
+    await hold('pending', pending);
+    return say(ctx, res.ok ? "I'm not sure I got that. What do you mean?" : "I can't read messages properly right now, but I've kept it. What is it about?", intentButtons);
+  }
+  if (read.intent === 'chitchat') {
+    return say(ctx, `👋 You have ${open.filter((w) => w.status !== 'submitted').length} open task(s). Tell me if you're stuck, or send your work here.`, [openApp(ctx.publicUrl)]);
+  }
+  if (read.intent === 'not_received') return resend(ctx, student, open);
+  if (!target) {
+    await hold('pending', { ...pending, intent: read.intent });
+    return say(ctx, 'Which task is this about?', pickButtons(open));
+  }
+  return applyIntent(ctx, student, target, read.intent, read.note ?? text.slice(0, 160), text, m.file, pending.key);
+}
+
+/** Finish a message that needed the student to tap a task or a meaning. */
+export async function resumePending(ctx: Ctx, student: StudentProfile, choice: { workId?: number; intent?: StudentIntent['intent'] }) {
+  const pending = (await takeState(ctx, 'pending')) as Pending | null;
+  if (!pending) return say(ctx, 'That was a while ago. Send it again please.');
+  const open = await openWork(ctx, student.studentId);
+  const workId = choice.workId ?? pending.workId;
+  const intent = choice.intent ?? pending.intent;
+  const target = open.find((w) => w.id === workId) ?? (open.length === 1 ? open[0] : undefined);
+  if (!target) {
+    await setState(ctx, 'pending', { ...pending, intent, studentId: student.studentId });
+    return say(ctx, 'Which task is this about?', pickButtons(open));
+  }
+  if (!intent) {
+    await setState(ctx, 'pending', { ...pending, workId: target.id, studentId: student.studentId });
+    return say(ctx, `For "${target.title}" — what do you mean?`, intentButtons);
+  }
+  return applyIntent(ctx, student, target, intent, pending.note ?? pending.text.slice(0, 160), pending.text, pending.file, pending.key);
+}
+
+async function applyIntent(
+  ctx: Ctx, student: StudentProfile, w: OpenWork, intent: StudentIntent['intent'],
+  note: string, text: string, file: IncomingFile | undefined, key: string,
+) {
+  const due = formatWhen(w.due_at, student.timezone);
+  const me = ctx.p.user.id;
+
+  switch (intent) {
+    case 'acknowledge':
+      await acknowledge(ctx.db, w.id, me);
+      return say(ctx, `👍 Noted. "${w.title}" is due ${due}.`);
+    case 'progress':
+      await reportProgress(ctx.db, w.id, me, note);
+      return say(ctx, `Good going ✍️ "${w.title}" is due ${due}.`);
+    case 'blocked': {
+      const ok = await reportBlocked(ctx.db, w.id, me, note);
+      if (!ok) return say(ctx, `"${w.title}" is already submitted. Your teacher will review it.`);
+      return say(ctx, `Thanks for saying. I've told ${teacher(w)} you're stuck on "${w.title}": “${note}”`, [[{ text: 'Add more detail', data: `stuck:${w.id}` }]]);
+    }
+    case 'question':
+      await raiseFlag(ctx.db, w.id, 'question', note, me);
+      return say(ctx, `Here is what was set for "${w.title}":\n\n${w.instructions}\n\n⏰ Due ${due}\n\nI've also passed your question to ${teacher(w)}.`);
+    case 'says_done':
+      await reportProgress(ctx.db, w.id, me, note);
+      await setState(ctx, 'awaiting_answer', { workId: w.id, studentId: student.studentId });
+      return say(ctx, `Nice! Send a photo or file of "${w.title}" here, or type your answer.`, [[{ text: "I'll show it in class 📒", data: `inclass:${w.id}` }]]);
+    case 'cannot_upload':
+      await raiseFlag(ctx.db, w.id, 'cant_upload', note, me);
+      return say(ctx, `No problem. Bring it to class — I've told ${teacher(w)} it could not be sent. You can also type your answers here.`);
+    case 'answer':
+      return submit(ctx, w, file, text, key);
+    default:
+      return say(ctx, 'What do you mean?', intentButtons);
+  }
+}
+
+async function submit(ctx: Ctx, w: OpenWork, file: IncomingFile | undefined, text: string, key: string) {
+  const result = await addSubmission(ctx.db, {
+    workId: w.id,
+    kind: file ? file.kind : 'text',
+    text: text || null,
+    fileId: file?.fileId,
+    fileUniqueId: file?.fileUniqueId,
+    fileName: file?.fileName,
+    mime: file?.mime,
+    sourceKey: key,
+    actorUserId: ctx.p.user.id,
+  });
+  const replies = {
+    received: `✅ Received for "${w.title}". ${teacher(w)} will review it.`,
+    added: `✅ Added to your submission for "${w.title}".`,
+    duplicate: 'You already sent that one ✅',
+    closed: `"${w.title}" is already closed, so I did not add this.`,
+  };
+  return say(ctx, replies[result]);
+}
+
+/** "My son says he never got it. Please send again." */
+export async function resend(ctx: Ctx, student: StudentProfile, open: OpenWork[]) {
+  const todo = open.filter((w) => w.status !== 'submitted').slice(0, 5);
+  if (!todo.length) return say(ctx, 'Nothing is pending — you have submitted everything. 🎉');
+  await say(ctx, `Here ${todo.length === 1 ? 'it is' : 'they are'} again:`);
+  for (const w of todo) {
+    // Stays visible in the teacher's list until the student responds to the resend.
+    await raiseFlag(ctx.db, w.id, 'not_received', 'Asked to be sent it again (resent)', ctx.p.user.id);
+    await say(ctx, `📘 ${w.subject ?? ''} ${w.title}\n${w.instructions}\n\n⏰ Due ${formatWhen(w.due_at, student.timezone)}`, studentButtons(w.id, ctx.publicUrl, w.status));
+  }
+}
+
+export async function studentToday(ctx: Ctx, student: StudentProfile) {
+  const open = await openWork(ctx, student.studentId);
+  if (!open.length) return say(ctx, 'Nothing due. 🎉', [openApp(ctx.publicUrl, 'See past work')]);
+  const lines = open.map((w, i) => `${i + 1}. ${label(w)}\n    ${STATUS_LABEL[w.status]} · due ${formatWhen(w.due_at, student.timezone)}`);
+  return say(ctx, `📚 ${student.name.split(' ')[0]}, your work:\n\n${lines.join('\n')}`, [openApp(ctx.publicUrl)]);
+}

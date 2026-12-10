@@ -1,0 +1,123 @@
+// Button taps. The id inside a button is treated as untrusted: each action re-checks that
+// this person is allowed to act on it.
+
+import { deny, ownsStudent, requireOwnWork, requireTeacherAssignment, requireTeacherWork, teaches } from '../domain/access';
+import { getAssignment } from '../domain/assignments';
+import { acknowledge, getWork, raiseFlag, receivedInClass, reportBlocked, reportProgress } from '../domain/work';
+import { run } from '../lib/db';
+import { formatWhen, type DeadlineSpec } from '../lib/time';
+import { clearState, say, setState, takeState, type Ctx } from './context';
+import { remindRun } from './demo';
+import { confirmLink, declineLink, switchTo } from './onboarding';
+import { resumePending } from './student';
+import * as teacher from './teacher';
+
+export async function handleCallback(ctx: Ctx, data: string): Promise<unknown> {
+  const [action, a, b] = data.split(':');
+  const id = Number(a);
+  const me = ctx.p.user.id;
+
+  switch (action) {
+    // ---- anyone ----
+    case 'link': return confirmLink(ctx, a);
+    case 'nolink': return declineLink(ctx, a);
+    case 'sw': return switchTo(ctx, a);
+    case 'nvm':
+      await clearState(ctx);
+      return say(ctx, 'OK, nothing changed.');
+
+    // ---- student actions on their own work ----
+    case 'ack': {
+      await requireOwnWork(ctx.db, ctx.p, id);
+      const ok = await acknowledge(ctx.db, id, me);
+      return say(ctx, ok ? '👍 Noted.' : 'Already noted 👍');
+    }
+    case 'work': {
+      await requireOwnWork(ctx.db, ctx.p, id);
+      const ok = await reportProgress(ctx.db, id, me);
+      return say(ctx, ok ? 'Good going ✍️' : 'This one is already submitted or closed.');
+    }
+    case 'stuck': {
+      const w = await requireOwnWork(ctx.db, ctx.p, id);
+      const ok = await reportBlocked(ctx.db, id, me, null);
+      if (!ok) return say(ctx, 'This one is already submitted or closed.');
+      await setState(ctx, 'blocked_note', { workId: id, studentId: w.student_id });
+      return say(ctx, "I've told your teacher. What part is confusing? Type it here.");
+    }
+    case 'inclass': {
+      const w = await requireOwnWork(ctx.db, ctx.p, id);
+      if (['completed', 'cancelled', 'excused', 'submitted'].includes(w.status)) return say(ctx, 'This one is already submitted or closed.');
+      await raiseFlag(ctx.db, id, 'cant_upload', 'Will show it in class', me);
+      return say(ctx, 'OK — bring it to class. Your teacher knows.');
+    }
+    case 'pick':
+    case 'as': {
+      // The pending message remembers which student sent it.
+      const peek = await ctx.db.prepare(`SELECT data FROM chat_state WHERE user_id = ? AND state = 'pending'`).bind(me).first<{ data: string }>();
+      const studentId = peek ? (JSON.parse(peek.data).studentId as number) : null;
+      const student = ctx.p.students.find((s) => s.studentId === studentId);
+      if (!student) return say(ctx, 'That was a while ago. Send it again please.');
+      if (action === 'pick') {
+        const w = await requireOwnWork(ctx.db, ctx.p, id);
+        if (!ownsStudent(ctx.p, w.student_id) || w.student_id !== student.studentId) return deny(ctx.db, ctx.p, `work ${id}`);
+        return resumePending(ctx, student, { workId: id });
+      }
+      if (!['progress', 'blocked', 'answer', 'question'].includes(a)) return;
+      return resumePending(ctx, student, { intent: a as 'progress' | 'blocked' | 'answer' | 'question' });
+    }
+
+    // ---- teacher actions ----
+    case 'pub': return teacher.publish(ctx, id);
+    case 'disc': {
+      await requireTeacherAssignment(ctx.db, ctx.p, id);
+      const n = await run(ctx.db, `UPDATE assignments SET status = 'cancelled' WHERE id = ? AND status = 'draft'`, id);
+      return say(ctx, n ? 'Discarded. Nothing was sent.' : 'That draft is no longer open.');
+    }
+    case 'plus': return teacher.moveDraft(ctx, id, b === '7' ? 7 : 1);
+    case 'due': {
+      const pending = await takeState(ctx, 'need_due');
+      if (!pending) return say(ctx, 'That was a while ago. Send the task again please.');
+      const deadline = { type: 'relative', days: [1, 2, 7].includes(id) ? id : 1 } as DeadlineSpec;
+      return teacher.createFromIntent(ctx, { ...pending.intent, deadline }, pending.original, pending.key, pending.classId);
+    }
+    case 'cls': {
+      if (!teaches(ctx.p, id)) return deny(ctx.db, ctx.p, `class ${id}`);
+      const pending = await takeState(ctx, 'pick_class');
+      if (!pending) return say(ctx, 'That was a while ago. Send the task again please.');
+      return teacher.createFromIntent(ctx, pending.intent, pending.original, pending.key, id);
+    }
+    case 'chg': {
+      await requireTeacherAssignment(ctx.db, ctx.p, id);
+      const pending = await takeState(ctx, 'pick_change');
+      if (!pending) return say(ctx, 'That was a while ago. Send the change again please.');
+      return teacher.proposeChange(ctx, pending.intent, id);
+    }
+    case 'apply': return teacher.applyChange(ctx, a);
+    case 'cxl': return teacher.cancel(ctx, id);
+    case 'fbk': {
+      const w = await requireTeacherWork(ctx.db, ctx.p, id);
+      await setState(ctx, 'feedback', { workId: id });
+      const full = (await getWork(ctx.db, w.id))!;
+      const last = await ctx.db.prepare(
+        `SELECT s.kind, s.text, s.created_at, st.name FROM submissions s JOIN work wk ON wk.id = s.work_id JOIN students st ON st.id = wk.student_id
+          WHERE s.work_id = ? ORDER BY s.id DESC LIMIT 1`,
+      ).bind(id).first<{ kind: string; text: string | null; created_at: string; name: string }>();
+      const preview = last ? `${last.name} sent ${last.kind === 'text' ? `“${(last.text ?? '').slice(0, 300)}”` : `a ${last.kind} (open the app to see it)`} · ${formatWhen(last.created_at, ctx.p.teaching[0].timezone)}\n\n` : '';
+      return say(ctx, `${preview}Type your feedback for "${full.title}".`, [[{ text: '✖ Cancel', data: 'nvm' }]]);
+    }
+    case 'fd': return teacher.feedbackDecision(ctx, a === 'needs_revision' ? 'needs_revision' : 'completed');
+    case 'reply': {
+      await requireTeacherWork(ctx.db, ctx.p, id);
+      await setState(ctx, 'reply', { workId: id });
+      return say(ctx, 'Type your reply. I will pass it to the student.', [[{ text: '✖ Cancel', data: 'nvm' }]]);
+    }
+    case 'recv': {
+      await requireTeacherWork(ctx.db, ctx.p, id);
+      const ok = await receivedInClass(ctx.db, id, me);
+      return say(ctx, ok ? '✅ Marked as received in class.' : 'Already closed.');
+    }
+    case 'rem': return remindRun(ctx, id);
+    default:
+      return say(ctx, 'That button is no longer supported.');
+  }
+}
