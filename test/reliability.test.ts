@@ -242,3 +242,48 @@ describe('identity and access', () => {
     expect(setup.status).toBe(403);
   });
 });
+
+describe('growth', () => {
+  it('still reminds about the newest task when old overdue work fills the reminder pass', async () => {
+    const w = await classroom();
+    await w.say('anita', TASK);
+    await w.press('anita', 'Send to students');
+    const days = (n: number) => new Date(Date.now() + n * 86400_000).toISOString();
+    // 1,100 old tasks, all long overdue, left open for one student.
+    await w.env.DB.prepare(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1100)
+       INSERT INTO assignments (school_id, class_id, teacher_id, subject, title, instructions, due_at, status, created_at, source_key)
+       SELECT a.school_id, a.class_id, a.teacher_id, a.subject, 'Old ' || n.i, '', ?, 'published', ?, 'old:' || n.i
+         FROM n, assignments a WHERE a.id = 1`,
+    ).bind(days(-4), days(-6)).run();
+    await w.env.DB.prepare(
+      `INSERT INTO work (assignment_id, student_id, status, delivered_at, updated_at)
+       SELECT a.id, s.id, 'assigned', ?, ? FROM assignments a, students s WHERE a.title LIKE 'Old %' AND s.name = 'Aarav Sharma'`,
+    ).bind(days(-6), days(-6)).run();
+
+    vi.setSystemTime(new Date(MONDAY_10AM.getTime() + 5 * 3600_000));
+    await w.tick();
+    expect(w.inbox('diya').at(-1)!.text).toContain('Exercise 4.2');
+    const sent = await w.rows<{ title: string }>('SELECT a.title FROM reminders r JOIN work wk ON wk.id = r.work_id JOIN assignments a ON a.id = wk.assignment_id');
+    expect(sent.map((r) => r.title.startsWith('Exercise 4.2'))).toEqual([true, true]); // one per student
+  });
+
+  it('gets every teacher a morning briefing, however many teachers there are', async () => {
+    const w = await classroom();
+    const at = new Date('2026-12-15T07:00:00+05:30');
+    vi.setSystemTime(at);
+    const stamp = at.toISOString();
+    await w.env.DB.prepare(
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100)
+       INSERT INTO users (tg_id, chat_id, tg_name, created_at) SELECT 50000 + i, 50000 + i, 'T' || i, ? FROM n`,
+    ).bind(stamp).run();
+    await w.env.DB.prepare(
+      `INSERT INTO staff (school_id, user_id, role, class_id, subject, display_name, created_at)
+       SELECT c.school_id, u.id, 'teacher', c.id, 'Subject ' || u.id, u.tg_name, ? FROM users u, classes c
+        WHERE u.tg_id > 50000 AND c.id = (SELECT MIN(id) FROM classes)`,
+    ).bind(stamp).run();
+    for (let i = 0; i < 70; i++) await w.tick(new Date(at.getTime() + i * 60_000));
+    const done = await w.rows<{ n: number }>("SELECT COUNT(DISTINCT dedupe_key) AS n FROM outbox WHERE kind = 'digest'");
+    expect(done[0].n).toBe(101); // Anita and the 100 added here
+  });
+});

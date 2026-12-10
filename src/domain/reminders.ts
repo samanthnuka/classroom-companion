@@ -106,9 +106,11 @@ export async function runReminders(env: Env, opts: { asOf?: Date; only?: { sql: 
        JOIN schools sc ON sc.id = a.school_id
        LEFT JOIN users u ON u.id = s.user_id
       WHERE w.status NOT IN ('completed','cancelled','excused') AND a.due_at > ? ${scope}
-      ORDER BY a.due_at LIMIT 1000`,
+      -- Work that can still be reminded comes first, so the cap never hides it behind old rows.
+      ORDER BY (w.status <> 'submitted' AND a.due_at > ?) DESC, a.due_at LIMIT 1000`,
     nowIso(new Date(now.getTime() - 7 * 24 * HOUR)),
     ...(opts.only?.params ?? []),
+    nowIso(new Date(now.getTime() - POLICY.overdueGiveUpHours * HOUR)),
   );
   if (!candidates.length) return [];
 

@@ -60,13 +60,21 @@ export async function sendMorningDigests(env: Env, now: Date = new Date(), limit
       WHERE st.role = 'teacher'`,
   );
   const inWindow = teachers
-    .map((teacher) => ({ teacher, hour: localParts(now, teacher.timezone).hour, key: `digest:${teacher.id}:${localDayKey(now, teacher.timezone)}` }))
+    .map((teacher) => {
+      const day = localDayKey(now, teacher.timezone);
+      return { teacher, day, hour: localParts(now, teacher.timezone).hour, key: `digest:${teacher.id}:${day}` };
+    })
     .filter((x) => x.hour >= POLICY.teacherDigestHour && x.hour < POLICY.teacherDigestHour + 3);
   if (!inWindow.length) return 0;
 
-  const keys = inWindow.slice(0, 90).map((x) => x.key);
+  // One query for who already has today's briefing, however many teachers there are.
+  const days = [...new Set(inWindow.map((x) => x.day))];
   const done = new Set(
-    (await many<{ dedupe_key: string }>(env.DB, `SELECT dedupe_key FROM outbox WHERE dedupe_key IN (${marks(keys.length)})`, ...keys)).map((r) => r.dedupe_key),
+    (await many<{ dedupe_key: string }>(
+      env.DB,
+      `SELECT dedupe_key FROM outbox WHERE kind = 'digest' AND (${days.map(() => 'dedupe_key LIKE ?').join(' OR ')})`,
+      ...days.map((day) => `digest:%:${day}`),
+    )).map((r) => r.dedupe_key),
   );
 
   let handled = 0;

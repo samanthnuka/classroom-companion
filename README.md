@@ -306,6 +306,9 @@ feed the Activity tab.
 - Demo time jumps record reminders at the pretend time. Jump forwards in order, or reset.
 - Free tiers: 20 queued messages go per run and the rest follow a minute at a time. A whole school
   writing at once would hit the model provider's rate limit, which falls back to buttons.
+- One reminder pass reads at most 1,000 open items, those still worth reminding first. A larger
+  deployment needs paging per school or a queue.
+- Morning briefings go out two a minute between 7 and 10 am, so about 360 teachers fit.
 - No schema migrations: tables are created if missing, never altered.
 - The golden set is small and written for this project, not collected from the school.
 - The setup page is protected only by a long secret, with no rate limit.
