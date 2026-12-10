@@ -23,8 +23,11 @@ function config(env: Env) {
 }
 
 class HttpError extends Error {
+  /** Groq's JSON mode answers 400 when the model's own output was not valid JSON. */
+  readonly badOutput: boolean;
   constructor(public status: number, body: string) {
     super(`HTTP ${status}: ${body.slice(0, 200)}`);
+    this.badOutput = status === 400 && body.includes('json_validate_failed');
   }
 }
 
@@ -95,7 +98,10 @@ export async function askJson<S extends z.ZodType>(
       reason = 'invalid_output';
       problem = parsed.error.issues.slice(0, 3).map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
     } catch (err) {
-      if (err instanceof HttpError || (err as Error).name === 'TimeoutError' || (err as Error).name === 'AbortError' || err instanceof TypeError) {
+      if (err instanceof HttpError && err.badOutput) {
+        reason = 'invalid_output';
+        problem = 'the reply was not valid JSON';
+      } else if (err instanceof HttpError || (err as Error).name === 'TimeoutError' || (err as Error).name === 'AbortError' || err instanceof TypeError) {
         reason = 'unavailable';
         // A bad key or bad request will not get better on a retry.
         if (err instanceof HttpError && err.status < 500 && err.status !== 429) {

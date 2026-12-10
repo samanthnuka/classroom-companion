@@ -85,7 +85,7 @@ export class World {
       const { messages } = JSON.parse(String(init?.body));
       this.modelCalls.push({ system: messages[0].content, user: messages[1].content });
       const reply = this.model(messages[0].content, messages[1].content) as any;
-      if (reply?.httpStatus) return new Response('model error', { status: reply.httpStatus });
+      if (reply?.httpStatus) return new Response(reply.body ?? 'model error', { status: reply.httpStatus });
       return Response.json({ choices: [{ message: { content: typeof reply === 'string' ? reply : JSON.stringify(reply) } }] });
     }
     throw new Error(`unexpected network call: ${url}`);

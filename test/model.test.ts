@@ -29,6 +29,15 @@ describe('bad model output', () => {
     expect(await w.rows('SELECT id FROM assignments')).toHaveLength(1);
   });
 
+  it('retries when the provider says the model did not produce valid JSON', async () => {
+    const w = await classroom();
+    let calls = 0;
+    w.model = (system, user) => (++calls === 1 ? { httpStatus: 400, body: '{"error":{"code":"json_validate_failed"}}' } : fakeModel(system, user));
+    const reply = await w.say('anita', '8B: worksheet 3 tomorrow');
+    expect(reply[0].text).toContain('Draft for 8B');
+    expect(calls).toBe(2);
+  });
+
   it('asks with buttons when the model is down, and keeps what the student wrote', async () => {
     const w = await classroom();
     w.model = () => ({ httpStatus: 503 });
