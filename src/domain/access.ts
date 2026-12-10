@@ -1,0 +1,194 @@
+// Every permission decision in the product is made in this file. Bot handlers and
+// API routes load a Principal and then go through these functions; nothing trusts
+// an id that arrived from a client without checking it here.
+
+import { many, one } from '../lib/db';
+import { record } from '../lib/log';
+
+export interface UserRow {
+  id: number;
+  tg_id: number;
+  chat_id: number;
+  tg_name: string | null;
+  tg_username: string | null;
+  acting_as: string | null;
+  reachable: number;
+}
+
+export interface TeachingGrant {
+  classId: number;
+  className: string;
+  schoolId: number;
+  schoolName: string;
+  timezone: string;
+  subject: string | null;
+  displayName: string;
+}
+
+export interface CoordinatorGrant {
+  schoolId: number;
+  schoolName: string;
+  timezone: string;
+}
+
+export interface StudentProfile {
+  studentId: number;
+  name: string;
+  schoolId: number;
+  schoolName: string;
+  timezone: string;
+  classId: number | null;
+  className: string | null;
+}
+
+export interface Principal {
+  user: UserRow;
+  coordinatorOf: CoordinatorGrant[];
+  teaching: TeachingGrant[];
+  students: StudentProfile[];
+}
+
+export async function loadPrincipal(db: D1Database, user: UserRow): Promise<Principal> {
+  const staff = await many<{
+    role: string; class_id: number | null; subject: string | null; display_name: string;
+    school_id: number; school_name: string; timezone: string; class_name: string | null;
+  }>(
+    db,
+    `SELECT st.role, st.class_id, st.subject, st.display_name, s.id AS school_id, s.name AS school_name,
+            s.timezone, c.name AS class_name
+       FROM staff st
+       JOIN schools s ON s.id = st.school_id
+       LEFT JOIN classes c ON c.id = st.class_id
+      WHERE st.user_id = ?
+      ORDER BY s.id, c.name`,
+    user.id,
+  );
+  const students = await many<{
+    id: number; name: string; school_id: number; school_name: string; timezone: string;
+    class_id: number | null; class_name: string | null;
+  }>(
+    db,
+    `SELECT st.id, st.name, s.id AS school_id, s.name AS school_name, s.timezone,
+            c.id AS class_id, c.name AS class_name
+       FROM students st
+       JOIN schools s ON s.id = st.school_id
+       LEFT JOIN enrolments e ON e.student_id = st.id AND e.active = 1
+       LEFT JOIN classes c ON c.id = e.class_id
+      WHERE st.user_id = ?
+      ORDER BY st.id`,
+    user.id,
+  );
+  return {
+    user,
+    coordinatorOf: staff
+      .filter((r) => r.role === 'coordinator')
+      .map((r) => ({ schoolId: r.school_id, schoolName: r.school_name, timezone: r.timezone })),
+    teaching: staff
+      .filter((r) => r.role === 'teacher' && r.class_id != null)
+      .map((r) => ({
+        classId: r.class_id!, className: r.class_name ?? '', schoolId: r.school_id, schoolName: r.school_name,
+        timezone: r.timezone, subject: r.subject, displayName: r.display_name,
+      })),
+    students: students.map((r) => ({
+      studentId: r.id, name: r.name, schoolId: r.school_id, schoolName: r.school_name,
+      timezone: r.timezone, classId: r.class_id, className: r.class_name,
+    })),
+  };
+}
+
+export const teaches = (p: Principal, classId: number) => p.teaching.some((t) => t.classId === classId);
+export const coordinates = (p: Principal, schoolId: number) => p.coordinatorOf.some((c) => c.schoolId === schoolId);
+export const ownsStudent = (p: Principal, studentId: number) => p.students.some((s) => s.studentId === studentId);
+export const isStaff = (p: Principal) => p.teaching.length > 0 || p.coordinatorOf.length > 0;
+export const teachingClassIds = (p: Principal) => [...new Set(p.teaching.map((t) => t.classId))];
+
+/**
+ * Who is "talking" in chat. One Telegram account may be a teacher and a coordinator,
+ * or hold two siblings' student profiles; /switch picks one.
+ */
+export type Persona = { type: 'staff' } | { type: 'student'; student: StudentProfile } | { type: 'unknown' };
+
+export function persona(p: Principal): Persona {
+  const chosen = p.user.acting_as?.startsWith('student:') ? Number(p.user.acting_as.slice(8)) : null;
+  if (chosen) {
+    const student = p.students.find((s) => s.studentId === chosen);
+    if (student) return { type: 'student', student };
+  }
+  if (isStaff(p)) return { type: 'staff' };
+  if (p.students.length) return { type: 'student', student: p.students[0] };
+  return { type: 'unknown' };
+}
+
+/**
+ * Thrown for "does not exist" and "not yours" alike, so ids cannot be probed.
+ * The API turns it into 404.
+ */
+export class AccessDenied extends Error {
+  constructor(what: string) {
+    super(`Not found: ${what}`);
+    this.name = 'AccessDenied';
+  }
+}
+
+export async function deny(db: D1Database, p: Principal, what: string): Promise<never> {
+  await record(db, { type: 'access_denied', actorUserId: p.user.id, detail: what });
+  throw new AccessDenied(what);
+}
+
+export interface ClassRow { id: number; school_id: number; name: string }
+
+/** Teacher of the class only: student work, submissions, feedback. */
+export async function requireTeacherClass(db: D1Database, p: Principal, classId: number): Promise<ClassRow> {
+  const row = await one<ClassRow>(db, 'SELECT id, school_id, name FROM classes WHERE id = ?', classId);
+  if (!row || !teaches(p, row.id)) return deny(db, p, `class ${classId}`);
+  return row;
+}
+
+/** Teacher of the class or coordinator of its school: roster and invites, not submissions. */
+export async function requireClassManager(db: D1Database, p: Principal, classId: number): Promise<ClassRow> {
+  const row = await one<ClassRow>(db, 'SELECT id, school_id, name FROM classes WHERE id = ?', classId);
+  if (!row || !(teaches(p, row.id) || coordinates(p, row.school_id))) return deny(db, p, `class ${classId}`);
+  return row;
+}
+
+export async function requireCoordinator(db: D1Database, p: Principal, schoolId: number) {
+  if (!coordinates(p, schoolId)) await deny(db, p, `school ${schoolId}`);
+}
+
+export async function requireTeacherAssignment(db: D1Database, p: Principal, assignmentId: number) {
+  const row = await one<{ id: number; class_id: number }>(db, 'SELECT id, class_id FROM assignments WHERE id = ?', assignmentId);
+  if (!row || !teaches(p, row.class_id)) return deny(db, p, `assignment ${assignmentId}`);
+  return row;
+}
+
+export interface WorkScope {
+  id: number;
+  assignment_id: number;
+  student_id: number;
+  status: string;
+  class_id: number;
+  school_id: number;
+  teacher_id: number;
+}
+
+async function loadWorkScope(db: D1Database, workId: number) {
+  return one<WorkScope>(
+    db,
+    `SELECT w.id, w.assignment_id, w.student_id, w.status, a.class_id, a.school_id, a.teacher_id
+       FROM work w JOIN assignments a ON a.id = w.assignment_id
+      WHERE w.id = ? AND a.status <> 'draft'`,
+    workId,
+  );
+}
+
+export async function requireTeacherWork(db: D1Database, p: Principal, workId: number): Promise<WorkScope> {
+  const row = await loadWorkScope(db, workId);
+  if (!row || !teaches(p, row.class_id)) return deny(db, p, `work ${workId}`);
+  return row;
+}
+
+export async function requireOwnWork(db: D1Database, p: Principal, workId: number): Promise<WorkScope> {
+  const row = await loadWorkScope(db, workId);
+  if (!row || !ownsStudent(p, row.student_id)) return deny(db, p, `work ${workId}`);
+  return row;
+}

@@ -1,0 +1,46 @@
+// The state model for one student's copy of one assignment ("work").
+// To add a status: add it here, give it a label, and say which actions reach it.
+
+export const WORK_STATUSES = [
+  'assigned', // sent or waiting to be sent; the student has not responded
+  'acknowledged', // tapped "Got it" or replied
+  'in_progress',
+  'blocked',
+  'submitted', // waiting for the teacher
+  'needs_revision',
+  'completed',
+  'cancelled', // the assignment was cancelled
+  'excused', // the student left the class before finishing
+] as const;
+export type WorkStatus = (typeof WORK_STATUSES)[number];
+
+export const STATUS_LABEL: Record<WorkStatus, string> = {
+  assigned: 'No reply yet',
+  acknowledged: 'Seen',
+  in_progress: 'Working',
+  blocked: 'Stuck',
+  submitted: 'To review',
+  needs_revision: 'Redo',
+  completed: 'Done',
+  cancelled: 'Cancelled',
+  excused: 'Excused',
+};
+
+/** The student still owes work. "Overdue" is derived from this plus the due time, never stored. */
+export const OPEN_STATUSES: readonly WorkStatus[] = ['assigned', 'acknowledged', 'in_progress', 'blocked', 'needs_revision'];
+
+export type Action = 'acknowledge' | 'progress' | 'block' | 'submit' | 'request_revision' | 'complete';
+
+export const TRANSITIONS: Record<Action, { from: readonly WorkStatus[]; to: WorkStatus }> = {
+  acknowledge: { from: ['assigned'], to: 'acknowledged' },
+  progress: { from: ['assigned', 'acknowledged', 'in_progress', 'blocked', 'needs_revision'], to: 'in_progress' },
+  block: { from: ['assigned', 'acknowledged', 'in_progress', 'blocked', 'needs_revision'], to: 'blocked' },
+  submit: { from: [...OPEN_STATUSES, 'submitted'], to: 'submitted' },
+  request_revision: { from: ['submitted', 'completed'], to: 'needs_revision' },
+  complete: { from: [...OPEN_STATUSES, 'submitted'], to: 'completed' },
+};
+
+export const isOpen = (s: string): boolean => (OPEN_STATUSES as readonly string[]).includes(s);
+
+export const isOverdue = (status: string, dueAt: string, now: Date = new Date()): boolean =>
+  isOpen(status) && new Date(dueAt).getTime() < now.getTime();
