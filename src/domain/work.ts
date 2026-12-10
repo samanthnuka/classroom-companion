@@ -4,7 +4,7 @@
 
 import { marks, nowIso, one, run } from '../lib/db';
 import { record } from '../lib/log';
-import { enqueue } from '../messaging/outbox';
+import { enqueue, type NewMessage } from '../messaging/outbox';
 import { TRANSITIONS, type Action, type WorkStatus } from './status';
 
 export interface WorkRow {
@@ -59,18 +59,22 @@ export async function markSeen(db: D1Database, workIds: number[]) {
 
 const hourBucket = () => new Date().toISOString().slice(0, 13);
 
-export async function alertTeacher(
-  db: D1Database,
-  w: WorkRow,
-  reason: 'blocked' | 'still_blocked' | 'question' | 'submission' | 'cant_upload',
+export type AlertReason = 'blocked' | 'still_blocked' | 'question' | 'submission' | 'cant_upload';
+
+export function teacherAlert(
+  w: Pick<WorkRow, 'id' | 'school_id' | 'teacher_id' | 'student_id' | 'assignment_id'>,
+  reason: AlertReason,
   note: string | null,
   dedupeSuffix = hourBucket(),
-) {
-  return enqueue(db, {
+): NewMessage {
+  return {
     schoolId: w.school_id, kind: 'teacher_alert', userId: w.teacher_id, studentId: w.student_id,
     workId: w.id, assignmentId: w.assignment_id, payload: { reason, note }, dedupeKey: `alert:${reason}:${w.id}:${dedupeSuffix}`,
-  });
+  };
 }
+
+export const alertTeacher = (db: D1Database, w: WorkRow, reason: AlertReason, note: string | null, dedupeSuffix?: string) =>
+  enqueue(db, teacherAlert(w, reason, note, dedupeSuffix));
 
 export async function acknowledge(db: D1Database, workId: number, actorUserId: number) {
   await markSeen(db, [workId]);

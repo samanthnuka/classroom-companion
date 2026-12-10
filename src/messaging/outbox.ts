@@ -4,7 +4,7 @@
 
 import type { Env } from '../env';
 import { getSetting, many, marks, nowIso, run } from '../lib/db';
-import { record } from '../lib/log';
+import { eventStatement } from '../lib/log';
 import { inQuietHours, quietEndsAt } from '../lib/time';
 import { sendMessage, TelegramError } from '../telegram/api';
 import { render, type OutboxKind } from './render';
@@ -23,22 +23,36 @@ interface Row {
   assignment_id: number | null; kind: OutboxKind; payload: string; attempts: number;
 }
 
-export async function enqueue(
-  db: D1Database,
-  m: {
-    schoolId: number; kind: OutboxKind; dedupeKey: string; userId?: number | null; studentId?: number | null;
-    workId?: number | null; assignmentId?: number | null; payload?: Record<string, unknown>;
-  },
-): Promise<boolean> {
-  const now = nowIso();
-  const changes = await run(
-    db,
-    `INSERT OR IGNORE INTO outbox (school_id, user_id, student_id, work_id, assignment_id, kind, payload, dedupe_key, not_before, created_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?)`,
-    m.schoolId, m.userId ?? null, m.studentId ?? null, m.workId ?? null, m.assignmentId ?? null, m.kind,
-    JSON.stringify(m.payload ?? {}), m.dedupeKey, ASAP, now,
-  );
-  return changes > 0;
+export interface NewMessage {
+  schoolId: number;
+  kind: OutboxKind;
+  dedupeKey: string;
+  userId?: number | null;
+  studentId?: number | null;
+  workId?: number | null;
+  assignmentId?: number | null;
+  payload?: Record<string, unknown>;
+}
+
+export function enqueueStatement(db: D1Database, m: NewMessage): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT OR IGNORE INTO outbox (school_id, user_id, student_id, work_id, assignment_id, kind, payload, dedupe_key, not_before, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    )
+    .bind(
+      m.schoolId, m.userId ?? null, m.studentId ?? null, m.workId ?? null, m.assignmentId ?? null, m.kind,
+      JSON.stringify(m.payload ?? {}), m.dedupeKey, ASAP, nowIso(),
+    );
+}
+
+export async function enqueue(db: D1Database, m: NewMessage): Promise<boolean> {
+  return (await enqueueStatement(db, m).run()).meta.changes > 0;
+}
+
+/** One database round trip however many students: the free plan allows 50 per request. */
+export async function enqueueMany(db: D1Database, messages: NewMessage[]) {
+  if (messages.length) await db.batch(messages.map((m) => enqueueStatement(db, m)));
 }
 
 export interface FlushResult { sent: number; held: number; failed: number; skipped: number }
@@ -82,19 +96,23 @@ export async function flushOutbox(env: Env, now: Date = new Date()): Promise<Flu
   );
   const byId = new Map(context.map((c) => [c.id as number, c]));
 
+  // Bookkeeping with no outside effect is written once, at the end.
+  const later: D1PreparedStatement[] = [];
+  const mark = (id: number, status: string, error: string | null = null) =>
+    db.prepare(`UPDATE outbox SET status = ?, last_error = ? WHERE id = ?`).bind(status, error, id);
+
   for (const row of claimed) {
     const c = byId.get(row.id);
-    const done = (status: string, error: string | null = null) =>
-      run(db, `UPDATE outbox SET status = ?, last_error = ? WHERE id = ?`, status, error, row.id);
 
     if (!c || c.chat_id == null) {
-      await done('skipped', 'recipient not linked');
+      later.push(mark(row.id, 'skipped', 'recipient not linked'));
       result.skipped++;
       continue;
     }
     // Quiet hours are enforced here and nowhere else.
     if (inQuietHours(now, c.quiet_start, c.quiet_end, c.timezone)) {
-      await run(db, `UPDATE outbox SET status = 'pending', not_before = ? WHERE id = ?`, nowIso(quietEndsAt(now, c.quiet_end, c.timezone)), row.id);
+      later.push(db.prepare(`UPDATE outbox SET status = 'pending', not_before = ? WHERE id = ?`)
+        .bind(nowIso(quietEndsAt(now, c.quiet_end, c.timezone)), row.id));
       result.held++;
       continue;
     }
@@ -115,42 +133,47 @@ export async function flushOutbox(env: Env, now: Date = new Date()): Promise<Flu
       teacherName: c.teacher_name,
     });
     if (!message) {
-      await done('skipped', 'no longer relevant');
+      later.push(mark(row.id, 'skipped', 'no longer relevant'));
       result.skipped++;
       continue;
     }
 
     try {
       const sent = await sendMessage(env, c.chat_id, message.text, message.buttons);
-      await run(db, `UPDATE outbox SET status = 'sent', sent_at = ?, chat_id = ?, tg_message_id = ? WHERE id = ?`,
-        stamp, c.chat_id, sent.message_id, row.id);
-      result.sent++;
+      // Recorded straight away (one round trip): if the Worker dies now, it must not send again.
+      const writes = [
+        db.prepare(`UPDATE outbox SET status = 'sent', sent_at = ?, chat_id = ?, tg_message_id = ? WHERE id = ?`)
+          .bind(stamp, c.chat_id, sent.message_id, row.id),
+      ];
       if (row.work_id && (row.kind === 'assignment' || row.kind === 'change')) {
-        await run(db, `UPDATE work SET delivered_at = COALESCE(delivered_at, ?) WHERE id = ?`, stamp, row.work_id);
+        writes.push(db.prepare(`UPDATE work SET delivered_at = COALESCE(delivered_at, ?) WHERE id = ?`).bind(stamp, row.work_id));
       }
       if (row.kind === 'reminder' || row.kind === 'feedback') {
-        await record(db, {
+        writes.push(eventStatement(db, {
           type: row.kind === 'reminder' ? 'reminder_sent' : 'feedback_delivered',
           schoolId: row.school_id, assignmentId: row.assignment_id, studentId: row.student_id,
           detail: row.kind === 'reminder' ? JSON.parse(row.payload).reminderKind : null,
-        });
+        }));
       }
+      await db.batch(writes);
+      result.sent++;
     } catch (err) {
       const e = err as TelegramError;
       const permanent = e.code === 403 || e.code === 400;
       const attempts = row.attempts + 1;
       if (permanent || attempts >= MAX_ATTEMPTS) {
-        await done('failed', e.message);
-        if (e.code === 403) await run(db, `UPDATE users SET reachable = 0 WHERE id = ?`, c.recipient_id);
-        await record(db, { type: 'send_failed', schoolId: row.school_id, studentId: row.student_id, assignmentId: row.assignment_id, detail: `${row.kind}: ${e.message}` });
+        later.push(mark(row.id, 'failed', e.message));
+        if (e.code === 403) later.push(db.prepare(`UPDATE users SET reachable = 0 WHERE id = ?`).bind(c.recipient_id));
+        later.push(eventStatement(db, { type: 'send_failed', schoolId: row.school_id, studentId: row.student_id, assignmentId: row.assignment_id, detail: `${row.kind}: ${e.message}` }));
         result.failed++;
       } else {
         const retryAt = nowIso(new Date(now.getTime() + 2 ** attempts * 60_000));
-        await run(db, `UPDATE outbox SET status = 'pending', attempts = ?, last_error = ?, not_before = ? WHERE id = ?`,
-          attempts, e.message, retryAt, row.id);
+        later.push(db.prepare(`UPDATE outbox SET status = 'pending', attempts = ?, last_error = ?, not_before = ? WHERE id = ?`)
+          .bind(attempts, e.message, retryAt, row.id));
         result.held++;
       }
     }
   }
+  if (later.length) await db.batch(later);
   return result;
 }

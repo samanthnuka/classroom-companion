@@ -6,7 +6,7 @@ import { listOpenInvites, runSetup } from '../../src/admin/setup';
 import { webhookSecret } from '../../src/api/auth';
 import type { Env } from '../../src/env';
 import { app, tick } from '../../src/index';
-import { createD1 } from './d1';
+import { createD1, type Stats } from './d1';
 import { fakeModel } from './fake-model';
 
 export const ORIGIN = 'https://cc.example.test';
@@ -46,11 +46,14 @@ export class World {
   model: (system: string, user: string) => unknown = fakeModel;
   /** Return a Telegram error code to make the next send to a chat fail. */
   failSend: (chatId: number) => number | null = () => null;
+  readonly db: Stats = { queries: 0 };
+  /** Database round trips made by each simulated Worker invocation. */
+  readonly invocations: { what: string; queries: number }[] = [];
   private updateId = 100;
   private messageId = 1000;
 
   constructor(overrides: Partial<Env> = {}) {
-    this.env = { DB: createD1(), TELEGRAM_BOT_TOKEN: TOKEN, SETUP_SECRET: 'setup-secret', LLM_API_KEY: 'test-key', DEMO_MODE: 'true', ...overrides };
+    this.env = { DB: createD1(this.db), TELEGRAM_BOT_TOKEN: TOKEN, SETUP_SECRET: 'setup-secret', LLM_API_KEY: 'test-key', DEMO_MODE: 'true', ...overrides };
     vi.stubGlobal('fetch', this.fetch);
     vi.spyOn(console, 'log').mockImplementation((line: unknown) => {
       try { this.logs.push(JSON.parse(String(line))); } catch { /* not a structured line */ }
@@ -96,12 +99,17 @@ export class World {
     return invite.code;
   }
 
+  private async counted<T>(what: string, run: () => T | Promise<T>): Promise<T> {
+    const before = this.db.queries;
+    const result = await run();
+    this.invocations.push({ what, queries: this.db.queries - before });
+    return result;
+  }
+
   async deliver(update: Record<string, unknown>, secret?: string) {
-    return app.request('/telegram/webhook', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': secret ?? (await webhookSecret(TOKEN)) },
-      body: JSON.stringify(update),
-    }, this.env);
+    const headers = { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': secret ?? (await webhookSecret(TOKEN)) };
+    const what = (update as any).message?.text ?? (update as any).callback_query?.data ?? 'update';
+    return this.counted(what, () => app.request('/telegram/webhook', { method: 'POST', headers, body: JSON.stringify(update) }, this.env));
   }
 
   private from(who: Who) {
@@ -162,16 +170,16 @@ export class World {
   }
 
   async api<T = any>(who: Who, path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST') {
-    const res = await app.request(`/api${path}`, {
+    const res = await this.counted(`${method} ${path}`, () => app.request(`/api${path}`, {
       method,
       headers: { authorization: `tma ${this.initData(who)}`, 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
-    }, this.env);
+    }, this.env));
     return { status: res.status, body: (await res.json().catch(() => null)) as T };
   }
 
   tick(now: Date = new Date()) {
-    return tick(this.env, now);
+    return this.counted('cron tick', () => tick(this.env, now));
   }
 
   async rows<T = any>(sql: string, ...params: unknown[]) {

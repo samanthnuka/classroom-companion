@@ -4,7 +4,7 @@
 import { many, marks, nowIso, one, run } from '../lib/db';
 import { record } from '../lib/log';
 import { localDayKey } from '../lib/time';
-import { ASAP, enqueue } from '../messaging/outbox';
+import { ASAP, enqueueMany } from '../messaging/outbox';
 import { OPEN_STATUSES } from './status';
 
 export interface Assignment {
@@ -128,9 +128,9 @@ export async function updateAssignment(
       a.id,
     );
     const payload = { oldDue: dueAt ? a.due_at : null, instructionsChanged: instructions !== null, titleChanged: !!title };
-    for (const w of targets) {
-      await enqueue(db, { schoolId: a.school_id, kind: 'change', dedupeKey: `change:${w.id}:${a.version + 1}`, studentId: w.student_id, workId: w.id, assignmentId: a.id, payload });
-    }
+    await enqueueMany(db, targets.map((w) => (
+      { schoolId: a.school_id, kind: 'change', dedupeKey: `change:${w.id}:${a.version + 1}`, studentId: w.student_id, workId: w.id, assignmentId: a.id, payload }
+    )));
   }
   const what = [dueAt && 'due date', instructions !== null && 'instructions', title && 'title'].filter(Boolean).join(', ');
   await record(db, { type: 'assignment_updated', schoolId: a.school_id, classId: a.class_id, assignmentId: a.id, actorUserId, detail: what });
@@ -148,9 +148,9 @@ export async function cancelAssignment(db: D1Database, assignmentId: number, act
   );
   await run(db, `UPDATE work SET status = 'cancelled', updated_at = ? WHERE assignment_id = ? AND status <> 'completed'`, nowIso(), a.id);
   await run(db, `UPDATE outbox SET status = 'skipped', last_error = 'assignment cancelled' WHERE assignment_id = ? AND status = 'pending'`, a.id);
-  for (const w of told) {
-    await enqueue(db, { schoolId: a.school_id, kind: 'cancel', dedupeKey: `cancel:${w.id}`, studentId: w.student_id, workId: w.id, assignmentId: a.id });
-  }
+  await enqueueMany(db, told.map((w) => (
+    { schoolId: a.school_id, kind: 'cancel', dedupeKey: `cancel:${w.id}`, studentId: w.student_id, workId: w.id, assignmentId: a.id }
+  )));
   await record(db, { type: 'assignment_cancelled', schoolId: a.school_id, classId: a.class_id, assignmentId: a.id, actorUserId, detail: a.title });
   return { changed: true };
 }

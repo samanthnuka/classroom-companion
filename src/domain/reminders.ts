@@ -3,14 +3,14 @@
 // without remembering anything. The unique key on `reminders` stops repeats.
 
 import type { Env } from '../env';
-import { many, marks, nowIso, run } from '../lib/db';
+import { many, marks, nowIso } from '../lib/db';
 import { log } from '../lib/log';
 import { inQuietHours } from '../lib/time';
 import { writeReminder, type ReminderWording } from '../llm/understand';
-import { enqueue } from '../messaging/outbox';
+import { enqueueStatement } from '../messaging/outbox';
 import { POLICY } from '../policy';
 import { isOpen, STATUS_LABEL, type WorkStatus } from './status';
-import { alertTeacher, getWork } from './work';
+import { teacherAlert } from './work';
 
 export type ReminderKind = 'overdue' | 'due_soon_silent' | 'blocked_checkin' | 'due_soon' | 'revision' | 'silent_nudge';
 
@@ -40,6 +40,8 @@ export interface Candidate {
   assignment_id: number;
   title: string;
   subject: string | null;
+  note?: string | null;
+  teacher_id?: number;
   school_id: number;
   class_id: number;
   timezone: string;
@@ -96,7 +98,7 @@ export async function runReminders(env: Env, opts: { asOf?: Date; classIds?: num
   const candidates = await many<Candidate>(
     db,
     `SELECT w.id AS work_id, w.student_id, s.name AS student_name, s.user_id, u.reachable, w.status, w.delivered_at,
-            w.blocked_at, w.reviewed_at, a.due_at, a.id AS assignment_id, a.title, a.subject, a.school_id, a.class_id,
+            w.blocked_at, w.reviewed_at, w.note, a.due_at, a.id AS assignment_id, a.title, a.subject, a.teacher_id, a.school_id, a.class_id,
             sc.timezone, sc.quiet_start, sc.quiet_end
        FROM work w
        JOIN assignments a ON a.id = w.assignment_id AND a.status = 'published'
@@ -137,29 +139,32 @@ export async function runReminders(env: Env, opts: { asOf?: Date; classIds?: num
   due.sort((a, b) => PRIORITY.indexOf(a.kind) - PRIORITY.indexOf(b.kind) || a.c.due_at.localeCompare(b.c.due_at));
 
   const wording = new Map<string, string>();
+  const writes: D1PreparedStatement[] = []; // all of it in one round trip, whatever the class size
   for (const { c, kind } of due) {
     const f = fatigue.get(c.student_id) ?? { n: 0, last: 0 };
     if (f.n >= POLICY.maxRemindersPerStudentPerDay) { line(c, 'skipped', 'daily reminder limit reached'); continue; }
     if (f.last && now.getTime() - f.last < POLICY.minHoursBetweenReminders * HOUR) { line(c, 'skipped', 'reminded very recently'); continue; }
-
-    const inserted = await run(db, `INSERT OR IGNORE INTO reminders (work_id, kind, due_at, created_at) VALUES (?,?,?,?)`, c.work_id, kind, c.due_at, nowIso(now));
-    if (!inserted) { line(c, 'skipped', `already sent the ${kind} reminder`); continue; }
     fatigue.set(c.student_id, { n: f.n + 1, last: now.getTime() });
 
     const key = `${c.assignment_id}:${WORDING[kind]}`;
     let text = wording.get(key);
     if (!text) wording.set(key, (text = await writeReminder(env, WORDING[kind], c.subject, c.title)));
 
-    await enqueue(db, {
-      schoolId: c.school_id, kind: 'reminder', studentId: c.student_id, workId: c.work_id, assignmentId: c.assignment_id,
-      payload: { reminderKind: kind, text, asOf: nowIso(now) }, dedupeKey: `rem:${c.work_id}:${kind}:${c.due_at}`,
-    });
+    // Both inserts ignore repeats, so two runs at once still send one reminder.
+    writes.push(
+      db.prepare(`INSERT OR IGNORE INTO reminders (work_id, kind, due_at, created_at) VALUES (?,?,?,?)`).bind(c.work_id, kind, c.due_at, nowIso(now)),
+      enqueueStatement(db, {
+        schoolId: c.school_id, kind: 'reminder', studentId: c.student_id, workId: c.work_id, assignmentId: c.assignment_id,
+        payload: { reminderKind: kind, text, asOf: nowIso(now) }, dedupeKey: `rem:${c.work_id}:${kind}:${c.due_at}`,
+      }),
+    );
     if (kind === 'blocked_checkin') {
-      const w = (await getWork(db, c.work_id))!;
-      await alertTeacher(db, w, 'still_blocked', w.note, c.due_at);
+      const w = { id: c.work_id, school_id: c.school_id, teacher_id: c.teacher_id!, student_id: c.student_id, assignment_id: c.assignment_id };
+      writes.push(enqueueStatement(db, teacherAlert(w, 'still_blocked', c.note ?? null, c.due_at)));
     }
     line(c, 'sent', kind);
   }
+  if (writes.length) await db.batch(writes);
   log('reminder_run', { asOf: nowIso(now), considered: candidates.length, queued: lines.filter((l) => l.outcome === 'sent').length });
   return lines;
 }

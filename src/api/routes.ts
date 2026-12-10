@@ -63,9 +63,10 @@ async function body<T extends z.ZodType>(c: { req: { json: () => Promise<unknown
 const requestId = z.string().min(8).max(64);
 const text = (max: number) => z.string().trim().min(1, 'This cannot be empty.').max(max);
 
-const inviteLink = async (db: D1Database, code: string) => {
+/** Looks the bot's name up once per request, not once per student. */
+const inviteLinker = async (db: D1Database) => {
   const bot = await getSetting(db, 'bot_username');
-  return bot ? `https://t.me/${bot}?start=${code}` : code;
+  return (code: string) => (bot ? `https://t.me/${bot}?start=${code}` : code);
 };
 
 api.get('/me', (c) => {
@@ -252,10 +253,11 @@ api.post('/teacher/work/:id/nudge', async (c) => {
 
 api.get('/teacher/classes', async (c) => {
   const p = c.get('p');
+  const link = await inviteLinker(c.env.DB);
   const out = [];
   for (const classId of teachingClassIds(p)) {
     const t = p.teaching.find((x) => x.classId === classId)!;
-    out.push({ classId, className: t.className, students: await roster(c.env.DB, classId) });
+    out.push({ classId, className: t.className, students: await roster(c.env.DB, classId, link) });
   }
   return c.json({ classes: out });
 });
@@ -279,7 +281,7 @@ api.get('/teacher/activity', async (c) => {
   return c.json({ events: rows.map((r) => ({ type: r.type, detail: r.detail, student: r.student, title: r.title, className: r.class_name, at: formatWhen(r.created_at, tz) })) });
 });
 
-async function roster(db: D1Database, classId: number) {
+async function roster(db: D1Database, classId: number, link: (code: string) => string) {
   const rows = await many<{ id: number; name: string; user_id: number | null; code: string | null }>(
     db,
     `SELECT s.id, s.name, s.user_id,
@@ -288,11 +290,10 @@ async function roster(db: D1Database, classId: number) {
       WHERE e.class_id = ? ORDER BY s.name`,
     nowIso(), classId,
   );
-  const out = [];
-  for (const r of rows) {
-    out.push({ studentId: r.id, name: r.name, linked: r.user_id != null, code: r.user_id == null ? r.code : null, link: r.user_id == null && r.code ? await inviteLink(db, r.code) : null });
-  }
-  return out;
+  return rows.map((r) => ({
+    studentId: r.id, name: r.name, linked: r.user_id != null,
+    code: r.user_id == null ? r.code : null, link: r.user_id == null && r.code ? link(r.code) : null,
+  }));
 }
 
 // ---- roster management: class teacher or school coordinator ----
@@ -303,7 +304,8 @@ api.post('/classes/:classId/students', async (c) => {
   const input = await body(c, z.object({ names: z.array(z.string().max(80)).min(1, 'Add at least one name.').max(60) }));
   const added = await addStudents(c.env.DB, cls.school_id, cls.id, input.names);
   await record(c.env.DB, { type: 'students_added', schoolId: cls.school_id, classId: cls.id, actorUserId: p.user.id, detail: `${added.length}` });
-  return c.json({ added: await Promise.all(added.map(async (a) => ({ name: a.name, code: a.code, link: await inviteLink(c.env.DB, a.code) }))) });
+  const link = await inviteLinker(c.env.DB);
+  return c.json({ added: added.map((a) => ({ name: a.name, code: a.code, link: link(a.code) })) });
 });
 
 api.post('/students/:id/reinvite', async (c) => {
@@ -315,7 +317,7 @@ api.post('/students/:id/reinvite', async (c) => {
   const code = await reinviteStudent(c.env.DB, studentId);
   if (!code) throw new AccessDenied('student');
   await record(c.env.DB, { type: 'student_reinvited', schoolId: cls.school_id, classId: cls.id, studentId, actorUserId: p.user.id });
-  return c.json({ code, link: await inviteLink(c.env.DB, code) });
+  return c.json({ code, link: (await inviteLinker(c.env.DB))(code) });
 });
 
 // ================================ student ================================
@@ -431,6 +433,7 @@ api.get('/coordinator/schools/:id', async (c) => {
       WHERE i.school_id = ? AND i.kind <> 'student' AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ? ORDER BY i.created_at`,
     schoolId, now,
   );
+  const link = await inviteLinker(db);
   return c.json({
     school: { name: school.name, quietStart: school.quiet_start, quietEnd: school.quiet_end },
     classes: classes.map((x) => ({
@@ -438,14 +441,14 @@ api.get('/coordinator/schools/:id', async (c) => {
       completionRate: x.pastDue ? Math.round((100 * x.pastDueDone) / x.pastDue) : null,
       fallingBehind: x.pastDue >= 2 && x.pastDueDone / x.pastDue < 0.6,
     })),
-    staffInvites: await Promise.all(invites.map(async (i) => ({ name: i.display_name, kind: i.kind, subject: i.subject, className: i.class_name, code: i.code, link: await inviteLink(db, i.code) }))),
+    staffInvites: invites.map((i) => ({ name: i.display_name, kind: i.kind, subject: i.subject, className: i.class_name, code: i.code, link: link(i.code) })),
     health: { ...health, lastJobRun: lastTick ? formatWhen(lastTick, school.timezone) : null },
   });
 });
 
 api.get('/coordinator/classes/:classId/roster', async (c) => {
   const cls = await requireClassManager(c.env.DB, c.get('p'), idParam(c.req.param('classId')));
-  return c.json({ students: await roster(c.env.DB, cls.id) });
+  return c.json({ students: await roster(c.env.DB, cls.id, await inviteLinker(c.env.DB)) });
 });
 
 api.post('/coordinator/schools/:id/classes', async (c) => {
@@ -465,7 +468,7 @@ api.post('/coordinator/classes/:classId/teachers', async (c) => {
   const input = await body(c, z.object({ name: text(80), subject: z.string().trim().max(40).optional() }));
   const code = await createInvite(c.env.DB, { schoolId: cls.school_id, kind: 'teacher', classId: cls.id, subject: input.subject || null, displayName: input.name });
   await record(c.env.DB, { type: 'teacher_invited', schoolId: cls.school_id, classId: cls.id, actorUserId: p.user.id, detail: input.name });
-  return c.json({ code, link: await inviteLink(c.env.DB, code) });
+  return c.json({ code, link: (await inviteLinker(c.env.DB))(code) });
 });
 
 api.post('/coordinator/students/:id/move', async (c) => {

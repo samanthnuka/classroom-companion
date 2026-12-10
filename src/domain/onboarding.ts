@@ -35,17 +35,23 @@ export interface Invite {
   revoked_at: string | null;
 }
 
-export async function createInvite(
-  db: D1Database,
-  i: { schoolId: number; kind: Invite['kind']; displayName: string; classId?: number | null; subject?: string | null; studentId?: number | null; days?: number },
-): Promise<string> {
+type NewInvite = {
+  schoolId: number; kind: Invite['kind']; displayName: string;
+  classId?: number | null; subject?: string | null; studentId?: number | null; days?: number;
+};
+
+function inviteStatement(db: D1Database, code: string, i: NewInvite): D1PreparedStatement {
+  return db
+    .prepare(`INSERT INTO invites (code, school_id, kind, class_id, subject, student_id, display_name, expires_at, created_at) VALUES (?,?,?,?,?,?,?,?,?)`)
+    .bind(
+      code, i.schoolId, i.kind, i.classId ?? null, i.subject ?? null, i.studentId ?? null, i.displayName,
+      new Date(Date.now() + (i.days ?? INVITE_DAYS) * 86400_000).toISOString(), nowIso(),
+    );
+}
+
+export async function createInvite(db: D1Database, i: NewInvite): Promise<string> {
   const code = newCode();
-  await run(
-    db,
-    `INSERT INTO invites (code, school_id, kind, class_id, subject, student_id, display_name, expires_at, created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
-    code, i.schoolId, i.kind, i.classId ?? null, i.subject ?? null, i.studentId ?? null, i.displayName,
-    new Date(Date.now() + (i.days ?? INVITE_DAYS) * 86400_000).toISOString(), nowIso(),
-  );
+  await inviteStatement(db, code, i).run();
   return code;
 }
 
@@ -116,22 +122,36 @@ export async function createClass(db: D1Database, schoolId: number, name: string
 
 /** Adds roster entries and one invite each. Re-adding a name already in the class is a no-op. */
 export async function addStudents(db: D1Database, schoolId: number, classId: number, names: string[]) {
-  const added: { name: string; code: string; studentId: number }[] = [];
+  const existing = await many<{ name: string }>(
+    db, `SELECT s.name FROM students s JOIN enrolments e ON e.student_id = s.id AND e.active = 1 WHERE e.class_id = ?`, classId,
+  );
+  const taken = new Set(existing.map((r) => r.name.toLowerCase()));
+  const fresh: string[] = [];
   for (const raw of names.slice(0, 60)) {
     const name = raw.trim().replace(/\s+/g, ' ').slice(0, 80);
-    if (!name) continue;
-    const exists = await one(
-      db,
-      `SELECT s.id FROM students s JOIN enrolments e ON e.student_id = s.id AND e.active = 1 WHERE e.class_id = ? AND lower(s.name) = lower(?)`,
-      classId, name,
-    );
-    if (exists) continue;
-    const row = await one<{ id: number }>(db, `INSERT INTO students (school_id, name, created_at) VALUES (?,?,?) RETURNING id`, schoolId, name, nowIso());
-    await run(db, `INSERT INTO enrolments (student_id, class_id, started_at) VALUES (?,?,?)`, row!.id, classId, nowIso());
-    const code = await createInvite(db, { schoolId, kind: 'student', classId, studentId: row!.id, displayName: name });
-    await backfillStudent(db, row!.id); // open class work appears for them straight away
-    added.push({ name, code, studentId: row!.id });
+    if (!name || taken.has(name.toLowerCase())) continue;
+    taken.add(name.toLowerCase());
+    fresh.push(name);
   }
+  if (!fresh.length) return [];
+
+  // Batched: a class of 60 costs the same few round trips as a class of 2.
+  const now = nowIso();
+  const inserted = await db.batch<{ id: number }>(
+    fresh.map((name) => db.prepare(`INSERT INTO students (school_id, name, created_at) VALUES (?,?,?) RETURNING id`).bind(schoolId, name, now)),
+  );
+  const added = fresh.map((name, i) => ({ name, code: newCode(), studentId: inserted[i].results[0].id }));
+  await db.batch([
+    ...added.map((a) => db.prepare(`INSERT INTO enrolments (student_id, class_id, started_at) VALUES (?,?,?)`).bind(a.studentId, classId, now)),
+    ...added.map((a) => inviteStatement(db, a.code, { schoolId, kind: 'student', classId, studentId: a.studentId, displayName: a.name })),
+    // Open class work appears for them straight away (they get the message once they join).
+    db.prepare(
+      `INSERT OR IGNORE INTO work (assignment_id, student_id, status, updated_at)
+       SELECT a.id, e.student_id, 'assigned', ? FROM enrolments e
+         JOIN assignments a ON a.class_id = e.class_id AND a.status = 'published' AND a.due_at > ? AND a.target_ids IS NULL
+        WHERE e.class_id = ? AND e.active = 1`,
+    ).bind(now, now, classId),
+  ]);
   return added;
 }
 
@@ -167,9 +187,11 @@ export async function moveStudent(db: D1Database, studentId: number, newClassId:
       WHERE w.student_id = ? AND a.class_id = ? AND w.status NOT IN ('submitted','completed','cancelled','excused')`,
     studentId, s.class_id,
   );
-  for (const w of old) {
-    await run(db, `UPDATE work SET status = 'excused', updated_at = ? WHERE id = ?`, nowIso(), w.id);
-    await run(db, `UPDATE outbox SET status = 'skipped', last_error = 'student moved class' WHERE work_id = ? AND status = 'pending'`, w.id);
+  if (old.length) {
+    await db.batch(old.flatMap((w) => [
+      db.prepare(`UPDATE work SET status = 'excused', updated_at = ? WHERE id = ?`).bind(nowIso(), w.id),
+      db.prepare(`UPDATE outbox SET status = 'skipped', last_error = 'student moved class' WHERE work_id = ? AND status = 'pending'`).bind(w.id),
+    ]));
   }
   await backfillStudent(db, studentId);
   await record(db, { type: 'student_moved', schoolId: s.school_id, classId: newClassId, studentId, actorUserId, detail: `${s.name} → ${target.name}` });
