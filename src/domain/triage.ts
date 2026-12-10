@@ -1,0 +1,106 @@
+// The one thing built to be great: "who do I need to talk to, and why?"
+// It separates the cases a WhatsApp group cannot: could not get it, no sign of seeing it,
+// saw it but silent, stuck, done on paper. Computed entirely by rules from stored facts.
+
+import { many, marks, nowIso } from '../lib/db';
+import { formatWhen } from '../lib/time';
+import { isOpen, STATUS_LABEL, type WorkStatus } from './status';
+
+export interface TriageItem {
+  workId: number;
+  assignmentId: number;
+  title: string;
+  due: string;
+  code: string;
+  label: string;
+  note: string | null;
+}
+export interface TriagePerson {
+  studentId: number;
+  name: string;
+  className: string;
+  score: number;
+  items: TriageItem[];
+}
+export interface ReviewItem { workId: number; assignmentId: number; name: string; className: string; title: string; submittedAt: string | null }
+export interface Triage { needsYou: TriagePerson[]; toReview: ReviewItem[]; onTrack: number; total: number }
+
+interface Row {
+  work_id: number; status: WorkStatus; flag: string | null; note: string | null; delivered_at: string | null; seen_at: string | null;
+  submitted_at: string | null; assignment_id: number; title: string; due_at: string; student_id: number; student_name: string;
+  user_id: number | null; reachable: number | null; class_name: string; timezone: string;
+}
+
+const HOUR = 3600_000;
+const DUE_SOON_FOR_TRIAGE_HOURS = 30; // "tomorrow" as seen at 7 am
+
+/** Why this piece of work needs the teacher, or null if it does not. Higher score = talk to them first. */
+export function reasonFor(r: Row, now: Date): { code: string; label: string; score: number } | null {
+  const open = isOpen(r.status);
+  const hoursLeft = (new Date(r.due_at).getTime() - now.getTime()) / HOUR;
+  const overdue = open && hoursLeft < 0;
+
+  if (r.status === 'blocked') return { code: 'stuck', label: r.note ? `Stuck: ${r.note}` : 'Stuck', score: 100 };
+  if (r.flag === 'question') return { code: 'question', label: r.note ? `Asked: ${r.note}` : 'Asked a question', score: 92 };
+  if (r.flag === 'not_received') return { code: 'not_received', label: 'Says they did not get it', score: 86 };
+  if (!open) return null;
+  if (r.flag === 'cant_upload') return { code: 'cant_upload', label: 'Says it is done but cannot send it', score: 70 };
+  if (r.user_id == null) return { code: 'not_linked', label: 'Cannot receive it: has not joined yet', score: overdue ? 95 : 75 };
+  if (r.reachable === 0) return { code: 'unreachable', label: 'Cannot receive it: has blocked the bot', score: 90 };
+  if (overdue) {
+    if (r.status !== 'assigned') return { code: 'overdue', label: `Overdue (${STATUS_LABEL[r.status].toLowerCase()})`, score: 80 };
+    return r.seen_at
+      ? { code: 'overdue_silent', label: 'Overdue: saw it, never replied', score: 84 }
+      : { code: 'overdue_unseen', label: 'Overdue: no sign they ever saw it', score: 82 };
+  }
+  if (r.status === 'assigned' && r.delivered_at && hoursLeft <= DUE_SOON_FOR_TRIAGE_HOURS) {
+    return r.seen_at
+      ? { code: 'seen_silent', label: 'Saw it, no reply, due soon', score: 60 }
+      : { code: 'not_seen', label: 'No sign they saw it, due soon', score: 65 };
+  }
+  if (r.status === 'needs_revision') return { code: 'redo', label: 'Redo not sent yet', score: 40 };
+  return null;
+}
+
+export async function buildTriage(db: D1Database, classIds: number[], now: Date = new Date()): Promise<Triage> {
+  if (!classIds.length) return { needsYou: [], toReview: [], onTrack: 0, total: 0 };
+  const rows = await many<Row>(
+    db,
+    `SELECT w.id AS work_id, w.status, w.flag, w.note, w.delivered_at, w.seen_at, w.submitted_at,
+            a.id AS assignment_id, a.title, a.due_at, s.id AS student_id, s.name AS student_name, s.user_id, u.reachable,
+            c.name AS class_name, sc.timezone
+       FROM work w
+       JOIN assignments a ON a.id = w.assignment_id AND a.status = 'published'
+       JOIN students s ON s.id = w.student_id
+       JOIN classes c ON c.id = a.class_id
+       JOIN schools sc ON sc.id = a.school_id
+       LEFT JOIN users u ON u.id = s.user_id
+      WHERE a.class_id IN (${marks(classIds.length)})
+        AND w.status NOT IN ('cancelled','excused')
+        AND (a.due_at > ? OR w.status IN ('submitted','blocked') OR w.flag IS NOT NULL)`,
+    ...classIds,
+    nowIso(new Date(now.getTime() - 7 * 24 * HOUR)),
+  );
+
+  const people = new Map<number, TriagePerson>();
+  const toReview: ReviewItem[] = [];
+  let onTrack = 0;
+  for (const r of rows) {
+    if (r.status === 'submitted') {
+      toReview.push({ workId: r.work_id, assignmentId: r.assignment_id, name: r.student_name, className: r.class_name, title: r.title, submittedAt: r.submitted_at });
+      continue;
+    }
+    const reason = reasonFor(r, now);
+    if (!reason) { onTrack++; continue; }
+    let p = people.get(r.student_id);
+    if (!p) people.set(r.student_id, (p = { studentId: r.student_id, name: r.student_name, className: r.class_name, score: 0, items: [] }));
+    p.score = Math.max(p.score, reason.score);
+    p.items.push({
+      workId: r.work_id, assignmentId: r.assignment_id, title: r.title, due: formatWhen(r.due_at, r.timezone),
+      code: reason.code, label: reason.label, note: r.note,
+    });
+  }
+  const needsYou = [...people.values()].sort((a, b) => b.score - a.score || b.items.length - a.items.length || a.name.localeCompare(b.name));
+  toReview.sort((a, b) => (a.submittedAt ?? '').localeCompare(b.submittedAt ?? ''));
+  return { needsYou, toReview, onTrack, total: rows.length };
+}

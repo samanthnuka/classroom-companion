@@ -1,0 +1,177 @@
+// Identity: a Telegram account is nobody until it redeems a single-use invite code.
+// Names always come from the school roster, never from Telegram profiles (students
+// often use a sibling's or parent's phone).
+
+import { many, nowIso, one, run } from '../lib/db';
+import { record } from '../lib/log';
+import { backfillStudent } from './assignments';
+
+const ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'; // no 0/O or 1/I
+export const CODE_PATTERN = /^CC-?([A-Z2-9]{4})-?([A-Z2-9]{4})$/i;
+export const INVITE_DAYS = 14;
+export const MAX_BAD_CODES_PER_HOUR = 5;
+
+export function newCode(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  const chars = [...bytes].map((b) => ALPHABET[b % ALPHABET.length]).join('');
+  return `CC-${chars.slice(0, 4)}-${chars.slice(4)}`;
+}
+
+export function normaliseCode(input: string): string | null {
+  const m = CODE_PATTERN.exec(input.trim().replace(/\s+/g, ''));
+  return m ? `CC-${m[1]}-${m[2]}`.toUpperCase() : null;
+}
+
+export interface Invite {
+  code: string;
+  school_id: number;
+  kind: 'coordinator' | 'teacher' | 'student';
+  class_id: number | null;
+  subject: string | null;
+  student_id: number | null;
+  display_name: string;
+  expires_at: string;
+  used_at: string | null;
+  revoked_at: string | null;
+}
+
+export async function createInvite(
+  db: D1Database,
+  i: { schoolId: number; kind: Invite['kind']; displayName: string; classId?: number | null; subject?: string | null; studentId?: number | null; days?: number },
+): Promise<string> {
+  const code = newCode();
+  await run(
+    db,
+    `INSERT INTO invites (code, school_id, kind, class_id, subject, student_id, display_name, expires_at, created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+    code, i.schoolId, i.kind, i.classId ?? null, i.subject ?? null, i.studentId ?? null, i.displayName,
+    new Date(Date.now() + (i.days ?? INVITE_DAYS) * 86400_000).toISOString(), nowIso(),
+  );
+  return code;
+}
+
+export interface InviteView extends Invite { class_name: string | null; school_name: string }
+
+/** Deliberately one answer for "wrong", "used", "expired" and "revoked". */
+export async function findInvite(db: D1Database, code: string): Promise<InviteView | null> {
+  const i = await one<InviteView>(
+    db,
+    `SELECT i.*, c.name AS class_name, s.name AS school_name FROM invites i
+       JOIN schools s ON s.id = i.school_id LEFT JOIN classes c ON c.id = i.class_id WHERE i.code = ?`,
+    code,
+  );
+  if (!i || i.used_at || i.revoked_at || i.expires_at < nowIso()) return null;
+  return i;
+}
+
+export async function tooManyBadCodes(db: D1Database, userId: number): Promise<boolean> {
+  const r = await one<{ n: number }>(
+    db, `SELECT COUNT(*) AS n FROM events WHERE actor_user_id = ? AND type = 'invite_failed' AND created_at > ?`,
+    userId, new Date(Date.now() - 3600_000).toISOString(),
+  );
+  return (r?.n ?? 0) >= MAX_BAD_CODES_PER_HOUR;
+}
+
+export type RedeemResult = { ok: true; invite: InviteView } | { ok: false; reason: 'invalid' | 'already_linked' };
+
+export async function redeemInvite(db: D1Database, code: string, userId: number): Promise<RedeemResult> {
+  const invite = await findInvite(db, code);
+  if (!invite) return { ok: false, reason: 'invalid' };
+
+  if (invite.kind === 'student') {
+    const s = await one<{ user_id: number | null }>(db, 'SELECT user_id FROM students WHERE id = ?', invite.student_id);
+    if (!s) return { ok: false, reason: 'invalid' };
+    if (s.user_id != null && s.user_id !== userId) return { ok: false, reason: 'already_linked' };
+  }
+
+  // Claim the code first: if two people race for it, only one UPDATE changes a row.
+  const claimed = await run(db, `UPDATE invites SET used_at = ?, used_by = ? WHERE code = ? AND used_at IS NULL`, nowIso(), userId, code);
+  if (!claimed) return { ok: false, reason: 'invalid' };
+
+  if (invite.kind === 'student') {
+    await run(db, `UPDATE students SET user_id = ?, linked_at = ? WHERE id = ?`, userId, nowIso(), invite.student_id);
+    await run(db, `UPDATE users SET acting_as = ? WHERE id = ?`, `student:${invite.student_id}`, userId);
+    await backfillStudent(db, invite.student_id!);
+  } else {
+    await run(
+      db,
+      `INSERT OR IGNORE INTO staff (school_id, user_id, role, class_id, subject, display_name, created_at) VALUES (?,?,?,?,?,?,?)`,
+      invite.school_id, userId, invite.kind, invite.class_id, invite.subject, invite.display_name, nowIso(),
+    );
+    await run(db, `UPDATE users SET acting_as = 'staff' WHERE id = ?`, userId);
+  }
+  await record(db, {
+    type: `${invite.kind}_linked`, schoolId: invite.school_id, classId: invite.class_id,
+    studentId: invite.student_id, actorUserId: userId, detail: invite.display_name,
+  });
+  return { ok: true, invite };
+}
+
+export async function createClass(db: D1Database, schoolId: number, name: string): Promise<number | null> {
+  const clean = name.trim().toUpperCase().slice(0, 20);
+  if (!clean) return null;
+  await run(db, `INSERT OR IGNORE INTO classes (school_id, name, created_at) VALUES (?,?,?)`, schoolId, clean, nowIso());
+  const row = await one<{ id: number }>(db, 'SELECT id FROM classes WHERE school_id = ? AND name = ?', schoolId, clean);
+  return row!.id;
+}
+
+/** Adds roster entries and one invite each. Re-adding a name already in the class is a no-op. */
+export async function addStudents(db: D1Database, schoolId: number, classId: number, names: string[]) {
+  const added: { name: string; code: string; studentId: number }[] = [];
+  for (const raw of names.slice(0, 60)) {
+    const name = raw.trim().replace(/\s+/g, ' ').slice(0, 80);
+    if (!name) continue;
+    const exists = await one(
+      db,
+      `SELECT s.id FROM students s JOIN enrolments e ON e.student_id = s.id AND e.active = 1 WHERE e.class_id = ? AND lower(s.name) = lower(?)`,
+      classId, name,
+    );
+    if (exists) continue;
+    const row = await one<{ id: number }>(db, `INSERT INTO students (school_id, name, created_at) VALUES (?,?,?) RETURNING id`, schoolId, name, nowIso());
+    await run(db, `INSERT INTO enrolments (student_id, class_id, started_at) VALUES (?,?,?)`, row!.id, classId, nowIso());
+    const code = await createInvite(db, { schoolId, kind: 'student', classId, studentId: row!.id, displayName: name });
+    await backfillStudent(db, row!.id); // open class work appears for them straight away
+    added.push({ name, code, studentId: row!.id });
+  }
+  return added;
+}
+
+/** Lost phone or wrong person: unlink and issue a fresh code. Old codes stop working. */
+export async function reinviteStudent(db: D1Database, studentId: number): Promise<string | null> {
+  const s = await one<{ school_id: number; name: string; class_id: number }>(
+    db,
+    `SELECT s.school_id, s.name, e.class_id FROM students s JOIN enrolments e ON e.student_id = s.id AND e.active = 1 WHERE s.id = ?`,
+    studentId,
+  );
+  if (!s) return null;
+  await run(db, `UPDATE invites SET revoked_at = ? WHERE student_id = ? AND used_at IS NULL`, nowIso(), studentId);
+  await run(db, `UPDATE students SET user_id = NULL, linked_at = NULL WHERE id = ?`, studentId);
+  return createInvite(db, { schoolId: s.school_id, kind: 'student', classId: s.class_id, studentId, displayName: s.name });
+}
+
+/** Move within the school. History stays with the old class; unfinished old work is excused. */
+export async function moveStudent(db: D1Database, studentId: number, newClassId: number, actorUserId: number): Promise<boolean> {
+  const s = await one<{ school_id: number; class_id: number; name: string }>(
+    db,
+    `SELECT s.school_id, s.name, e.class_id FROM students s JOIN enrolments e ON e.student_id = s.id AND e.active = 1 WHERE s.id = ?`,
+    studentId,
+  );
+  const target = await one<{ school_id: number; name: string }>(db, 'SELECT school_id, name FROM classes WHERE id = ?', newClassId);
+  if (!s || !target || target.school_id !== s.school_id || s.class_id === newClassId) return false;
+
+  await run(db, `UPDATE enrolments SET active = 0, ended_at = ? WHERE student_id = ? AND active = 1`, nowIso(), studentId);
+  await run(db, `INSERT INTO enrolments (student_id, class_id, started_at) VALUES (?,?,?)`, studentId, newClassId, nowIso());
+
+  const old = await many<{ id: number }>(
+    db,
+    `SELECT w.id FROM work w JOIN assignments a ON a.id = w.assignment_id
+      WHERE w.student_id = ? AND a.class_id = ? AND w.status NOT IN ('submitted','completed','cancelled','excused')`,
+    studentId, s.class_id,
+  );
+  for (const w of old) {
+    await run(db, `UPDATE work SET status = 'excused', updated_at = ? WHERE id = ?`, nowIso(), w.id);
+    await run(db, `UPDATE outbox SET status = 'skipped', last_error = 'student moved class' WHERE work_id = ? AND status = 'pending'`, w.id);
+  }
+  await backfillStudent(db, studentId);
+  await record(db, { type: 'student_moved', schoolId: s.school_id, classId: newClassId, studentId, actorUserId, detail: `${s.name} → ${target.name}` });
+  return true;
+}

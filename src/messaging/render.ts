@@ -1,0 +1,116 @@
+// All system-initiated message wording. Messages are rendered when they are SENT, not
+// when they are queued, so one held overnight can never carry a stale due date, and one
+// for a cancelled or finished task is dropped.
+
+import { formatWhen } from '../lib/time';
+import { isOpen } from '../domain/status';
+import type { Button } from '../telegram/api';
+
+export type OutboxKind =
+  | 'assignment' | 'change' | 'cancel' | 'reminder' | 'feedback'
+  | 'teacher_alert' | 'teacher_note' | 'digest';
+
+export interface RenderContext {
+  kind: OutboxKind;
+  payload: Record<string, any>;
+  tz: string;
+  publicUrl: string | null;
+  studentName: string | null;
+  className: string | null;
+  workId: number | null;
+  workStatus: string | null;
+  assignmentStatus: string | null;
+  title: string | null;
+  subject: string | null;
+  instructions: string | null;
+  dueAt: string | null;
+  teacherName: string | null;
+}
+
+export interface Rendered { text: string; buttons?: Button[][] }
+
+export const openApp = (publicUrl: string | null, label = 'Open app'): Button[] =>
+  publicUrl ? [{ text: label, webApp: publicUrl }] : [];
+
+export function studentButtons(workId: number, publicUrl: string | null, status = 'assigned'): Button[][] {
+  const first: Button[] =
+    status === 'assigned'
+      ? [{ text: 'Got it ✅', data: `ack:${workId}` }, { text: "I'm stuck 🙋", data: `stuck:${workId}` }]
+      : [{ text: 'Working on it ✍️', data: `work:${workId}` }, { text: "I'm stuck 🙋", data: `stuck:${workId}` }];
+  return [first, [{ text: "I'll show it in class 📒", data: `inclass:${workId}` }], openApp(publicUrl)];
+}
+
+export function render(c: RenderContext): Rendered | null {
+  const who = c.studentName?.split(' ')[0] ?? '';
+  const due = c.dueAt ? formatWhen(c.dueAt, c.tz) : '';
+  const subject = c.subject ? `${c.subject} ` : '';
+
+  switch (c.kind) {
+    case 'assignment': {
+      if (c.assignmentStatus !== 'published' || !c.workStatus || !isOpen(c.workStatus)) return null;
+      return {
+        text: `📘 ${who}, new ${subject}homework\n\n${c.title}\n${c.instructions}\n\n⏰ Due ${due}\n\nTo submit, send a photo, file, voice note or your typed answer here.`,
+        buttons: studentButtons(c.workId!, c.publicUrl, c.workStatus),
+      };
+    }
+    case 'change': {
+      if (c.assignmentStatus !== 'published') return null;
+      const lines: string[] = [];
+      if (c.payload.oldDue) lines.push(`Due date: ${formatWhen(c.payload.oldDue, c.tz)} → ${due}`);
+      if (c.payload.instructionsChanged) lines.push(`New instructions:\n${c.instructions}`);
+      if (c.payload.titleChanged) lines.push(`New name: ${c.title}`);
+      return {
+        text: `✏️ ${who}, a change to ${subject}homework "${c.title}"\n\n${lines.join('\n\n')}${c.payload.oldDue ? '' : `\n\n⏰ Due ${due}`}`,
+        buttons: studentButtons(c.workId!, c.publicUrl, c.workStatus ?? 'assigned'),
+      };
+    }
+    case 'cancel':
+      return { text: `❌ ${who}, the ${subject}homework "${c.title}" is cancelled. You do not need to submit it.` };
+
+    case 'reminder': {
+      if (c.assignmentStatus !== 'published' || !c.workStatus || !isOpen(c.workStatus)) return null;
+      if (c.payload.reminderKind === 'blocked_checkin' && c.workStatus !== 'blocked') return null;
+      const line = String(c.payload.text ?? '').replace('{name}', who);
+      const dueLine = c.dueAt && new Date(c.dueAt).getTime() < Date.now() ? `Was due ${due}` : `Due ${due}`;
+      const buttons =
+        c.workStatus === 'blocked'
+          ? [[{ text: 'Add what is confusing', data: `stuck:${c.workId}` }, { text: "I've got it now", data: `work:${c.workId}` }], openApp(c.publicUrl)]
+          : studentButtons(c.workId!, c.publicUrl, c.workStatus);
+      return { text: `🔔 ${line}\n\n${subject}${c.title}\n⏰ ${dueLine}`, buttons };
+    }
+    case 'feedback': {
+      const verdict = c.payload.decision === 'needs_revision' ? '🔁 Please redo and send it again.' : '✅ Marked complete.';
+      return {
+        text: `💬 ${who}, feedback on "${c.title}" from ${c.teacherName ?? 'your teacher'}:\n\n${c.payload.text}\n\n${verdict}`,
+        buttons: [openApp(c.publicUrl, 'See in app')],
+      };
+    }
+    case 'teacher_note':
+      return {
+        text: `✉️ ${who}, a message from ${c.teacherName ?? 'your teacher'} about "${c.title}":\n\n${c.payload.text}`,
+        buttons: c.workStatus && isOpen(c.workStatus) ? [[{ text: 'Working on it ✍️', data: `work:${c.workId}` }, { text: 'Still stuck 🙋', data: `stuck:${c.workId}` }]] : undefined,
+      };
+
+    case 'teacher_alert': {
+      const name = `${c.studentName} (${c.className})`;
+      const quote = c.payload.note ? `\n“${c.payload.note}”` : '';
+      const heads: Record<string, string> = {
+        blocked: `🙋 ${name} is stuck on "${c.title}"`,
+        still_blocked: `⏳ ${name} is still stuck on "${c.title}" and has not had a reply`,
+        question: `❓ ${name} asked about "${c.title}"`,
+        submission: `📥 ${name} submitted "${c.title}". Further submissions for this task wait in the app until you review.`,
+        cant_upload: `📵 ${name} says "${c.title}" is done but cannot send it`,
+        not_me: `⚠️ Someone opened the invite for ${c.studentName} and said "that's not me". Check who you gave the code to.`,
+      };
+      const reason = String(c.payload.reason);
+      const buttons: Button[][] = [];
+      if (c.workId && ['blocked', 'still_blocked', 'question'].includes(reason)) buttons.push([{ text: 'Reply to student', data: `reply:${c.workId}` }]);
+      if (c.workId && reason === 'submission') buttons.push([{ text: 'Give feedback', data: `fbk:${c.workId}` }]);
+      if (c.workId && reason === 'cant_upload') buttons.push([{ text: 'Received in class ✅', data: `recv:${c.workId}` }]);
+      buttons.push(openApp(c.publicUrl));
+      return { text: `${heads[reason] ?? name}${quote}`, buttons };
+    }
+    case 'digest':
+      return { text: String(c.payload.text), buttons: [openApp(c.publicUrl, "Open today's list")] };
+  }
+}

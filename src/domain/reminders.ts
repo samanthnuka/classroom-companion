@@ -1,0 +1,165 @@
+// Who gets nudged, how, and why not. `decide` is a pure function of stored state and the
+// clock, so the job can run every minute, be run by hand, or resume after a restart
+// without remembering anything. The unique key on `reminders` stops repeats.
+
+import type { Env } from '../env';
+import { many, marks, nowIso, run } from '../lib/db';
+import { log } from '../lib/log';
+import { inQuietHours } from '../lib/time';
+import { writeReminder, type ReminderWording } from '../llm/understand';
+import { enqueue } from '../messaging/outbox';
+import { POLICY } from '../policy';
+import { isOpen, STATUS_LABEL, type WorkStatus } from './status';
+import { alertTeacher, getWork } from './work';
+
+export type ReminderKind = 'overdue' | 'due_soon_silent' | 'blocked_checkin' | 'due_soon' | 'revision' | 'silent_nudge';
+
+// Most urgent first: when the fatigue limit applies, this decides which one wins.
+const PRIORITY: ReminderKind[] = ['overdue', 'due_soon_silent', 'blocked_checkin', 'due_soon', 'revision', 'silent_nudge'];
+
+const WORDING: Record<ReminderKind, ReminderWording> = {
+  overdue: 'overdue',
+  due_soon_silent: 'silent',
+  blocked_checkin: 'blocked',
+  due_soon: 'due_soon',
+  revision: 'revision',
+  silent_nudge: 'silent',
+};
+
+export interface Candidate {
+  work_id: number;
+  student_id: number;
+  student_name: string;
+  user_id: number | null;
+  reachable: number | null;
+  status: WorkStatus;
+  delivered_at: string | null;
+  blocked_at: string | null;
+  reviewed_at: string | null;
+  due_at: string;
+  assignment_id: number;
+  title: string;
+  subject: string | null;
+  school_id: number;
+  class_id: number;
+  timezone: string;
+  quiet_start: string;
+  quiet_end: string;
+}
+
+export type Decision = { send: ReminderKind } | { skip: string };
+
+const HOUR = 3600_000;
+
+export function decide(c: Candidate, now: Date): Decision {
+  const t = now.getTime();
+  const since = (iso: string | null) => (iso ? (t - new Date(iso).getTime()) / HOUR : 0);
+  const hoursLeft = (new Date(c.due_at).getTime() - t) / HOUR;
+
+  if (!isOpen(c.status)) return { skip: `${STATUS_LABEL[c.status].toLowerCase()}: nothing to chase` };
+  if (c.user_id == null) return { skip: 'not linked yet: shown to the teacher instead' };
+  if (c.reachable === 0) return { skip: 'blocked the bot: shown to the teacher instead' };
+  if (!c.delivered_at) return { skip: 'the assignment message has not been delivered yet' };
+  if (since(c.delivered_at) < POLICY.graceAfterDeliveryHours) return { skip: 'only just received it' };
+
+  if (hoursLeft <= 0) {
+    if (-hoursLeft > POLICY.overdueGiveUpHours) return { skip: 'long overdue: teacher follow-up, no more nudges' };
+    return { send: 'overdue' };
+  }
+  if (c.status === 'blocked') {
+    // A stuck student is never nagged about the deadline.
+    return since(c.blocked_at) >= POLICY.blockedCheckInAfterHours
+      ? { send: 'blocked_checkin' }
+      : { skip: 'stuck: giving the teacher time to reply' };
+  }
+  if (c.status === 'needs_revision') {
+    return since(c.reviewed_at) >= POLICY.revisionNudgeAfterHours ? { send: 'revision' } : { skip: 'redo was only just requested' };
+  }
+  const silent = c.status === 'assigned';
+  if (hoursLeft <= POLICY.dueSoonHours) return { send: silent ? 'due_soon_silent' : 'due_soon' };
+  if (silent && since(c.delivered_at) >= POLICY.silentNudgeAfterHours) return { send: 'silent_nudge' };
+  return { skip: silent ? 'no reply yet, but too early to nudge' : 'on track, deadline not close' };
+}
+
+export interface ReminderLine {
+  student: string;
+  title: string;
+  status: string;
+  outcome: 'sent' | 'skipped';
+  detail: string;
+}
+
+export async function runReminders(env: Env, opts: { asOf?: Date; classIds?: number[] } = {}): Promise<ReminderLine[]> {
+  const db = env.DB;
+  const now = opts.asOf ?? new Date();
+  const classFilter = opts.classIds?.length ? `AND a.class_id IN (${marks(opts.classIds.length)})` : '';
+  const candidates = await many<Candidate>(
+    db,
+    `SELECT w.id AS work_id, w.student_id, s.name AS student_name, s.user_id, u.reachable, w.status, w.delivered_at,
+            w.blocked_at, w.reviewed_at, a.due_at, a.id AS assignment_id, a.title, a.subject, a.school_id, a.class_id,
+            sc.timezone, sc.quiet_start, sc.quiet_end
+       FROM work w
+       JOIN assignments a ON a.id = w.assignment_id AND a.status = 'published'
+       JOIN students s ON s.id = w.student_id
+       JOIN schools sc ON sc.id = a.school_id
+       LEFT JOIN users u ON u.id = s.user_id
+      WHERE w.status NOT IN ('completed','cancelled','excused') AND a.due_at > ? ${classFilter}
+      ORDER BY a.due_at LIMIT 1000`,
+    nowIso(new Date(now.getTime() - 7 * 24 * HOUR)),
+    ...(opts.classIds ?? []),
+  );
+  if (!candidates.length) return [];
+
+  const recent = await many<{ student_id: number; n: number; last: string }>(
+    db,
+    `SELECT w.student_id, COUNT(*) AS n, MAX(r.created_at) AS last FROM reminders r JOIN work w ON w.id = r.work_id
+      WHERE r.created_at > ? GROUP BY w.student_id`,
+    nowIso(new Date(now.getTime() - 24 * HOUR)),
+  );
+  const fatigue = new Map(recent.map((r) => [r.student_id, { n: r.n, last: new Date(r.last).getTime() }]));
+  const sentBefore = await many<{ work_id: number; kind: string; due_at: string }>(
+    db, `SELECT r.work_id, r.kind, r.due_at FROM reminders r JOIN work w ON w.id = r.work_id WHERE w.status NOT IN ('completed','cancelled','excused')`,
+  );
+  const already = new Set(sentBefore.map((r) => `${r.work_id}|${r.kind}|${r.due_at}`));
+
+  const lines: ReminderLine[] = [];
+  const line = (c: Candidate, outcome: ReminderLine['outcome'], detail: string) =>
+    lines.push({ student: c.student_name, title: c.title, status: STATUS_LABEL[c.status], outcome, detail });
+
+  const due: { c: Candidate; kind: ReminderKind }[] = [];
+  for (const c of candidates) {
+    const d = decide(c, now);
+    if ('skip' in d) line(c, 'skipped', d.skip);
+    else if (already.has(`${c.work_id}|${d.send}|${c.due_at}`)) line(c, 'skipped', `already sent the ${d.send} reminder`);
+    else if (inQuietHours(now, c.quiet_start, c.quiet_end, c.timezone)) line(c, 'skipped', `quiet hours: ${d.send} will be reconsidered at ${c.quiet_end}`);
+    else due.push({ c, kind: d.send });
+  }
+  due.sort((a, b) => PRIORITY.indexOf(a.kind) - PRIORITY.indexOf(b.kind) || a.c.due_at.localeCompare(b.c.due_at));
+
+  const wording = new Map<string, string>();
+  for (const { c, kind } of due) {
+    const f = fatigue.get(c.student_id) ?? { n: 0, last: 0 };
+    if (f.n >= POLICY.maxRemindersPerStudentPerDay) { line(c, 'skipped', 'daily reminder limit reached'); continue; }
+    if (f.last && now.getTime() - f.last < POLICY.minHoursBetweenReminders * HOUR) { line(c, 'skipped', 'reminded very recently'); continue; }
+
+    const inserted = await run(db, `INSERT OR IGNORE INTO reminders (work_id, kind, due_at, created_at) VALUES (?,?,?,?)`, c.work_id, kind, c.due_at, nowIso(now));
+    if (!inserted) { line(c, 'skipped', `already sent the ${kind} reminder`); continue; }
+    fatigue.set(c.student_id, { n: f.n + 1, last: now.getTime() });
+
+    const key = `${c.assignment_id}:${WORDING[kind]}`;
+    let text = wording.get(key);
+    if (!text) wording.set(key, (text = await writeReminder(env, WORDING[kind], c.subject, c.title)));
+
+    await enqueue(db, {
+      schoolId: c.school_id, kind: 'reminder', studentId: c.student_id, workId: c.work_id, assignmentId: c.assignment_id,
+      payload: { reminderKind: kind, text }, dedupeKey: `rem:${c.work_id}:${kind}:${c.due_at}`,
+    });
+    if (kind === 'blocked_checkin') {
+      const w = (await getWork(db, c.work_id))!;
+      await alertTeacher(db, w, 'still_blocked', w.note, c.due_at);
+    }
+    line(c, 'sent', kind);
+  }
+  log('reminder_run', { asOf: nowIso(now), considered: candidates.length, queued: lines.filter((l) => l.outcome === 'sent').length });
+  return lines;
+}
