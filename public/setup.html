@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Classroom Companion · Setup</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header><div><h1>Classroom Companion setup</h1><div class="sub">Run once after deploying. Needs the SETUP_SECRET you chose.</div></div></header>
+  <main>
+    <div class="card">
+      <label for="secret">Setup secret</label>
+      <input id="secret" type="password" autocomplete="off">
+      <label for="action">What to do</label>
+      <select id="action">
+        <option value="seed">First time: connect bot, add demo school</option>
+        <option value="init">Reconnect the bot (new web address)</option>
+        <option value="reset">Delete ALL data and start again</option>
+      </select>
+      <div class="actions"><button class="btn" id="run" type="button">Run setup</button></div>
+      <div class="warn" id="status" hidden></div>
+    </div>
+    <div id="result"></div>
+  </main>
+  <script type="module">
+    const $ = (id) => document.getElementById(id);
+    const el = (tag, cls, text) => {
+      const node = document.createElement(tag);
+      if (cls) node.className = cls;
+      if (text != null) node.textContent = text;
+      return node;
+    };
+    const say = (text) => { $('status').hidden = !text; $('status').textContent = text; };
+    let confirmed = false;
+
+    $('action').addEventListener('change', () => { confirmed = false; say(''); });
+    $('run').addEventListener('click', async () => {
+      const action = $('action').value;
+      if (action === 'reset' && !confirmed) { confirmed = true; return say('This deletes every school, task and submission. Tap “Run setup” again to confirm.'); }
+      $('run').disabled = true;
+      say('Working…');
+      try {
+        const res = await fetch('/admin/setup', { method: 'POST', body: JSON.stringify({ secret: $('secret').value, action }) });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error ?? `Failed (${res.status})`);
+        say('');
+        show(data);
+      } catch (err) {
+        say(err.message);
+      } finally {
+        $('run').disabled = false;
+        confirmed = false;
+      }
+    });
+
+    function show({ bot, url, invites }) {
+      const head = el('div', 'card');
+      head.append(el('h3', null, `Connected @${bot}`), el('div', 'muted', url),
+        el('div', 'muted', `Mini App link (after you set the Main Mini App in @BotFather to the address above): https://t.me/${bot}?startapp`));
+      const nodes = [head];
+      let school = '';
+      for (const i of invites ?? []) {
+        if (i.school !== school) nodes.push(el('h2', null, (school = i.school)));
+        const card = el('div', 'card');
+        const top = el('div', 'row');
+        top.append(el('h3', null, i.name), el('span', 'chip', i.role));
+        const link = i.link ?? i.code;
+        const copy = el('button', 'btn ghost', 'Copy invite link');
+        copy.type = 'button';
+        copy.addEventListener('click', async () => {
+          try { await navigator.clipboard.writeText(link); copy.textContent = 'Copied'; } catch { say(link); }
+        });
+        const open = el('a', 'muted pre', link);
+        if (i.link) open.href = i.link;
+        const actions = el('div', 'actions');
+        actions.append(copy);
+        card.append(top, el('div', 'muted', [i.class, i.subject, i.code].filter(Boolean).join(' · ')), open, actions);
+        nodes.push(card);
+      }
+      if (invites) nodes.push(el('p', 'muted', 'Each link works once. Open it in the Telegram account that should play that person. One account can hold several roles: use /switch in the bot.'));
+      $('result').replaceChildren(...nodes);
+    }
+  </script>
+</body>
+</html>
