@@ -1,0 +1,45 @@
+// A D1-compatible database over Node's built-in SQLite, so tests run the real SQL.
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+
+class Statement {
+  constructor(private db: DatabaseSync, private sql: string, private params: SQLInputValue[] = []) {}
+
+  bind(...values: unknown[]) {
+    const params = values.map((v) => {
+      // D1 rejects undefined; fail the same way here so tests catch it.
+      if (v === undefined) throw new Error(`D1_TYPE_ERROR: undefined bound in: ${this.sql}`);
+      return (typeof v === 'boolean' ? Number(v) : v) as SQLInputValue;
+    });
+    return new Statement(this.db, this.sql, params);
+  }
+
+  async first<T>() {
+    return (this.db.prepare(this.sql).get(...this.params) ?? null) as T | null;
+  }
+  async all<T>() {
+    return { success: true, meta: {}, results: this.db.prepare(this.sql).all(...this.params) as T[] };
+  }
+  async run() {
+    const r = this.db.prepare(this.sql).run(...this.params);
+    return { success: true, results: [], meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
+  }
+}
+
+export function createD1(): D1Database {
+  const db = new DatabaseSync(':memory:');
+  return {
+    prepare: (sql: string) => new Statement(db, sql),
+    async batch(statements: Statement[]) {
+      db.exec('BEGIN');
+      try {
+        const out = [];
+        for (const s of statements) out.push(await s.run());
+        db.exec('COMMIT');
+        return out;
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+    },
+  } as unknown as D1Database;
+}

@@ -1,0 +1,200 @@
+// Real-world conditions: retries, double taps, quiet hours, restarts, Telegram failures,
+// bad codes and forged sign-ins.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { validateInitData } from '../src/api/auth';
+import { app } from '../src/index';
+import { MONDAY_10AM, PEOPLE, TOKEN, workId, World } from './helpers/harness';
+
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(MONDAY_10AM); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+const TASK = '8B maths: do exercise 4.2 q1 to q8, bring it day after.';
+const classroom = async () => {
+  const w = await new World().setup();
+  await w.join('anita');
+  await w.join('aarav');
+  await w.join('diya');
+  return w;
+};
+const assigned = (w: World, who: 'aarav' | 'diya') => w.inbox(who).filter((m) => m.text.includes('Exercise 4.2'));
+
+describe('duplicates', () => {
+  it('ignores a redelivered update and a double-tapped send', async () => {
+    const w = await classroom();
+    const update = w.update('anita', { text: TASK });
+    await w.deliver(update);
+    await w.deliver(update); // Telegram retry
+    expect(await w.rows('SELECT id FROM assignments')).toHaveLength(1);
+    expect(w.events()).toContain('duplicate_ignored');
+
+    await w.press('anita', 'Send to students');
+    const second = await w.press('anita', 'Send to students');
+    expect(second[0].text).toContain('Already sent');
+    expect(assigned(w, 'aarav')).toHaveLength(1);
+  });
+
+  it('keeps one copy of a photo sent twice and pings the teacher once', async () => {
+    const w = await classroom();
+    await w.say('anita', TASK);
+    await w.press('anita', 'Send to students');
+    await w.photo('aarav', 'same');
+    const again = await w.photo('aarav', 'same');
+    expect(again[0].text).toContain('already sent');
+    expect(await w.rows('SELECT id FROM submissions')).toHaveLength(1);
+    await w.photo('diya', 'other');
+    expect(w.inbox('anita').filter((m) => m.text.includes('submitted'))).toHaveLength(1);
+  });
+});
+
+describe('quiet hours and background jobs', () => {
+  it('holds messages from 9pm to 7am, then sends the corrected version once', async () => {
+    const w = await classroom();
+    vi.setSystemTime(new Date('2026-12-14T22:30:00+05:30'));
+    await w.say('anita', TASK);
+    const reply = await w.press('anita', 'Send to students');
+    expect(reply[0].text).toContain('quiet hours');
+    expect(assigned(w, 'aarav')).toHaveLength(0);
+
+    await w.say('anita', 'Change of plan, due Friday now'); // changed before anyone received it
+    await w.press('anita', 'Apply');
+    await w.tick(new Date('2026-12-15T06:59:00+05:30'));
+    expect(assigned(w, 'aarav')).toHaveLength(0);
+
+    vi.setSystemTime(new Date('2026-12-15T07:01:00+05:30'));
+    await w.tick();
+    await w.tick();
+    expect(assigned(w, 'aarav')).toHaveLength(1);
+    expect(assigned(w, 'aarav')[0].text).toContain('Fri 18 Dec'); // rendered at send time
+    expect(w.problems()).toEqual([]);
+  });
+
+  it('carries on from the database after a restart without repeating reminders', async () => {
+    const w = await classroom();
+    await w.say('anita', TASK);
+    await w.press('anita', 'Send to students');
+
+    // Task sent Monday 10am, due Wednesday 8pm. The Worker keeps no memory between runs,
+    // so every tick below is also the "after a restart" case.
+    const reminders = () => w.inbox('aarav').filter((m) => m.text.startsWith('🔔'));
+    for (const [time, total, why] of [
+      ['2026-12-14T16:00', 1, 'silent for four hours'],
+      ['2026-12-15T17:00', 1, 'only one early nudge per deadline'],
+      ['2026-12-16T08:00', 2, 'due today'],
+      ['2026-12-16T20:30', 3, 'just overdue'],
+      ['2026-12-17T09:00', 3, 'no repeats'],
+    ] as const) {
+      vi.setSystemTime(new Date(`${time}:00+05:30`));
+      await w.tick();
+      await w.tick();
+      expect([why, reminders().length]).toEqual([why, total]);
+    }
+    expect(reminders().at(-1)!.text).toContain('Was due');
+  });
+
+  it('never exceeds two reminders a day, however many tasks are open', async () => {
+    const w = await classroom();
+    for (const n of [1, 2, 3]) {
+      await w.say('anita', `8B maths: worksheet ${n}, bring it tomorrow`);
+      await w.press('anita', 'Send to students');
+    }
+    for (const hour of ['15', '16', '19', '20']) {
+      vi.setSystemTime(new Date(`2026-12-14T${hour}:30:00+05:30`));
+      await w.tick();
+    }
+    expect(w.inbox('aarav').filter((m) => m.text.startsWith('🔔'))).toHaveLength(2);
+  });
+
+  it('does not remind about finished or cancelled work', async () => {
+    const w = await classroom();
+    await w.say('anita', TASK);
+    await w.press('anita', 'Send to students');
+    await w.photo('aarav', 'done');
+    await w.say('anita', 'cancel the maths exercise');
+    await w.press('anita', 'Yes, cancel it');
+    expect(w.inbox('diya').at(-1)!.text).toContain('is cancelled');
+    vi.setSystemTime(new Date('2026-12-15T17:00:00+05:30'));
+    await w.tick();
+    expect(w.inbox('diya').filter((m) => m.text.startsWith('🔔'))).toHaveLength(0);
+  });
+});
+
+describe('Telegram failures', () => {
+  it('retries a failed send and delivers it exactly once', async () => {
+    const w = await classroom();
+    let failures = 1;
+    w.failSend = (chat) => (chat === PEOPLE.aarav.id && failures-- > 0 ? 500 : null);
+    await w.say('anita', TASK);
+    await w.press('anita', 'Send to students');
+    expect(assigned(w, 'aarav')).toHaveLength(0);
+    expect(assigned(w, 'diya')).toHaveLength(1);
+
+    vi.setSystemTime(new Date('2026-12-14T10:05:00+05:30'));
+    await w.tick();
+    await w.tick();
+    expect(assigned(w, 'aarav')).toHaveLength(1);
+  });
+
+  it('tells the teacher when a student has blocked the bot', async () => {
+    const w = await classroom();
+    w.failSend = (chat) => (chat === PEOPLE.diya.id ? 403 : null);
+    await w.say('anita', TASK);
+    await w.press('anita', 'Send to students');
+    const triage = (await w.api('anita', '/teacher/today')).body;
+    expect(triage.needsYou[0]).toMatchObject({ name: 'Diya Reddy' });
+    expect(triage.needsYou[0].items[0].code).toBe('unreachable');
+    expect(w.events()).toContain('send_failed');
+  });
+});
+
+describe('identity and access', () => {
+  it('refuses used, expired and guessed codes, then rate limits', async () => {
+    const w = await new World().setup();
+    const code = await w.code('aarav');
+    await w.join('aarav');
+    expect((await w.say('stranger', `/start ${code}`))[0].text).toContain("didn't work");
+
+    const diyaCode = await w.code('diya');
+    vi.setSystemTime(new Date('2027-01-15T10:00:00+05:30')); // past the 14-day expiry
+    expect((await w.say('stranger', diyaCode))[0].text).toContain("didn't work");
+    for (let i = 0; i < 4; i++) await w.say('stranger', 'CC-AAAA-BBBB');
+    expect((await w.say('stranger', 'CC-AAAA-BBBB'))[0].text).toContain('Too many wrong codes');
+  });
+
+  it('lets the person reject the wrong invite and warns the teacher', async () => {
+    const w = await new World().setup();
+    await w.join('anita');
+    await w.say('stranger', `/start ${await w.code('aarav')}`);
+    await w.press('stranger', 'No');
+    expect(w.inbox('anita').at(-1)!.text).toContain("that's not me");
+    expect(await w.rows('SELECT user_id FROM students WHERE name = ?', 'Aarav Sharma')).toEqual([{ user_id: null }]);
+  });
+
+  it('handles one family phone with two students', async () => {
+    const w = await classroom();
+    await w.say('aarav', `/start ${await w.code('kabir')}`); // sibling on the same phone
+    await w.press('aarav', 'Yes');
+    await w.say('anita', TASK);
+    await w.press('anita', 'Send to students');
+    await w.say('aarav', '/switch');
+    expect(w.inbox('aarav').at(-1)!.buttons.map((b) => b.text).join()).toContain('Kabir Nair');
+    // A reply to Aarav's homework message is about Aarav, even while chatting as Kabir.
+    const homework = assigned(w, 'aarav')[0];
+    await w.say('aarav', 'stuck, not understanding', { reply_to_message: { message_id: homework.messageId } });
+    const status = await w.rows<{ status: string }>('SELECT status FROM work WHERE id = ?', await workId(w, 'Aarav Sharma'));
+    expect(status[0].status).toBe('blocked');
+  });
+
+  it('rejects a webhook without the secret and a forged or stale Mini App sign-in', async () => {
+    const w = await new World().setup();
+    expect((await w.deliver(w.update('stranger', { text: 'hi' }), 'wrong')).status).toBe(403);
+
+    const good = w.initData('aarav');
+    expect(await validateInitData(good, TOKEN)).toMatchObject({ id: PEOPLE.aarav.id });
+    expect(await validateInitData(good.replace(String(PEOPLE.aarav.id), String(PEOPLE.anita.id)), TOKEN)).toBeNull();
+    expect(await validateInitData(w.initData('aarav', { token: '999:OTHER' }), TOKEN)).toBeNull();
+    expect(await validateInitData(w.initData('aarav', { authDate: Math.floor(Date.now() / 1000) - 90_000 }), TOKEN)).toBeNull();
+    expect((await app.request('/api/me', {}, w.env)).status).toBe(401);
+    const setup = await app.request('/admin/setup', { method: 'POST', body: JSON.stringify({ secret: 'nope', action: 'reset' }) }, w.env);
+    expect(setup.status).toBe(403);
+  });
+});

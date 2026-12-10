@@ -1,0 +1,38 @@
+// Relative deadlines are worked out by code, in the school's timezone.
+import { describe, expect, it } from 'vitest';
+import { formatWhen, inQuietHours, quietEndsAt, resolveDeadline, type DeadlineSpec } from '../src/lib/time';
+
+const at = (iso: string) => new Date(`${iso}+05:30`);
+const due = (spec: DeadlineSpec, now: string) => {
+  const r = resolveDeadline(spec, at(now), 'Asia/Kolkata');
+  return r.ok ? formatWhen(r.dueAt, 'Asia/Kolkata') : r.reason;
+};
+const MON = '2026-12-14T10:00:00';
+
+describe('resolveDeadline', () => {
+  it.each([
+    ['tomorrow', { type: 'relative', days: 1 }, MON, 'Tue 15 Dec, 8:00 pm'],
+    ['tomorrow evening', { type: 'relative', days: 1, part_of_day: 'evening' }, MON, 'Tue 15 Dec, 6:00 pm'],
+    ['day after', { type: 'relative', days: 2 }, MON, 'Wed 16 Dec, 8:00 pm'],
+    ['next Friday, said on Monday', { type: 'weekday', weekday: 'fri' }, MON, 'Fri 18 Dec, 8:00 pm'],
+    ['Friday, said on a Friday', { type: 'weekday', weekday: 'fri' }, '2026-12-18T10:00:00', 'Fri 25 Dec, 8:00 pm'],
+    ['Monday 9am', { type: 'weekday', weekday: 'mon', time: '09:00' }, '2026-12-18T10:00:00', 'Mon 21 Dec, 9:00 am'],
+    ['in 3 hours', { type: 'hours', hours: 3 }, MON, 'Mon 14 Dec, 1:00 pm'],
+    ['the 5th, said on the 14th', { type: 'date', day: 5 }, MON, 'Tue 5 Jan, 8:00 pm'],
+    ['5 January, said in December', { type: 'date', day: 5, month: 1 }, MON, 'Tue 5 Jan, 8:00 pm'],
+    ['tonight, but it is already past', { type: 'relative', days: 0 }, '2026-12-14T20:30:00', 'past'],
+    ['no day given', { type: 'none' }, MON, 'missing'],
+  ] as [string, DeadlineSpec, string, string][])('%s', (_name, spec, now, expected) => {
+    expect(due(spec, now)).toBe(expected);
+  });
+});
+
+describe('quiet hours', () => {
+  it('wraps midnight and ends at 7am school time', () => {
+    for (const [time, quiet] of [['20:59', false], ['21:00', true], ['02:00', true], ['06:59', true], ['07:00', false]] as const) {
+      expect(inQuietHours(at(`2026-12-14T${time}:00`), '21:00', '07:00', 'Asia/Kolkata')).toBe(quiet);
+    }
+    expect(quietEndsAt(at('2026-12-14T22:00:00'), '07:00', 'Asia/Kolkata')).toEqual(at('2026-12-15T07:00:00'));
+    expect(quietEndsAt(at('2026-12-15T05:00:00'), '07:00', 'Asia/Kolkata')).toEqual(at('2026-12-15T07:00:00'));
+  });
+});

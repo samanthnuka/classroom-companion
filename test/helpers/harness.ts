@@ -1,0 +1,193 @@
+// Drives the real Worker (webhook route, Mini App API, cron tick) against an in-memory
+// database, a fake Telegram and a scripted model.
+import { createHmac } from 'node:crypto';
+import { vi } from 'vitest';
+import { listOpenInvites, runSetup } from '../../src/admin/setup';
+import { webhookSecret } from '../../src/api/auth';
+import type { Env } from '../../src/env';
+import { app, tick } from '../../src/index';
+import { createD1 } from './d1';
+import { fakeModel } from './fake-model';
+
+export const ORIGIN = 'https://cc.example.test';
+export const TOKEN = '123456:TEST-TOKEN';
+
+/** Monday 14 December 2026, 10:00 in India. */
+export const MONDAY_10AM = new Date('2026-12-14T10:00:00+05:30');
+
+export const PEOPLE = {
+  meera: { id: 1001, name: 'Meera', invite: 'Meera' },
+  anita: { id: 1002, name: 'Anita', invite: 'Anita Rao' },
+  farah: { id: 1003, name: 'Farah', invite: 'Farah Khan' },
+  vikram: { id: 1004, name: 'Vikram', invite: 'Vikram Das' },
+  joseph: { id: 1005, name: 'Joseph', invite: 'Joseph Thomas' },
+  // Telegram profile names deliberately differ from the roster: phones are shared.
+  aarav: { id: 2001, name: 'Rohit', invite: 'Aarav Sharma' },
+  diya: { id: 2002, name: 'Sunita', invite: 'Diya Reddy' },
+  kabir: { id: 2003, name: 'kk', invite: 'Kabir Nair' },
+  neha: { id: 2004, name: 'Neha', invite: 'Neha Verma' },
+  stranger: { id: 3001, name: 'Someone', invite: '' },
+} as const;
+export type Who = keyof typeof PEOPLE;
+
+export interface Sent {
+  chatId: number;
+  messageId: number;
+  text: string;
+  buttons: { text: string; data?: string; url?: string }[];
+}
+
+export class World {
+  env: Env;
+  sent: Sent[] = [];
+  logs: Record<string, any>[] = [];
+  modelCalls: { system: string; user: string }[] = [];
+  /** Replace to script the model. Return a value, a raw string, or { httpStatus }. */
+  model: (system: string, user: string) => unknown = fakeModel;
+  /** Return a Telegram error code to make the next send to a chat fail. */
+  failSend: (chatId: number) => number | null = () => null;
+  private updateId = 100;
+  private messageId = 1000;
+
+  constructor(overrides: Partial<Env> = {}) {
+    this.env = { DB: createD1(), TELEGRAM_BOT_TOKEN: TOKEN, SETUP_SECRET: 'setup-secret', LLM_API_KEY: 'test-key', DEMO_MODE: 'true', ...overrides };
+    vi.stubGlobal('fetch', this.fetch);
+    vi.spyOn(console, 'log').mockImplementation((line: unknown) => {
+      try { this.logs.push(JSON.parse(String(line))); } catch { /* not a structured line */ }
+    });
+  }
+
+  private fetch = async (input: unknown, init?: RequestInit): Promise<Response> => {
+    const url = String(input);
+    if (url.includes('/file/bot')) return new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]));
+    if (url.startsWith('https://api.telegram.org/')) {
+      const method = url.split('/').pop()!;
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      if (method === 'getMe') return Response.json({ ok: true, result: { username: 'cc_test_bot' } });
+      if (method === 'getFile') return Response.json({ ok: true, result: { file_path: 'photos/file_1.jpg' } });
+      if (method === 'sendMessage') {
+        const code = this.failSend(body.chat_id);
+        if (code) return Response.json({ ok: false, error_code: code, description: code === 403 ? 'Forbidden: bot was blocked by the user' : 'Internal Server Error' });
+        const messageId = ++this.messageId;
+        const buttons = (body.reply_markup?.inline_keyboard ?? []).flat().map((b: any) => ({ text: b.text, data: b.callback_data, url: b.web_app?.url }));
+        this.sent.push({ chatId: body.chat_id, messageId, text: body.text, buttons });
+        return Response.json({ ok: true, result: { message_id: messageId } });
+      }
+      return Response.json({ ok: true, result: true });
+    }
+    if (url.endsWith('/chat/completions')) {
+      const { messages } = JSON.parse(String(init?.body));
+      this.modelCalls.push({ system: messages[0].content, user: messages[1].content });
+      const reply = this.model(messages[0].content, messages[1].content) as any;
+      if (reply?.httpStatus) return new Response('model error', { status: reply.httpStatus });
+      return Response.json({ choices: [{ message: { content: typeof reply === 'string' ? reply : JSON.stringify(reply) } }] });
+    }
+    throw new Error(`unexpected network call: ${url}`);
+  };
+
+  async setup() {
+    await runSetup(this.env, 'seed', ORIGIN);
+    return this;
+  }
+
+  async code(who: Who) {
+    const invite = (await listOpenInvites(this.env.DB)).find((i) => i.name === PEOPLE[who].invite);
+    if (!invite) throw new Error(`no open invite for ${who}`);
+    return invite.code;
+  }
+
+  async deliver(update: Record<string, unknown>, secret?: string) {
+    return app.request('/telegram/webhook', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': secret ?? (await webhookSecret(TOKEN)) },
+      body: JSON.stringify(update),
+    }, this.env);
+  }
+
+  private from(who: Who) {
+    return { id: PEOPLE[who].id, first_name: PEOPLE[who].name };
+  }
+
+  update(who: Who, message: Record<string, unknown>) {
+    const id = ++this.updateId;
+    return { update_id: id, message: { message_id: id, from: this.from(who), chat: { id: PEOPLE[who].id, type: 'private' }, ...message } };
+  }
+
+  /** Messages this person received while `action` ran. */
+  private async received(who: Who, action: () => Promise<unknown>) {
+    const start = this.sent.length;
+    await action();
+    return this.sent.slice(start).filter((s) => s.chatId === PEOPLE[who].id);
+  }
+
+  say(who: Who, text: string, extra: Record<string, unknown> = {}) {
+    return this.received(who, () => this.deliver(this.update(who, { text, ...extra })));
+  }
+
+  photo(who: Who, uniqueId: string, caption?: string) {
+    return this.received(who, () => this.deliver(this.update(who, { caption, photo: [{ file_id: `file-${uniqueId}`, file_unique_id: uniqueId }] })));
+  }
+
+  tap(who: Who, data: string) {
+    const id = ++this.updateId;
+    return this.received(who, () => this.deliver({
+      update_id: id,
+      callback_query: { id: String(id), from: this.from(who), data, message: { message_id: 1, chat: { id: PEOPLE[who].id, type: 'private' } } },
+    }));
+  }
+
+  inbox(who: Who) {
+    return this.sent.filter((s) => s.chatId === PEOPLE[who].id);
+  }
+
+  /** Press a button the person can actually see (the newest message that has it). */
+  press(who: Who, label: string) {
+    const message = [...this.inbox(who)].reverse().find((s) => s.buttons.some((b) => b.text.includes(label)));
+    const button = message?.buttons.find((b) => b.text.includes(label));
+    if (!button?.data) throw new Error(`${who} has no button "${label}". Last message: ${this.inbox(who).at(-1)?.text}`);
+    return this.tap(who, button.data);
+  }
+
+  async join(who: Who) {
+    await this.say(who, `/start ${await this.code(who)}`);
+    return this.press(who, 'Yes');
+  }
+
+  initData(who: Who, { token = TOKEN, authDate = Math.floor(Date.now() / 1000) } = {}) {
+    const params = new URLSearchParams({ auth_date: String(authDate), query_id: 'test', user: JSON.stringify(this.from(who)) });
+    const check = [...params.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => `${k}=${v}`).join('\n');
+    const secret = createHmac('sha256', 'WebAppData').update(token).digest();
+    params.set('hash', createHmac('sha256', secret).update(check).digest('hex'));
+    return params.toString();
+  }
+
+  async api<T = any>(who: Who, path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST') {
+    const res = await app.request(`/api${path}`, {
+      method,
+      headers: { authorization: `tma ${this.initData(who)}`, 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }, this.env);
+    return { status: res.status, body: (await res.json().catch(() => null)) as T };
+  }
+
+  tick(now: Date = new Date()) {
+    return tick(this.env, now);
+  }
+
+  async rows<T = any>(sql: string, ...params: unknown[]) {
+    return (await this.env.DB.prepare(sql).bind(...params).all<T>()).results;
+  }
+
+  events() {
+    return this.logs.map((l) => l.event as string);
+  }
+
+  /** Handlers swallow errors to keep the bot polite; tests must not. */
+  problems() {
+    return this.logs.filter((l) => ['error', 'update_failed', 'webhook_error', 'api_error', 'job_error'].includes(l.event));
+  }
+}
+
+export const studentId = async (w: World, name: string) => (await w.rows<{ id: number }>('SELECT id FROM students WHERE name = ?', name))[0].id;
+export const workId = async (w: World, name: string) =>
+  (await w.rows<{ id: number }>('SELECT w.id FROM work w JOIN students s ON s.id = w.student_id WHERE s.name = ? ORDER BY w.id DESC', name))[0].id;
