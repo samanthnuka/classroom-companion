@@ -1,0 +1,144 @@
+// A small, provider-agnostic model client. Everything that leaves here has been
+// parsed and schema-validated; callers only ever see typed data or { ok: false }
+// and must have a deterministic fallback for the latter.
+
+import type { z } from 'zod';
+import type { Env } from '../env';
+import { record } from '../lib/log';
+
+export type LlmResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; reason: 'not_configured' | 'unavailable' | 'invalid_output' };
+
+const TIMEOUT_MS = 12_000;
+
+function config(env: Env) {
+  const provider = (env.LLM_PROVIDER || 'openai').toLowerCase();
+  const anthropic = provider === 'anthropic';
+  return {
+    anthropic,
+    base: (env.LLM_BASE_URL || (anthropic ? 'https://api.anthropic.com/v1' : 'https://api.groq.com/openai/v1')).replace(/\/$/, ''),
+    model: env.LLM_MODEL || (anthropic ? 'claude-haiku-5-5' : 'openai/gpt-oss-120b'),
+  };
+}
+
+class HttpError extends Error {
+  constructor(public status: number, body: string) {
+    super(`HTTP ${status}: ${body.slice(0, 200)}`);
+  }
+}
+
+async function complete(env: Env, system: string, user: string): Promise<string> {
+  const { anthropic, base, model } = config(env);
+  const key = env.LLM_API_KEY!;
+
+  if (anthropic) {
+    const res = await fetch(`${base}/messages`, {
+      method: 'POST',
+      headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+      body: JSON.stringify({ model, max_tokens: 1500, system, messages: [{ role: 'user', content: user }] }),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (!res.ok) throw new HttpError(res.status, await res.text());
+    const data = (await res.json()) as { content?: { type: string; text?: string }[] };
+    return data.content?.find((c) => c.type === 'text')?.text ?? '';
+  }
+
+  const body: Record<string, unknown> = {
+    model,
+    temperature: 0.1,
+    response_format: { type: 'json_object' },
+    messages: [
+      { role: 'system', content: system },
+      { role: 'user', content: user },
+    ],
+  };
+  if (model.includes('gpt-oss')) {
+    body.reasoning_effort = 'low';
+    body.include_reasoning = false;
+  }
+  const res = await fetch(`${base}/chat/completions`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  if (!res.ok) throw new HttpError(res.status, await res.text());
+  const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+  return data.choices?.[0]?.message?.content ?? '';
+}
+
+/** Tolerates code fences or stray prose around the object. */
+export function extractJson(text: string): unknown {
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end <= start) throw new Error('no JSON object in reply');
+  return JSON.parse(text.slice(start, end + 1));
+}
+
+export async function askJson<S extends z.ZodType>(
+  env: Env,
+  opts: { purpose: string; system: string; user: string; schema: S; actorUserId?: number; schoolId?: number },
+): Promise<LlmResult<z.output<S>>> {
+  if (!env.LLM_API_KEY) return { ok: false, reason: 'not_configured' };
+
+  let problem = '';
+  let reason: 'unavailable' | 'invalid_output' = 'unavailable';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const prompt = problem
+        ? `${opts.user}\n\nYour previous reply was rejected (${problem}). Reply with one valid JSON object only.`
+        : opts.user;
+      const text = await complete(env, opts.system, prompt);
+      const parsed = opts.schema.safeParse(extractJson(text));
+      if (parsed.success) return { ok: true, data: parsed.data };
+      reason = 'invalid_output';
+      problem = parsed.error.issues.slice(0, 3).map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
+    } catch (err) {
+      if (err instanceof HttpError || (err as Error).name === 'TimeoutError' || (err as Error).name === 'AbortError' || err instanceof TypeError) {
+        reason = 'unavailable';
+        // A bad key or bad request will not get better on a retry.
+        if (err instanceof HttpError && err.status < 500 && err.status !== 429) {
+          problem = (err as Error).message;
+          break;
+        }
+        problem = '';
+      } else {
+        reason = 'invalid_output';
+        problem = (err as Error).message;
+      }
+    }
+  }
+
+  await record(env.DB, {
+    type: 'model_failure',
+    actorUserId: opts.actorUserId,
+    schoolId: opts.schoolId,
+    detail: `${opts.purpose}: ${reason}${problem ? ` (${problem.slice(0, 160)})` : ''}`,
+  });
+  return { ok: false, reason };
+}
+
+/** Voice notes → text. Uses the OpenAI-compatible transcription endpoint. */
+export async function transcribe(env: Env, audio: ArrayBuffer, filename: string, mime: string): Promise<string | null> {
+  const { anthropic, base } = config(env);
+  const model = env.STT_MODEL || 'whisper-large-v3-turbo';
+  if (!env.LLM_API_KEY || anthropic || model === 'off') return null;
+  try {
+    const form = new FormData();
+    form.append('file', new Blob([audio], { type: mime }), filename);
+    form.append('model', model);
+    const res = await fetch(`${base}/audio/transcriptions`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${env.LLM_API_KEY}` },
+      body: form,
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!res.ok) throw new HttpError(res.status, await res.text());
+    const data = (await res.json()) as { text?: string };
+    return data.text?.trim() || null;
+  } catch (err) {
+    await record(env.DB, { type: 'model_failure', detail: `transcribe: ${(err as Error).message.slice(0, 160)}` });
+    return null;
+  }
+}
