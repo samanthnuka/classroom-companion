@@ -95,7 +95,10 @@ export async function handleTeacher(ctx: Ctx, m: Incoming) {
   }
   const intent = res.data;
   if (intent.intent === 'who_needs_attention') return briefing(ctx);
-  if (intent.intent === 'other' || intent.confidence < CONFIDENCE_FLOOR) return help(ctx);
+  if (intent.intent === 'other') return help(ctx);
+  if (intent.confidence < CONFIDENCE_FLOOR) {
+    return say(ctx, `I'm not sure what you meant, so nothing was sent. Say it another way, e.g. ${TEACHER_EXAMPLE} — or use the form.`, [openApp(appUrl(ctx, 'new=1'), 'New task form')]);
+  }
 
   if (intent.intent === 'create_assignment') {
     return createFromIntent(ctx, intent, original, sourceKey(ctx, m.messageId), forcedClass);

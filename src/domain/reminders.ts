@@ -152,7 +152,7 @@ export async function runReminders(env: Env, opts: { asOf?: Date; classIds?: num
 
     await enqueue(db, {
       schoolId: c.school_id, kind: 'reminder', studentId: c.student_id, workId: c.work_id, assignmentId: c.assignment_id,
-      payload: { reminderKind: kind, text }, dedupeKey: `rem:${c.work_id}:${kind}:${c.due_at}`,
+      payload: { reminderKind: kind, text, asOf: nowIso(now) }, dedupeKey: `rem:${c.work_id}:${kind}:${c.due_at}`,
     });
     if (kind === 'blocked_checkin') {
       const w = (await getWork(db, c.work_id))!;

@@ -71,7 +71,8 @@ export function render(c: RenderContext): Rendered | null {
       if (c.assignmentStatus !== 'published' || !c.workStatus || !isOpen(c.workStatus)) return null;
       if (c.payload.reminderKind === 'blocked_checkin' && c.workStatus !== 'blocked') return null;
       const line = String(c.payload.text ?? '').replace('{name}', who);
-      const dueLine = c.dueAt && new Date(c.dueAt).getTime() < Date.now() ? `Was due ${due}` : `Due ${due}`;
+      const asOf = c.payload.asOf ? Date.parse(c.payload.asOf) : Date.now();
+      const dueLine = c.dueAt && new Date(c.dueAt).getTime() < asOf ? `Was due ${due}` : `Due ${due}`;
       const buttons =
         c.workStatus === 'blocked'
           ? [[{ text: 'Add what is confusing', data: `stuck:${c.workId}` }, { text: "I've got it now", data: `work:${c.workId}` }], openApp(c.publicUrl)]
