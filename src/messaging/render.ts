@@ -3,7 +3,7 @@
 // for a cancelled or finished task is dropped.
 
 import { formatWhen } from '../lib/time';
-import { isOpen } from '../domain/status';
+import { isOpen, SHOW_IN_CLASS } from '../domain/status';
 import type { Button } from '../telegram/api';
 
 export type OutboxKind =
@@ -94,13 +94,14 @@ export function render(c: RenderContext): Rendered | null {
 
     case 'teacher_alert': {
       const name = `${c.studentName} (${c.className})`;
-      const quote = c.payload.note ? `\n“${c.payload.note}”` : '';
+      const inClass = c.payload.reason === 'cant_upload' && c.payload.note === SHOW_IN_CLASS;
+      const quote = c.payload.note && !inClass ? `\n“${c.payload.note}”` : '';
       const heads: Record<string, string> = {
         blocked: `🙋 ${name} is stuck on "${c.title}"`,
         still_blocked: `⏳ ${name} is still stuck on "${c.title}" and has not had a reply`,
         question: `❓ ${name} asked about "${c.title}"`,
         submission: `📥 ${name} submitted "${c.title}". Further submissions for this task wait in the app until you review.`,
-        cant_upload: `📵 ${name} says "${c.title}" is done but cannot send it`,
+        cant_upload: inClass ? `📒 ${name} will show "${c.title}" in class` : `📵 ${name} says "${c.title}" is done but cannot send it`,
         not_me: `⚠️ Someone opened the invite for ${c.studentName} and said "that's not me". Check who you gave the code to.`,
       };
       const reason = String(c.payload.reason);

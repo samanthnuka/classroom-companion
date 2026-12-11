@@ -232,6 +232,17 @@ describe('messages the live model reads wrongly', () => {
   });
 });
 
+describe('"I\'ll show it in class"', () => {
+  it('is not reported to the teacher as a failure to send', async () => {
+    const w = await twoTasks();
+    await w.press('aarav', 'show it in class');
+    expect(w.inbox('anita').at(-1)!.text).toBe('📒 Aarav Sharma (8B) will show "Lab report" in class');
+    const brief = text(await w.say('anita', '/today'));
+    expect(brief).toContain('Will show it in class');
+    expect(brief).not.toContain('cannot send');
+  });
+});
+
 describe('a teacher who also coordinates', () => {
   it('gets who to talk to and how each class is doing from one /today', async () => {
     const w = await new World().setup();

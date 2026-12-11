@@ -5,7 +5,7 @@
 import { many, nowIso } from '../lib/db';
 import { formatWhen } from '../lib/time';
 import { managedFilter, type Principal } from './access';
-import { isOpen, STATUS_LABEL, type WorkStatus } from './status';
+import { isOpen, SHOW_IN_CLASS, STATUS_LABEL, type WorkStatus } from './status';
 
 export interface TriageItem {
   workId: number;
@@ -55,7 +55,7 @@ export function reasonFor(r: Row, now: Date): { code: string; label: string; sco
   if (r.flag === 'question') return { code: 'question', label: r.note ? `❓ ${r.note}` : 'Asked a question', score: 92 };
   if (r.flag === 'not_received') return { code: 'not_received', label: 'Said they never got it, so it was re-sent', score: 86 };
   if (!open) return null;
-  if (r.flag === 'cant_upload') return { code: 'cant_upload', label: 'Says it is done but cannot send it', score: 70 };
+  if (r.flag === 'cant_upload') return { code: 'cant_upload', label: r.note === SHOW_IN_CLASS ? r.note : 'Says it is done but cannot send it', score: 70 };
   if (r.user_id == null) return { code: 'not_linked', label: 'Cannot receive it: has not joined yet', score: overdue ? 95 : 75 };
   if (r.reachable === 0) return { code: 'unreachable', label: 'Cannot receive it: has blocked the bot', score: 90 };
   if (overdue) {

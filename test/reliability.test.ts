@@ -282,7 +282,7 @@ describe('identity and access', () => {
     expect(reminders()).toEqual([]);
     expect(w.inbox('anita').some((m) => m.text.includes('still stuck'))).toBe(false);
     const list = (await w.say('anita', '/today'))[0].text;
-    expect(list).toContain('cannot send it');
+    expect(list).toContain('Diya Reddy (8B) — Will show it in class');
     expect(list).not.toContain('Stuck: Will show it in class');
 
     // The teacher's answer clears the question; the student still counts as having replied.

@@ -26,10 +26,13 @@ export const STATUS_LABEL: Record<WorkStatus, string> = {
   excused: 'Excused',
 };
 
+/** The note left by the "I'll show it in class" button: a choice, not a failure to send. */
+export const SHOW_IN_CLASS = 'Will show it in class';
+
 /** What a flag means while the status has not moved: the student did say something. */
 const FLAG_LABEL: Record<string, string> = { question: 'Asked a question', cant_upload: 'Cannot send it', not_received: 'Asked to resend' };
-export const statusText = (status: WorkStatus, flag: string | null) =>
-  (status === 'assigned' && flag && FLAG_LABEL[flag]) || STATUS_LABEL[status];
+export const statusText = (status: WorkStatus, flag: string | null, note: string | null = null) =>
+  (status === 'assigned' && flag && (note === SHOW_IN_CLASS ? note : FLAG_LABEL[flag])) || STATUS_LABEL[status];
 /** The same states in the student's own words. */
 export const studentStatusText = (status: WorkStatus) => (status === 'assigned' ? 'New' : status === 'submitted' ? 'Sent' : STATUS_LABEL[status]);
 

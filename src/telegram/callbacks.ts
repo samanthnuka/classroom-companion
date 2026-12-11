@@ -4,6 +4,7 @@
 import { deny, ownsStudent, requireOwnWork, requireTeacherAssignment, requireTeacherWork, teaches } from '../domain/access';
 import { getAssignment } from '../domain/assignments';
 import { acknowledge, getWork, raiseFlag, receivedInClass, reportBlocked, reportProgress } from '../domain/work';
+import { SHOW_IN_CLASS } from '../domain/status';
 import { run } from '../lib/db';
 import { formatWhen, type DeadlineSpec } from '../lib/time';
 import { clearState, say, setState, takeState, type Ctx } from './context';
@@ -53,7 +54,7 @@ export async function handleCallback(ctx: Ctx, data: string): Promise<unknown> {
     case 'inclass': {
       const w = await requireOwnWork(ctx.db, ctx.p, id);
       if (CLOSED.includes(w.status)) return say(ctx, 'This one is already submitted or closed.');
-      await raiseFlag(ctx.db, id, 'cant_upload', 'Will show it in class', me);
+      await raiseFlag(ctx.db, id, 'cant_upload', SHOW_IN_CLASS, me);
       return say(ctx, 'OK — bring it to class. Your teacher knows.');
     }
     case 'pick':

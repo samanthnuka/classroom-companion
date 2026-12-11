@@ -145,7 +145,7 @@ export async function runReminders(env: Env, opts: { asOf?: Date; only?: { sql: 
 
   const lines: ReminderLine[] = [];
   const line = (c: Candidate, outcome: ReminderLine['outcome'], detail: string) =>
-    lines.push({ student: c.student_name, title: c.title, status: statusText(c.status, c.flag), outcome, detail });
+    lines.push({ student: c.student_name, title: c.title, status: statusText(c.status, c.flag, c.note), outcome, detail });
 
   // Read once, not per candidate: only a few messages are ever waiting.
   const waiting = new Set(

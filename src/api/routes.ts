@@ -142,7 +142,7 @@ api.get('/teacher/assignments/:id', async (c) => {
       status: a.status, due: when(a.due_at), dueLocal: toLocalInput(a.due_at, grant.timezone),
     },
     work: work.map((w) => ({
-      workId: w.id, name: w.name, linked: w.user_id != null, status: w.status, statusLabel: statusText(w.status as WorkStatus, w.flag),
+      workId: w.id, name: w.name, linked: w.user_id != null, status: w.status, statusLabel: statusText(w.status as WorkStatus, w.flag, w.note),
       overdue: isOverdue(w.status, a.due_at), delivered: !!w.delivered_at, seen: !!w.seen_at, note: w.note, flag: w.flag,
       late: !!w.submitted_at && w.submitted_at > a.due_at && ['submitted', 'completed', 'needs_revision'].includes(w.status),
       submissions: submissions.filter((s) => s.work_id === w.id).map((s) => ({ id: s.id, kind: s.kind, text: s.text, mime: s.mime, fileName: s.file_name, hasFile: !!s.has_file, at: when(s.created_at) })),
