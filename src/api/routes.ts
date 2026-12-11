@@ -427,7 +427,10 @@ api.get('/coordinator/schools/:id', async (c) => {
             (SELECT COUNT(*) FROM work w JOIN assignments a ON a.id = w.assignment_id WHERE a.class_id = c.id AND a.status = 'published' AND w.status = 'blocked') AS stuck,
             (SELECT COUNT(DISTINCT w.student_id) FROM work w JOIN assignments a ON a.id = w.assignment_id WHERE a.class_id = c.id AND a.status = 'published' AND a.due_at > ?1 AND w.status = 'assigned' AND w.flag IS NULL
                 AND EXISTS (SELECT 1 FROM students s WHERE s.id = w.student_id AND s.user_id IS NOT NULL)) AS silent,
-            (SELECT group_concat(display_name || COALESCE(' (' || subject || ')', ''), ', ') FROM staff t WHERE t.class_id = c.id AND t.role = 'teacher') AS teachers
+            (SELECT group_concat(display_name || COALESCE(' (' || subject || ')', ''), ', ') FROM staff t WHERE t.class_id = c.id AND t.role = 'teacher') AS teachers,
+            (SELECT group_concat(display_name || COALESCE(' (' || subject || ')', ''), ', ') FROM invites i
+              WHERE i.class_id = c.id AND i.kind = 'teacher' AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ?1
+                AND NOT EXISTS (SELECT 1 FROM staff t WHERE t.class_id = i.class_id AND t.display_name = i.display_name)) AS invited
        FROM classes c WHERE c.school_id = ?3 ORDER BY c.name`,
     now, weekAgo, schoolId,
   );

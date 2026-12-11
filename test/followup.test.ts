@@ -80,4 +80,15 @@ describe('the briefing and the views', () => {
     expect((await w.say('anita', '/today'))[0].text).toContain('Last 24 h: 1 handed in');
     expect((await w.api('anita', '/teacher/today')).body.recent).toEqual({ handedIn: 1, stuck: 0, asked: 0 });
   });
+
+  it('shows the coordinator teachers who were invited but have not joined', async () => {
+    const w = await classroom();
+    await w.join('meera');
+    const { classes } = (await w.api('meera', '/coordinator/schools/1')).body;
+    const byName = Object.fromEntries(classes.map((c: any) => [c.name, c]));
+    expect(byName['8B'].teachers).toBe('Anita Rao (Maths)');
+    expect(byName['8B'].invited).toContain('Farah Khan (English)');
+    expect(byName['8B'].invited).not.toContain('Anita Rao');
+    expect(byName['8A'].invited.split(', ')).toHaveLength(4);
+  });
 });
