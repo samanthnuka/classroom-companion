@@ -7,7 +7,7 @@ tg?.ready?.();
 tg?.expand?.();
 
 const params = new URLSearchParams(location.search);
-const state = { me: null, hat: null, tab: null, detail: null, todayClass: null, showAll: false };
+const state = { me: null, hat: null, tab: null, detail: null, todayClass: null, showAll: false, alertCount: 0 };
 
 // ------------------------------------------------------------------ theme ---
 const colourScheme = window.matchMedia?.('(prefers-color-scheme: dark)');
@@ -68,6 +68,24 @@ function dueIn(iso) {
   if (hours < 24) return { tone: 'amber', text: `due in ${Math.round(hours)} h` };
   const days = Math.round(hours / 24);
   return { tone: days <= 2 ? 'blue' : 'grey', text: days === 1 ? 'due tomorrow' : `due in ${days} days` };
+}
+
+/** "just now", "5 min ago", "in 3 h", "yesterday", then the date. */
+function ago(iso) {
+  const t = new Date(iso).getTime();
+  const mins = Math.round(Math.abs(Date.now() - t) / 60000);
+  const span = mins < 60 ? `${mins} min` : mins < 1440 ? `${Math.round(mins / 60)} h` : `${Math.round(mins / 1440)} d`;
+  if (mins < 1) return 'just now';
+  if (t > Date.now()) return `in ${span}`;
+  if (mins >= 7 * 1440) return new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+  return mins >= 1440 && mins < 2880 ? 'yesterday' : `${span} ago`;
+}
+function dayLabel(iso) {
+  const d = new Date(iso);
+  const same = (a, b) => a.toDateString() === b.toDateString();
+  if (same(d, new Date())) return 'Today';
+  if (same(d, new Date(Date.now() - 86400000))) return 'Yesterday';
+  return d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
 }
 
 let toastTimer;
@@ -155,9 +173,9 @@ function hats(me) {
 }
 
 const TABS = {
-  teacher: [['today', 'Today', '🏠'], ['tasks', 'Tasks', '📋'], ['class', 'Class', '👥'], ['activity', 'Activity', '🕑']],
-  student: [['todo', 'My work', '✏️'], ['done', 'Done', '✅']],
-  coordinator: [['classes', 'Classes', '🏫'], ['people', 'People', '🔑'], ['health', 'Health', '💚']],
+  teacher: [['today', 'Today', '🏠'], ['alerts', 'Alerts', '🔔'], ['tasks', 'Tasks', '📋'], ['class', 'Class', '👥'], ['activity', 'Activity', '🕑']],
+  student: [['subjects', 'Subjects', '📚'], ['todo', 'My work', '✏️'], ['done', 'Done', '✅'], ['alerts', 'Alerts', '🔔']],
+  coordinator: [['classes', 'Classes', '🏫'], ['alerts', 'Alerts', '🔔'], ['people', 'People', '🔑'], ['health', 'Health', '💚']],
 };
 const role = () => state.hat.split(':')[0];
 const hatId = () => Number(state.hat.split(':')[1]);
@@ -185,7 +203,7 @@ function chrome() {
   const group = (label, kind) => { const own = list.filter((x) => x.key.startsWith(kind)); return own.length ? h('optgroup', { label }, own.map(option)) : null; };
   const switcher = h('select', {
     class: 'pill-select', 'aria-label': 'Who is using the app',
-    onchange: (e) => { state.hat = e.target.value; state.tab = TABS[role()][0][0]; state.detail = null; state.showAll = false; show(); },
+    onchange: (e) => pickHat(e.target.value),
   }, group('Teachers', 'teacher:'), group('Coordinator', 'coordinator:'), group('Students', 'student:'));
 
   // h() skips null children; replaceChildren() would print the word "null".
@@ -199,9 +217,130 @@ function chrome() {
   $('tabs').replaceChildren(
     h('div', { class: 'brand' }, h('span', { class: 'brandmark', 'aria-hidden': 'true' }, '🎓'), 'Classroom Companion'),
     ...TABS[role()].map(([key, label, icon]) =>
-      h('button', { class: key === state.tab && !state.detail ? 'on' : '', onclick: () => { state.tab = key; state.detail = null; state.showAll = false; show(); } },
-        h('span', { class: 'ico', 'aria-hidden': 'true' }, icon), label)));
+      h('button', { class: key === state.tab && !state.detail ? 'on' : '', 'data-tab': key, onclick: () => { state.tab = key; state.detail = null; state.showAll = false; show(); } },
+        h('span', { class: 'ico', 'aria-hidden': 'true' }, icon), label,
+        key === 'alerts' && state.alertCount ? h('span', { class: 'num', 'aria-label': `${state.alertCount} alerts` }, badge(state.alertCount)) : null)));
 }
+
+/** Someone else on screen: a teacher, the coordinator, or a student. Their numbers are not the last person's. */
+function pickHat(key) {
+  state.hat = key;
+  state.tab = TABS[role()][0][0];
+  state.detail = null;
+  state.showAll = false;
+  forgetCount();
+  show();
+}
+
+// ----------------------------------------------------------------- alerts ---
+// The number on the 🔔 tab, the notification bar on each home screen, and the rows they share.
+const badge = (n) => (n > 9 ? '9+' : String(n));
+let countSeq = 0;
+
+/** Who the numbers are for, in the words the server checks: "student:7", "teacher" or "coordinator:3". */
+const audienceKey = () => (role() === 'teacher' ? 'teacher' : state.hat);
+
+function setAlertCount(n) {
+  if (n === state.alertCount) return;
+  state.alertCount = n;
+  const tab = document.querySelector('#tabs [data-tab="alerts"]');
+  if (!tab) return;
+  tab.querySelector('.num')?.remove();
+  if (n) tab.append(h('span', { class: 'num', 'aria-label': `${n} alerts` }, badge(n)));
+}
+
+/** Someone else is on screen: their number is not the last person's. */
+function forgetCount() {
+  state.alertCount = 0;
+  countSeq++; // a number still on its way belongs to the last person
+  countAt = 0;
+}
+
+/** Asked for in the background, so the number stays right on screens that do not carry it. At most every 5 seconds unless forced. */
+let countAt = 0;
+async function refreshAlertCount(force = false) {
+  if (!force && Date.now() - countAt < 5000) return;
+  countAt = Date.now();
+  const seq = ++countSeq;
+  const who = audienceKey();
+  try {
+    const { count } = await api(`/alerts?for=${encodeURIComponent(who)}&summary=1`);
+    if (seq === countSeq && who === audienceKey()) setAlertCount(count);
+  } catch { /* a number that cannot be fetched stays as it was */ }
+}
+
+/** "I have looked": all of it, or one subject. What still waits on them keeps counting. */
+async function markRead(subject) {
+  try {
+    await api('/alerts/read', { method: 'POST', body: { for: audienceKey(), ...(subject === undefined ? {} : { subject }) } });
+  } catch { /* looked at but not saved: it shows as new once more */ }
+  refreshAlertCount(true);
+}
+
+const ALERT_ICON = {
+  new_task: '📘', due_soon: '⏰', overdue: '⏰', redo: '🔁', feedback: '💬', reminder: '🔔', change: '✏️', cancelled: '🚫', message: '✉️',
+  stuck: '🛑', question: '❓', not_received: '📭', cant_upload: '📵', review: '📥', vacancy: '⚠️', behind: '📉',
+};
+
+/** One notification. With `goTo` it is a button that takes them to the thing. */
+function alertRow(i, goTo) {
+  const body = [
+    h('span', { class: 'a-ico', 'aria-hidden': 'true' }, ALERT_ICON[i.kind] ?? '🔔'),
+    h('span', { class: 'a-body' },
+      h('span', { class: 'a-title' }, i.title, i.new ? h('span', { class: 'a-new' }, 'NEW') : null),
+      i.detail ? h('span', { class: 'a-detail' }, i.detail) : null),
+    h('span', { class: 'a-side' }, i.at ? h('span', { class: 'a-time' }, ago(i.at)) : null, goTo ? h('span', { class: 'a-go', 'aria-hidden': 'true' }, '›') : null),
+  ];
+  return goTo ? h('button', { type: 'button', class: `alert c-${i.tone}`, onclick: () => goTo(i) }, body) : h('div', { class: `alert c-${i.tone}` }, body);
+}
+
+/** The few that matter most, at the top of a home screen. "See all" opens the Alerts tab. */
+function alertBar(list, goTo) {
+  const shown = (list?.items ?? []).filter((i) => i.new || i.action).slice(0, 3);
+  if (!shown.length) return null;
+  return h('section', { class: 'alertbar', 'aria-label': 'Notifications' },
+    h('div', { class: 'alertbar-head' },
+      h('span', { class: 'alertbar-title' }, `🔔 ${plural(list.count, 'notification')}`),
+      h('button', { type: 'button', class: 'more', onclick: () => { state.tab = 'alerts'; state.detail = null; show(); } }, 'See all')),
+    h('div', { class: 'stack' }, shown.map((i) => alertRow(i, goTo))));
+}
+
+/** The whole list. A student's: what still waits on them first, then the rest by day. Staff: what is new, then what still waits. */
+function alertFeed(items, goTo, whenEmpty, { byNew = false } = {}) {
+  if (!items.length) return h('div', { class: 'card' }, emptyState('🔔', whenEmpty));
+  if (byNew) {
+    const fresh = items.filter((i) => i.new);
+    const rest = items.filter((i) => !i.new);
+    return [
+      fresh.length ? [sectionTitle('New', fresh.length), h('div', { class: 'stack' }, fresh.map((i) => alertRow(i, goTo)))] : null,
+      rest.length ? [sectionTitle(fresh.length ? 'Still waiting' : 'Waiting for you', rest.length), h('div', { class: 'stack' }, rest.map((i) => alertRow(i, goTo)))] : null,
+    ];
+  }
+  const needs = items.filter((i) => i.action);
+  const days = new Map();
+  for (const i of items.filter((x) => !x.action)) {
+    const day = i.at ? dayLabel(i.at) : 'Earlier';
+    days.set(day, [...(days.get(day) ?? []), i]);
+  }
+  return [
+    needs.length ? [sectionTitle('Needs you', needs.length), h('div', { class: 'stack' }, needs.map((i) => alertRow(i, goTo)))] : null,
+    [...days].map(([day, list]) => [sectionTitle(day, list.length), h('div', { class: 'stack' }, list.map((i) => alertRow(i, goTo)))]),
+  ];
+}
+
+/** A row of choices over a list: all of it, or one subject or class. `pick` gets the value, or null for All. */
+function filterChips(values, current, pick) {
+  return h('div', { class: 'seg filters' }, [[null, 'All'], ...values.map((v) => [v, v])].map(([value, label]) =>
+    h('button', { type: 'button', class: value === current ? 'on' : '', onclick: () => pick(value) }, label)));
+}
+
+const goStudent = (i) => open({ type: 'subject', subject: i.subject, label: i.subject || 'Other work' });
+const goTeacher = (i) => open({ type: 'assignment', id: i.assignmentId, focus: i.workId });
+const goCoordinator = (i) => {
+  state.detail = null;
+  if (i.link === 'people') { peopleUi.sub = 'teachers'; state.tab = 'people'; } else state.tab = 'classes';
+  return show();
+};
 
 /** A link that works once, for ten minutes, to open this same dashboard in the phone's browser. */
 async function openInBrowser() {
@@ -239,9 +378,15 @@ async function show() {
   // A new screen shows placeholders. The same screen after a tap keeps what it had until the new one is ready.
   const key = `${state.hat}|${state.tab}|${state.detail ? JSON.stringify([state.detail.type, state.detail.id ?? state.detail.classId ?? '']) : ''}`;
   if (key !== renderedKey) { renderedKey = key; window.scrollTo(0, 0); $('view').replaceChildren(...skeletons()); }
+  // What a screen hands back besides its nodes: the alert number it already knows, and what to do once it is on screen.
+  const ctx = {};
   try {
-    const nodes = state.detail ? await DETAIL[state.detail.type](state.detail) : await VIEWS[`${role()}.${state.tab}`]();
-    if (seq === renderSeq) $('view').replaceChildren(...[nodes].flat(Infinity).filter(Boolean));
+    const nodes = state.detail ? await DETAIL[state.detail.type](state.detail, ctx) : await VIEWS[`${role()}.${state.tab}`](ctx);
+    if (seq === renderSeq) {
+      $('view').replaceChildren(...[nodes].flat(Infinity).filter(Boolean));
+      if (ctx.count != null) setAlertCount(ctx.count); else refreshAlertCount();
+      ctx.after?.();
+    }
   } catch (err) {
     if (seq !== renderSeq) return;
     $('view').replaceChildren(err.status === 401 ? signInCard(err.message)
@@ -294,15 +439,17 @@ function taskCard(a) {
       a.total ? [h('div', { style: 'margin-top:12px' }, bar(p, a.total)), legend(p)] : null));
 }
 
-VIEWS['teacher.today'] = async () => {
+VIEWS['teacher.today'] = async (ctx) => {
   // A teacher of two sections sees one at a time.
   const classes = myClasses();
   if (classes.length > 1 && !classes.some((c) => c.classId === state.todayClass)) state.todayClass = classes[0].classId;
   const picked = classes.length > 1 ? classes.find((c) => c.classId === state.todayClass) : null;
-  const [t, tasks] = await Promise.all([
+  const [t, tasks, alerts] = await Promise.all([
     api(picked ? `/teacher/today?class=${picked.classId}` : '/teacher/today'),
     api('/teacher/assignments').catch(() => ({ assignments: [] })),
+    api('/alerts?for=teacher').catch(() => null), // the bar is a nicety: Today still opens without it
   ]);
+  if (alerts) ctx.count = alerts.count;
   fab();
   const active = tasks.assignments.filter((a) => a.status === 'published' && !a.past && (!picked || a.class_name === picked.className)).reverse().slice(0, 4);
   const first = thisTeacher()?.name.split(' ')[0];
@@ -349,10 +496,38 @@ VIEWS['teacher.today'] = async () => {
         t.total ? [handedIn ? chip(`${handedIn} handed in (24 h)`) : null, stuck ? chip(`${stuck} got stuck`) : null, asked ? chip(`${asked} asked a question`) : null] : null),
       picked ? h('div', { class: 'seg' }, classes.map((c) => h('button', { class: c.classId === state.todayClass ? 'on' : '', onclick: () => { state.todayClass = c.classId; show(); } }, c.className))) : null),
     needsTeacher() ? h('div', { class: 'warn' }, 'This phone holds several teachers. To add a task, choose one at the top.') : null,
+    alertBar(alerts, goTeacher),
     h('div', { class: 'tiles' },
       tile(urgent, 'to talk to', '🗣️', 'red', urgent > 0), tile(t.toReview.length, 'to review', '📝', 'amber', t.toReview.length > 0),
       tile(t.onTrack, 'on track', '✅', 'green', false), tile(t.notJoined.length, 'not joined yet', '📵', 'grey', false)),
     h('div', { class: 'cols', style: 'margin-top:8px' }, h('div', null, talk), h('div', null, side)),
+  ];
+};
+
+VIEWS['teacher.alerts'] = async (ctx) => {
+  const list = await api('/alerts?for=teacher');
+  ctx.count = list.count;
+  ctx.after = () => markRead();
+  const n = (...kinds) => list.items.filter((i) => kinds.includes(i.kind)).length;
+  const classes = [...new Set(list.items.map((i) => i.className).filter(Boolean))].sort();
+  let only = null;
+  const filters = h('div');
+  const feed = h('div');
+  const draw = () => {
+    filters.replaceChildren(classes.length > 1 ? filterChips(classes, only, (v) => { only = v; draw(); }) : '');
+    feed.replaceChildren(...[alertFeed(list.items.filter((i) => only == null || i.className === only), goTeacher,
+      only ? `Nothing needs you in ${only}.` : 'Nothing needs you right now. Stuck students, questions and work to check will show up here.', { byNew: true })].flat(Infinity).filter(Boolean));
+  };
+  draw();
+  return [
+    h('section', { class: 'hero' },
+      h('h2', null, '🔔 Alerts'),
+      h('p', null, list.items.length ? `${plural(list.items.length, 'thing')} to look at.` : 'Nothing needs you right now. 🎉'),
+      h('div', { class: 'chips' },
+        n('stuck') ? chip(`${n('stuck')} stuck`) : null, n('question') ? chip(plural(n('question'), 'question')) : null,
+        n('review') ? chip(`${n('review')} to review`) : null, n('cant_upload', 'not_received') ? chip(plural(n('cant_upload', 'not_received'), 'file problem')) : null)),
+    filters,
+    feed,
   ];
 };
 
@@ -612,7 +787,7 @@ function stepper(status) {
   return h('ol', { class: 'steps', 'aria-label': 'How far along' }, labels.map((l, i) => h('li', { class: i < at || status === 'completed' ? 'done' : i === at ? `now ${tone}` : '' }, l)));
 }
 
-function workCard(w, actions, { feature = false, expanded = false } = {}) {
+function workCard(w, actions, { feature = false, expanded = false, isNew = false } = {}) {
   const look = subjectLook(w.subject);
   const noteBox = h('textarea', { placeholder: 'What is confusing?', hidden: true });
   const answerBox = h('textarea', { placeholder: 'Type your answer', hidden: true });
@@ -624,7 +799,7 @@ function workCard(w, actions, { feature = false, expanded = false } = {}) {
   return h('details', { class: `card work ${feature ? 'feature' : ''}`, style: `--h:${look.hue}`, open: expanded || feature },
     h('summary', null,
       h('span', { class: 'badge', 'aria-hidden': 'true' }, look.emoji),
-      h('div', { class: 'grow' }, h('h3', null, w.title), h('div', { class: 'muted' }, [w.subject, w.teacher].filter(Boolean).join(' · '))),
+      h('div', { class: 'grow' }, h('h3', null, w.title, isNew ? h('span', { class: 'a-new' }, 'NEW') : null), h('div', { class: 'muted' }, [w.subject, w.teacher].filter(Boolean).join(' · '))),
       ['completed', 'cancelled', 'excused', 'submitted'].includes(w.status) ? chip(w.statusLabel, STATUS_COLOUR[w.status]) : chip(due.text, due.tone),
       h('span', { class: 'chev', 'aria-hidden': 'true' }, '⌄')),
     h('div', { class: 'body' },
@@ -654,20 +829,22 @@ function workCard(w, actions, { feature = false, expanded = false } = {}) {
 /** One phone, several children: a big friendly picker, not a menu. */
 const kidPicker = () => (state.me.students.length > 1
   ? [h('div', { class: 'kids-label' }, "Who's studying?"), h('div', { class: 'kids' }, state.me.students.map((s) =>
-    h('button', { type: 'button', class: `kid ${s.studentId === hatId() ? 'on' : ''}`, onclick: () => { state.hat = `student:${s.studentId}`; show(); } },
+    h('button', { type: 'button', class: `kid ${s.studentId === hatId() ? 'on' : ''}`, onclick: () => { state.hat = `student:${s.studentId}`; forgetCount(); show(); } },
       avatar(s.name), h('div', null, h('b', null, s.name.split(' ')[0]), h('span', null, s.className ?? 'no class')))))]
   : null);
 
+/** Made inactive or transferred: no section, nothing owed, and nothing to show but why. */
+const inactiveView = (me) => [
+  h('section', { class: 'hero' }, h('h2', null, `Hi ${me.name.split(' ')[0]} 👋`), h('p', null, 'Your account is not active at school right now.')),
+  kidPicker(),
+  h('div', { class: 'card', style: 'margin-top:14px' }, emptyState('🏫', 'You have no work to do for now. If this looks wrong, please ask the school coordinator.')),
+];
+
 VIEWS['student.todo'] = async () => {
-  const { todo, done } = await api(`/student/${hatId()}/work`);
   const me = state.me.students.find((s) => s.studentId === hatId());
+  if (me?.inactive) return inactiveView(me);
+  const { todo, done } = await api(`/student/${hatId()}/work`);
   const first = me?.name.split(' ')[0] ?? '';
-  // Made inactive or transferred: no section, nothing owed, and nothing to show but why.
-  if (me?.inactive) return [
-    h('section', { class: 'hero' }, h('h2', null, `Hi ${first} 👋`), h('p', null, 'Your account is not active at school right now.')),
-    kidPicker(),
-    h('div', { class: 'card', style: 'margin-top:14px' }, emptyState('🏫', 'You have no work to do for now. If this looks wrong, please ask the school coordinator.')),
-  ];
   const waiting = done.filter((w) => w.status === 'submitted');
   // The last week: what is still to do, and what was handed in.
   const weekAgo = Date.now() - 7 * 86400000;
@@ -703,11 +880,121 @@ VIEWS['student.done'] = async () => {
   ];
 };
 
+/** One subject as a tile: who teaches it, what is waiting, and the number of things that need them. */
+function subjectTile(t) {
+  const look = subjectLook(t.subject);
+  const due = t.next ? dueIn(t.next.dueAt) : null;
+  const status = t.open ? [plural(t.open, 'thing') + ' to do', t.overdue ? h('span', { class: 's-late' }, ` · ${t.overdue} overdue`) : null]
+    : t.waiting ? `${t.waiting} waiting for your teacher` : t.done ? 'All caught up ✓' : 'Nothing yet';
+  return h('button', {
+    type: 'button', class: `subject ${t.alerts ? 'has' : ''}`, style: `--h:${look.hue}`,
+    'aria-label': `${t.label}${t.teacher ? `, ${t.teacher}` : ''}${t.alerts ? `, ${plural(t.alerts, 'alert')}` : ''}`,
+    onclick: () => open({ type: 'subject', subject: t.subject, label: t.label, teacher: t.teacher }),
+  },
+    h('span', { class: 's-top' }, h('span', { class: 's-ico', 'aria-hidden': 'true' }, look.emoji), t.alerts ? h('span', { class: 's-num' }, badge(t.alerts)) : null),
+    h('span', { class: 's-name' }, t.label),
+    h('span', { class: `s-teacher ${t.teacher ? '' : 'none'}` }, t.teacher ?? 'No teacher right now'),
+    h('span', { class: 's-status' }, status),
+    due ? h('span', { class: 's-next', style: `--c:var(--${due.tone})` }, `Next: ${due.text}`) : null);
+}
+
+VIEWS['student.subjects'] = async (ctx) => {
+  const me = state.me.students.find((s) => s.studentId === hatId());
+  if (me?.inactive) return inactiveView(me);
+  const { subjects, count, latest } = await api(`/student/${hatId()}/subjects`);
+  ctx.count = count;
+  const first = me?.name.split(' ')[0] ?? '';
+  const open_ = subjects.reduce((n, t) => n + t.open, 0);
+  const late = subjects.reduce((n, t) => n + t.overdue, 0);
+  const busy = subjects.filter((t) => t.open).length;
+  return [
+    h('section', { class: 'hero' },
+      h('h2', null, `${greeting()}, ${first} 👋`),
+      h('p', null, open_ ? `${plural(open_, 'thing')} to do in ${plural(busy, 'subject')}.` : subjects.length ? 'Nothing due. Nice work! 🎉' : 'Your subjects will show up here.'),
+      h('div', { class: 'chips' }, me?.className ? chip(`Class ${me.className}`) : null, late ? chip(`${late} overdue`) : null)),
+    kidPicker(),
+    alertBar({ items: latest, count }, goStudent),
+    subjects.length
+      ? [sectionTitle('Your subjects', subjects.length), h('div', { class: 'subjects' }, subjects.map(subjectTile))]
+      : h('div', { class: 'card', style: 'margin-top:14px' }, emptyState('📚', 'No subjects yet. Your teachers’ tasks will show up here.')),
+  ];
+};
+
+/** Open a subject: what is new in it, everything still to do, what is waiting, and what came back. */
+DETAIL.subject = async ({ subject, label, teacher: named }, ctx) => {
+  const id = hatId();
+  const q = encodeURIComponent(subject ?? '');
+  const [{ todo, done }, feed] = await Promise.all([api(`/student/${id}/work?subject=${q}`), api(`/alerts?for=student:${id}&subject=${q}`)]);
+  ctx.count = feed.count;
+  ctx.after = () => markRead(subject ?? '');
+  const look = subjectLook(subject);
+  // From a tile the teacher comes with it; from a notification it is read off the work.
+  const teacher = named !== undefined ? named : [...todo, ...done].find((w) => w.teacher)?.teacher ?? null;
+  const waiting = done.filter((w) => w.status === 'submitted');
+  const finished = done.filter((w) => w.status !== 'submitted');
+  // A new task, an overdue one and one due soon are already cards below; the feed keeps what the cards cannot say.
+  const onCards = ['new_task', 'overdue', 'due_soon'];
+  const newTasks = new Set(feed.items.filter((i) => i.kind === 'new_task' && i.new).map((i) => i.workId));
+  const fresh = feed.items.filter((i) => (i.new || i.action) && !onCards.includes(i.kind));
+  const earlier = feed.items.filter((i) => !i.new && !i.action && !onCards.includes(i.kind));
+  const late = todo.filter((w) => new Date(w.dueAt).getTime() < Date.now()).length;
+  const shown = state.showAll ? finished : finished.slice(0, 5);
+  return [
+    backLink(),
+    h('section', { class: 'hero', style: `--grad:linear-gradient(135deg, hsl(${look.hue} 62% 42%) 0%, hsl(${(look.hue + 40) % 360} 66% 52%) 120%)` },
+      h('h2', null, `${look.emoji} ${label}`),
+      h('p', null, teacher ? `Taught by ${teacher}` : 'No teacher for this subject right now'),
+      h('div', { class: 'chips' }, todo.length ? chip(`${todo.length} to do`) : chip('Nothing to do'), late ? chip(`${late} overdue`) : null, waiting.length ? chip(`${waiting.length} waiting for your teacher`) : null)),
+    fresh.length ? [sectionTitle('🔔 What’s new', fresh.length), h('div', { class: 'stack' }, fresh.slice(0, 6).map((i) => alertRow(i)))] : null,
+    todo.length
+      ? [sectionTitle('✏️ To do', todo.length), h('div', { class: 'stack' }, todo.map((w, n) => workCard(w, true, { feature: n === 0, isNew: newTasks.has(w.workId) })))]
+      : h('div', { class: 'card', style: 'margin-top:14px' }, emptyState('🎉', `Nothing due in ${label} right now.`)),
+    waiting.length ? [sectionTitle('📨 Sent, waiting for your teacher', waiting.length), h('div', { class: 'stack' }, waiting.map((w) => workCard(w, true)))] : null,
+    finished.length ? [
+      sectionTitle('✅ Done & feedback', finished.length, finished.length > 5 ? h('button', { class: 'more', onclick: () => { state.showAll = !state.showAll; show(); } }, state.showAll ? 'Show fewer' : `Show all ${finished.length}`) : null),
+      h('div', { class: 'stack' }, shown.map((w, n) => workCard(w, false, { expanded: n === 0 || (w.feedback.length > 0 && n < 3) }))),
+    ] : null,
+    earlier.length ? h('details', { class: 'earlier' }, h('summary', null, `Earlier activity (${earlier.length})`), h('div', { class: 'stack' }, earlier.slice(0, 15).map((i) => alertRow(i)))) : null,
+  ];
+};
+
+VIEWS['student.alerts'] = async (ctx) => {
+  const me = state.me.students.find((s) => s.studentId === hatId());
+  if (me?.inactive) return inactiveView(me);
+  const list = await api(`/alerts?for=student:${hatId()}`);
+  ctx.count = list.count;
+  ctx.after = () => markRead();
+  const subjects = [...new Set(list.items.map((i) => i.subject).filter(Boolean))].sort();
+  const need = list.items.filter((i) => i.action).length;
+  let only = null;
+  const filters = h('div');
+  const feed = h('div');
+  const draw = () => {
+    filters.replaceChildren(subjects.length > 1 ? filterChips(subjects, only, (v) => { only = v; draw(); }) : '');
+    feed.replaceChildren(...[alertFeed(list.items.filter((i) => only == null || i.subject === only), goStudent,
+      only ? `Nothing new in ${only}.` : 'Nothing yet. Tasks, reminders and feedback from your teachers will show up here.')].flat(Infinity).filter(Boolean));
+  };
+  draw();
+  return [
+    kidPicker(),
+    h('section', { class: 'hero' },
+      h('h2', null, '🔔 Alerts'),
+      h('p', null, need ? `${plural(need, 'thing')} waiting for you.` : list.items.length ? 'Nothing is waiting for you. 🎉' : 'Nothing yet.'),
+      h('div', { class: 'chips' }, list.items.some((i) => i.new) ? chip(`${plural(list.items.filter((i) => i.new).length, 'new one')}`) : null)),
+    filters,
+    feed,
+  ];
+};
+
 // ----------------------------------------------------------- coordinator ---
 const miniStats = (pairs) => h('div', { class: 'mini-stats' }, pairs.map(([n, l]) => h('div', null, h('b', null, n), h('span', null, l))));
 
-VIEWS['coordinator.classes'] = async () => {
-  const data = await api(`/coordinator/schools/${hatId()}`);
+VIEWS['coordinator.classes'] = async (ctx) => {
+  const [data, alerts] = await Promise.all([
+    api(`/coordinator/schools/${hatId()}`),
+    api(`/alerts?for=coordinator:${hatId()}`).catch(() => null), // the bar is a nicety
+  ]);
+  if (alerts) ctx.count = alerts.count;
   const name = h('input', { placeholder: 'e.g. 8C', maxLength: 20 });
   const students = data.classes.reduce((n, c) => n + c.students, 0);
   const joined = data.classes.reduce((n, c) => n + c.linked, 0);
@@ -719,6 +1006,7 @@ VIEWS['coordinator.classes'] = async () => {
       h('p', null, !data.classes.length ? 'No classes yet. Create the first one below.'
         : behind.length ? `${plural(behind.length, 'class', 'classes')} falling behind: ${behind.map((c) => c.name).join(', ')}.` : 'Every class is keeping up.'),
       h('div', { class: 'chips' }, chip(data.school.name), chip(`${joined} of ${students} students joined`), stuck ? chip(`${stuck} stuck right now`) : null)),
+    alertBar(alerts, goCoordinator),
     h('div', { class: 'cards', style: 'margin-top:14px' }, data.classes.map((c) => h('div', { class: 'card' },
       h('div', { class: 'row' }, h('h3', null, `Class ${c.name}`), c.fallingBehind ? chip('Falling behind', 'red') : c.stuck ? chip(`${c.stuck} stuck`, 'amber') : chip('On track', 'green')),
       c.teachers || !c.invited ? h('div', { class: 'muted', style: 'margin-top:4px' }, c.teachers ?? 'No teacher yet') : null,
@@ -770,6 +1058,20 @@ DETAIL.class = async ({ classId, name, classes }) => {
 // Meera's controls. Students: add (the section is chosen while making the code), move, make inactive,
 // transferred (TC given), delete. Teachers: add, replace, make inactive, delete, and approving a
 // teacher from another section to cover a subject nobody teaches. There is no "pause".
+VIEWS['coordinator.alerts'] = async (ctx) => {
+  const list = await api(`/alerts?for=coordinator:${hatId()}`);
+  ctx.count = list.count;
+  const vacant = list.items.filter((i) => i.kind === 'vacancy').length;
+  const behind = list.items.filter((i) => i.kind === 'behind').length;
+  return [
+    h('section', { class: 'hero' },
+      h('h2', null, '🔔 Alerts'),
+      h('p', null, list.items.length ? `${plural(list.items.length, 'thing')} need a decision or a look.` : 'Nothing needs you right now. 🎉'),
+      h('div', { class: 'chips' }, vacant ? chip(`${vacant} without a teacher`) : null, behind ? chip(`${behind} falling behind`) : null)),
+    alertFeed(list.items, goCoordinator, 'Nothing needs you right now. A subject with no teacher, or a class falling behind, will show up here.', { byNew: true }),
+  ];
+};
+
 const peopleUi = { sub: 'students', filter: 'all', q: '', open: null, act: null, notice: null, shown: 15 };
 const todayLocal = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const shortDay = (day) => new Date(`${String(day).slice(0, 10)}T12:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
@@ -1148,5 +1450,8 @@ async function start() {
   else if (role() === 'teacher' && params.get('new')) state.detail = { type: 'form' };
   else if (role() === 'coordinator' && params.get('people')) { state.tab = 'people'; peopleUi.sub = 'teachers'; }
   await show();
+  // The number on the tab follows the world: every minute, and when the app comes back to the front.
+  setInterval(() => { if (state.me && !document.hidden) refreshAlertCount(); }, 60_000);
+  document.addEventListener('visibilitychange', () => { if (state.me && !document.hidden) refreshAlertCount(); });
 }
 start();

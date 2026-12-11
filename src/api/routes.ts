@@ -12,12 +12,15 @@ import {
   AccessDenied, asChosen, asTeacher, bothSections, deny, loadPrincipal, ownsStudent, requireClassManager, requireCoordinatedClass,
   requireCoordinatedInvite, requireCoordinatedRecord, requireCoordinatedStudent, requireCoordinatedTeacher, requireCoordinator,
   requireOwnWork, requireTeacherAssignment, requireTeacherClass, requireTeacherWork, managedFilter, manages, teachingClassIds, coordinates,
-  teacherNameSql, type Principal, type UserRow,
+  teacherNameSql, type Principal, type StudentProfile, type UserRow,
 } from '../domain/access';
 import {
   activateStudent, activateTeacher, addTeacher, cancelInvite, deleteStudent, deleteTeacher, inactivateStudent, inactivateTeacher,
   INACTIVE_PREFIX, loadInactiveTeacher, loadTeacher, peopleOverview, replaceTeacher, transferStudent, type InactiveRecord,
 } from '../domain/admin';
+import {
+  coordinatorAlerts, coordinatorScope, markLooked, studentAlerts, studentScope, studentSubjects, teacherAlerts, teacherScope,
+} from '../domain/alerts';
 import { approveCover, endCover } from '../domain/covers';
 import { cancelAssignment, createDraft, getAssignment, publishAssignment, sameDayWorkload, updateAssignment } from '../domain/assignments';
 import { addStudents, createClass, createInvite, moveStudent, reinviteStudent } from '../domain/onboarding';
@@ -444,13 +447,16 @@ api.get('/student/:studentId/work', async (c) => {
   const studentId = idParam(c.req.param('studentId'));
   if (!ownsStudent(p, studentId)) await deny(db, p, `student ${studentId}`);
   const me = p.students.find((s) => s.studentId === studentId)!;
+  // One subject's tab (an empty `subject` is the work that has none): only what is shown is marked as seen.
+  const subject = c.req.query('subject');
   const rows = await many<any>(
     db,
     `SELECT w.id, w.status, w.note, a.title, a.subject, a.instructions, a.due_at,
             ${teacherNameSql()} AS teacher
        FROM work w JOIN assignments a ON a.id = w.assignment_id
-      WHERE w.student_id = ? AND a.status <> 'draft' ORDER BY a.due_at DESC LIMIT 40`,
-    studentId,
+      WHERE w.student_id = ? AND a.status <> 'draft' ${subject == null ? '' : `AND lower(COALESCE(a.subject, '')) = lower(?)`}
+      ORDER BY a.due_at DESC LIMIT 40`,
+    studentId, ...(subject == null ? [] : [subject.trim()]),
   );
   const submissions = await many<any>(db, `SELECT sub.id, sub.work_id, sub.kind, sub.text, sub.mime, sub.file_name, sub.file_id IS NOT NULL AS has_file, sub.created_at
     FROM submissions sub JOIN work w ON w.id = sub.work_id WHERE w.student_id = ? ORDER BY sub.id`, studentId);
@@ -513,6 +519,59 @@ api.get('/submissions/:id/file', async (c) => {
       'content-security-policy': "default-src 'none'",
     },
   });
+});
+
+// ================================ alerts ================================
+// The Alerts tab and the numbers on it. `for` names who it is for ("student:7", "teacher" or
+// "coordinator:3") and is checked against the signed-in person like any other id.
+
+const audience = z.string().regex(/^(student:\d+|teacher|coordinator:\d+)$/, 'Bad request');
+type Audience =
+  | { kind: 'student'; student: StudentProfile }
+  | { kind: 'teacher'; p: Principal }
+  | { kind: 'coordinator'; schoolId: number };
+
+async function audienceOf(db: D1Database, p: Principal, full: Principal, who: string): Promise<Audience> {
+  const [kind, id] = audience.parse(who).split(':');
+  if (kind === 'student') {
+    const student = full.students.find((s) => s.studentId === Number(id));
+    return student ? { kind, student } : deny(db, full, `student ${id}`);
+  }
+  if (kind === 'teacher') return p.teaching.length ? { kind, p } : deny(db, p, 'teacher alerts');
+  await requireCoordinator(db, full, Number(id));
+  return { kind: 'coordinator', schoolId: Number(id) };
+}
+
+api.get('/alerts', async (c) => {
+  const db = c.env.DB;
+  const full = c.get('full');
+  const who = await audienceOf(db, c.get('p'), full, c.req.query('for') ?? '');
+  const subject = c.req.query('subject');
+  const list = who.kind === 'student' ? await studentAlerts(db, full.user.id, who.student, { subject })
+    : who.kind === 'teacher' ? await teacherAlerts(db, who.p)
+    : await coordinatorAlerts(db, who.schoolId);
+  // The number on the tab is asked for often and needs no list.
+  return c.json(c.req.query('summary') ? { count: list.count, bySubject: list.bySubject } : list);
+});
+
+/** "I have looked": the whole list, or (for a student) one subject. What still waits on them keeps counting. */
+api.post('/alerts/read', async (c) => {
+  const db = c.env.DB;
+  const full = c.get('full');
+  const input = await body(c, z.object({ for: audience, subject: z.string().max(60).nullable().optional() }));
+  const who = await audienceOf(db, c.get('p'), full, input.for);
+  if (who.kind === 'student') await markLooked(db, full.user.id, studentScope(who.student.studentId), input.subject ?? null);
+  else if (who.kind === 'teacher') await markLooked(db, full.user.id, teacherScope(who.p), null);
+  else await markLooked(db, full.user.id, coordinatorScope(who.schoolId), null);
+  return c.json({ ok: true });
+});
+
+api.get('/student/:studentId/subjects', async (c) => {
+  const p = c.get('p');
+  const studentId = idParam(c.req.param('studentId'));
+  const me = p.students.find((s) => s.studentId === studentId);
+  if (!me) await deny(c.env.DB, p, `student ${studentId}`);
+  return c.json(await studentSubjects(c.env.DB, p.user.id, me!));
 });
 
 // ============================== coordinator ==============================

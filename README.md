@@ -20,10 +20,10 @@ right time, and turns forty messages into one short list.
 |---|---|
 | Teacher types or says a task, a change, a question | Today: who needs attention, what to review |
 | Draft card: tick students, or keep the whole class → **Send** | Tasks: every student's status, submissions, feedback history |
-| Student gets the task: **Got it / I'm stuck / I'll show it in class** | Student: to do, done, feedback |
+| Student gets the task: **Got it / I'm stuck / I'll show it in class** | Student: a tile for each subject with the teacher's name, to do, done, feedback |
 | Student replies in plain words, sends photos, files, voice | Coordinator: classes at a glance, add classes, people, quiet hours |
 | Reminders, alerts, feedback, morning briefing; swipe to reply on an alert | A task form that works with no language model |
-| Student asks what is pending; coordinator asks how each class is doing | |
+| Student asks what is pending; coordinator asks how each class is doing | 🔔 Alerts on every dashboard, with a number on the tab |
 
 Why: teachers are on their phones between classes and students already live in chat. A message is the
 fastest way to say something; a screen is the fastest way to understand where thirty students are.
@@ -33,6 +33,12 @@ a teacher sees who to talk to, what is waiting for review and how each open task
 what to do next, a progress ring for the week and a five-step tracker on every task; a phone shared by
 siblings opens on a *Who's studying?* picker; the coordinator sees each class at a glance. It follows the
 light or dark theme of Telegram or the browser and has a side menu on a wide screen.
+
+**Subjects and alerts.** A student opens on **Subjects**: one tile per subject of their section with the
+teacher's name, what is to do and when the next thing is due, and a red number for what is new or waiting
+in that subject. A tile opens the subject (what is new, every task, what is waiting, what came back).
+Every dashboard also has a **🔔 Alerts** tab with the same number, and a notification bar at the top of
+its home screen with the latest three. See *Alerts* below.
 
 ## The one thing built to be great: the "Talk to" list
 
@@ -180,6 +186,31 @@ subject from the other section to cover**, or add a new teacher. Nothing goes to
 until she approves. Waiting alerts then go out, and the cover ends by itself when a teacher of that
 subject joins or comes back. A covering teacher then teaches the subject in both sections, so the
 Both button appears for them.
+
+## Alerts
+
+One list per person, built on request from data that is already stored. It adds no table and sends nothing
+by itself: the bot's messages are unchanged, this is what the app shows.
+
+| For | What is in it | Where it goes |
+|---|---|---|
+| Student | A new task, a reminder, feedback, a redo request, a changed due date, a cancelled task, a message from the teacher, a task due within a day or overdue | The subject tile it belongs to, and the Alerts tab |
+| Teacher | Someone stuck, a question, a student who says they never got it, a file that would not send, work handed in to check | The Alerts tab; opens that student's work |
+| Coordinator | A subject with no teacher, a class falling behind. Counts and subject names only, never what a child wrote | The Alerts tab; the first goes to People → Teachers |
+
+**What the number counts.** An item counts if it still waits on the person (a redo, something overdue or due
+within a day, everything on a teacher's list) or happened since they last looked (a new task until they answer
+it, a reminder, feedback, a change, a message). Looking is saved per person and per scope (a student, a
+teacher, a school), in the `settings` table under `seen:<user>:<scope>`. Opening a subject marks only that
+subject; opening Alerts marks all of it. What still waits keeps counting after they look, and stops when it
+is dealt with. The feed looks back 21 days (open work always shows) and keeps at most 60 items.
+
+**Access.** `GET /api/alerts?for=student:<id>|teacher|coordinator:<id>` checks `for` like any other id:
+a student who is not yours, a teacher number on a phone with no teacher, or a school that is not yours is
+the same 404 as a record that does not exist, logged as `access_denied`. A shared phone narrows a teacher's
+list by the *Only <teacher>* choice in the same way as every other teacher screen. The number on the tab is
+asked for once a minute and when the app comes back to the front, with `summary=1` (no list).
+Code: [src/domain/alerts.ts](src/domain/alerts.ts), tests in [test/alerts.test.ts](test/alerts.test.ts).
 
 ## Identity model
 

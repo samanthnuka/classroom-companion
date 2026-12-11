@@ -16,6 +16,8 @@ export interface TriageItem {
   label: string;
   note: string | null;
   score: number;
+  /** When it happened, for the reasons that are an event (stuck, a question, a file that would not send). */
+  at: string | null;
 }
 export interface TriagePerson {
   studentId: number;
@@ -129,6 +131,7 @@ export async function buildTriage(db: D1Database, p: Principal, now: Date = new 
     p.items.push({
       workId: r.work_id, assignmentId: r.assignment_id, title: r.title, due: formatWhen(r.due_at, r.timezone),
       code: reason.code, label: reason.label, note: r.note, score: reason.score,
+      at: reason.code === 'stuck' ? r.blocked_at : ['question', 'not_received', 'cant_upload'].includes(reason.code) ? r.flag_at : null,
     });
   }
   // The first item is the one the briefing names, so the most urgent goes first.
