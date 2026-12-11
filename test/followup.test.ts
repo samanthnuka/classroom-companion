@@ -132,3 +132,23 @@ describe('submitted files', () => {
     expect(await served(ids[1])).toEqual([200, 'application/octet-stream', 'attachment']);
   });
 });
+
+describe('quiet hours', () => {
+  it('does not nudge about a task whose message is only being sent now', async () => {
+    const w = new World();
+    await w.setup();
+    await w.join('anita');
+    await w.join('aarav');
+    vi.setSystemTime(new Date('2026-12-14T22:30:00+05:30'));
+    await w.say('anita', TASK);
+    await w.press('anita', 'Send to students');
+    const me = (await w.api('aarav', '/me')).body.students[0].studentId;
+    await w.api('aarav', `/student/${me}/work`); // sees it in the app that night
+    const before = w.inbox('aarav').length;
+    vi.setSystemTime(new Date('2026-12-15T07:00:00+05:30'));
+    await w.tick(new Date());
+    const morning = w.inbox('aarav').slice(before).map((m) => m.text);
+    expect(morning).toHaveLength(1);
+    expect(morning[0]).toContain('new Maths homework');
+  });
+});

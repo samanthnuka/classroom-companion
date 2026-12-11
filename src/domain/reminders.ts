@@ -35,6 +35,7 @@ export interface Candidate {
   status: WorkStatus;
   flag: string | null;
   delivered_at: string | null;
+  unsent?: boolean; // the task message itself is still waiting, e.g. for quiet hours to end
   blocked_at: string | null;
   reviewed_at: string | null;
   due_at: string;
@@ -63,7 +64,8 @@ export function decide(c: Candidate, now: Date): Decision {
   if (c.flag === 'cant_upload') return { skip: 'says it is done but cannot send it: waiting for the teacher' };
   if (c.user_id == null) return { skip: 'not linked yet: shown to the teacher instead' };
   if (c.reachable === 0) return { skip: 'blocked the bot: shown to the teacher instead' };
-  if (!c.delivered_at) return { skip: 'the assignment message has not been delivered yet' };
+  // Opening the app counts as delivery, but nobody is nudged about a message that is still to come.
+  if (!c.delivered_at || c.unsent) return { skip: 'the assignment message has not been delivered yet' };
   if (since(c.delivered_at) < POLICY.graceAfterDeliveryHours) return { skip: 'only just received it' };
 
   // Before the deadline checks: a stuck student is never nagged about the deadline, even a missed one.
@@ -135,9 +137,14 @@ export async function runReminders(env: Env, opts: { asOf?: Date; only?: { sql: 
   const line = (c: Candidate, outcome: ReminderLine['outcome'], detail: string) =>
     lines.push({ student: c.student_name, title: c.title, status: statusText(c.status, c.flag), outcome, detail });
 
+  // Read once, not per candidate: only a few messages are ever waiting.
+  const waiting = new Set(
+    (await many<{ work_id: number }>(db, `SELECT work_id FROM outbox WHERE status IN ('pending','sending') AND kind = 'assignment'`)).map((r) => r.work_id),
+  );
+
   const due: { c: Candidate; kind: ReminderKind }[] = [];
   for (const c of candidates) {
-    const d = decide(c, now);
+    const d = decide({ ...c, unsent: waiting.has(c.work_id) }, now);
     if ('skip' in d) line(c, 'skipped', d.skip);
     else if (already.has(`${c.work_id}|${d.send}|${c.due_at}`)) line(c, 'skipped', `already sent the ${d.send} reminder`);
     else if (inQuietHours(now, c.quiet_start, c.quiet_end, c.timezone)) line(c, 'skipped', `quiet hours: ${d.send} will be reconsidered at ${c.quiet_end}`);
