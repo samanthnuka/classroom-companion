@@ -400,6 +400,7 @@ feed the Activity tab. Names and message text stay in the database and are not p
   deadlines.
 - Teachers cannot attach files to a task.
 - "8A and 8B" makes one task per class; each is sent and changed separately.
+- A change applies to everyone who has the task, not to named students (the card says so).
 - A teacher with two subjects in one class gets the first subject on tasks made with the form.
 - Demo time jumps record reminders at the pretend time. Jump forwards in order, or reset.
 - Free tiers: 20 queued messages go per run and the rest follow a minute at a time. A busy day can

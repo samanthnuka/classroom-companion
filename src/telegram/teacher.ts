@@ -56,7 +56,7 @@ export async function handleTeacher(ctx: Ctx, m: Incoming) {
     text = heard;
     await say(ctx, `🎙 I heard: “${heard}”`);
   }
-  if (!text) return;
+  if (!text) return say(ctx, 'Send me text or a voice note: a task, a change, or a question. /help shows examples.');
 
   const state = await peekState(ctx);
   if (state?.state === 'feedback') {
@@ -310,6 +310,8 @@ export async function proposeChange(ctx: Ctx, intent: TeacherIntent, assignmentI
   if (dueAt) lines.push(`Due: ${formatWhen(a.due_at, tz)} → ${formatWhen(dueAt, tz)}`);
   if (title) lines.push(`Name: ${title}`);
   if (instructions) lines.push(`Instructions will read:\n${instructions}`);
+  // A change is for everyone who has the task; say so when the teacher named only some.
+  if (intent.student_names.length) lines.push('⚠️ This changes it for everyone who has the task, not only the students you named.');
   await setState(ctx, 'change', { token, assignmentId: a.id, dueAt, instructions, title });
   return say(ctx, lines.join('\n\n'), [[{ text: '✅ Apply & tell students', data: `apply:${token}` }, { text: '✖ Leave it', data: 'nvm' }]]);
 }

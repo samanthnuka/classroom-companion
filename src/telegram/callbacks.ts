@@ -14,6 +14,9 @@ import { confirmLink, declineLink, switchTo } from './onboarding';
 import { resumePending } from './student';
 import * as teacher from './teacher';
 
+/** Nothing is left for the student to say about work in these states. */
+const CLOSED = ['completed', 'cancelled', 'excused', 'submitted'];
+
 export async function handleCallback(ctx: Ctx, data: string): Promise<unknown> {
   const [action, a, b] = data.split(':');
   const id = Number(a);
@@ -30,7 +33,8 @@ export async function handleCallback(ctx: Ctx, data: string): Promise<unknown> {
 
     // ---- student actions on their own work ----
     case 'ack': {
-      await requireOwnWork(ctx.db, ctx.p, id);
+      const w = await requireOwnWork(ctx.db, ctx.p, id);
+      if (CLOSED.includes(w.status)) return say(ctx, 'This one is already submitted or closed.');
       const ok = await acknowledge(ctx.db, id, me);
       return say(ctx, ok ? '👍 Noted.' : 'Already noted 👍');
     }
@@ -48,7 +52,7 @@ export async function handleCallback(ctx: Ctx, data: string): Promise<unknown> {
     }
     case 'inclass': {
       const w = await requireOwnWork(ctx.db, ctx.p, id);
-      if (['completed', 'cancelled', 'excused', 'submitted'].includes(w.status)) return say(ctx, 'This one is already submitted or closed.');
+      if (CLOSED.includes(w.status)) return say(ctx, 'This one is already submitted or closed.');
       await raiseFlag(ctx.db, id, 'cant_upload', 'Will show it in class', me);
       return say(ctx, 'OK — bring it to class. Your teacher knows.');
     }
