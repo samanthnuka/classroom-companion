@@ -3,7 +3,7 @@
 export const POLICY = {
   /** Never remind within this long of the student receiving the task. */
   graceAfterDeliveryHours: 1,
-  /** Silent student (no reply at all): first nudge this long after the task was published. */
+  /** Silent student (no reply at all): first nudge this long after the task reached them. */
   silentNudgeAfterHours: 4,
   /** "Due soon" window before the deadline. */
   dueSoonHours: 18,
