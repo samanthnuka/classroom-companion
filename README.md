@@ -61,6 +61,11 @@ Students who have not joined are counted on one line of their own: in a new clas
 the roll. Anyone else who has not replied, with time still left, is named on a "No reply yet" line
 and is never counted as on track. The same view says what students did in the last 24 hours.
 
+The coordinator sees counts per class, not individual pupils' work. A class is marked **Falling
+behind** when under 60% of the work that came due in the last 7 days has been handed in. Excused
+work is left out, work sent back for a redo counts as not handed in, and pupils who have not joined
+are counted.
+
 The list is computed by rules from stored facts ([src/domain/triage.ts](src/domain/triage.ts)).
 The model only writes a one-or-two-line introduction, which is dropped if it names a student who
 is not on the list.

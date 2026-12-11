@@ -102,3 +102,25 @@ describe('who the teacher should talk to first', () => {
     expect(reply.text).toContain('1. Aarav Sharma (8B) — Stuck · later (+1 more)');
   });
 });
+
+describe('which classes the coordinator sees as falling behind', () => {
+  it('flags a class only when under 60% of the work that came due this week is handed in', async () => {
+    const { w, run } = await classroom();
+    await w.join('meera');
+    const class8B = async () =>
+      (await w.api('meera', '/coordinator/schools/1')).body.classes.find((c: any) => c.name === '8B');
+    // One task has come due: 31 copies, all handed in. Excuse one, which leaves 30.
+    const due = `(SELECT id FROM assignments WHERE title = 'yesterday')`;
+    const move = (to: string, count: number) => run(
+      `UPDATE work SET status = ? WHERE id IN (SELECT id FROM work WHERE assignment_id = ${due} AND status = 'completed' LIMIT ?)`,
+      to, count,
+    );
+    await move('excused', 1);
+
+    await move('assigned', 12); // 18 of 30 handed in
+    expect(await class8B()).toMatchObject({ completionRate: 60, fallingBehind: false });
+
+    await move('needs_revision', 1); // 17 of 30: work sent back does not count
+    expect(await class8B()).toMatchObject({ completionRate: 57, fallingBehind: true });
+  });
+});
