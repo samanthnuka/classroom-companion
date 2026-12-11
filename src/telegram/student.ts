@@ -12,7 +12,7 @@ import { CONFIDENCE_FLOOR, interpretStudent, type StudentIntent } from '../llm/u
 import { transcribe } from '../llm/client';
 import { studentButtons, openApp } from '../messaging/render';
 import { downloadFile, type Button } from './api';
-import { asksForList } from './phrases';
+import { asksForList, asksOnlyWhenDue } from './phrases';
 import { clearState, peekState, say, setState, sourceKey, takeState, type Ctx, type Incoming, type IncomingFile } from './context';
 
 export interface OpenWork {
@@ -127,6 +127,7 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
   }
   if (!text) return say(ctx, 'Send me a message, photo, file or voice note about your homework.');
   if (asksForList(text)) return studentToday(ctx, student);
+  if (asksOnlyWhenDue(text)) return whenDue(ctx, student, open, replied ?? asked ?? byName(open, text));
 
   const res = await readMessage(ctx, student, open, text);
   const read = res.ok ? res.data : null;
@@ -180,6 +181,26 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
     return say(ctx, 'Which task is this about?', pickButtons(choices));
   }
   return applyIntent(ctx, student, target, read.intent, read.note ?? text.slice(0, 160), text, file, pending.key, !!asked, pages);
+}
+
+// Words that say nothing about which task is meant.
+const SMALL = new Set('a an and are at be by date do due for homework i in is it last my of on submit task the this to we what when work'.split(' '));
+const words = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((x) => x && !SMALL.has(x));
+
+/** The one open task whose name or subject the message uses: "when is the poem due?" */
+function byName(open: OpenWork[], message: string): OpenWork | undefined {
+  const said = new Set(words(message));
+  const scores = open.map((w) => words(`${w.subject ?? ''} ${w.title}`).filter((x) => said.has(x)).length);
+  const best = Math.max(0, ...scores);
+  return best && scores.filter((s) => s === best).length === 1 ? open[scores.indexOf(best)] : undefined;
+}
+
+/** "When do we have to submit?": only the date is wanted, so nobody else is asked. */
+async function whenDue(ctx: Ctx, student: StudentProfile, open: OpenWork[], meant: OpenWork | undefined) {
+  const w = meant ?? (open.length === 1 ? open[0] : undefined);
+  if (!w) return studentToday(ctx, student);
+  await acknowledge(ctx.db, w.id, ctx.p.user.id);
+  return say(ctx, `⏰ "${w.title}" is due ${formatWhen(w.due_at, student.timezone)}.`);
 }
 
 const readMessage = (ctx: Ctx, student: StudentProfile, open: OpenWork[], message: string) =>

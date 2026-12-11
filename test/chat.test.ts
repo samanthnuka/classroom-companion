@@ -208,6 +208,14 @@ describe('messages the live model reads wrongly', () => {
     expect(await w.rows('SELECT id FROM work WHERE flag IS NOT NULL')).toHaveLength(0);
     expect(w.modelCalls.filter((c) => c.system.startsWith('You classify'))).toHaveLength(0);
   });
+
+  it('answers "when is it due?" with the date and leaves the teacher alone', async () => {
+    const w = await twoTasks();
+    expect(text(await w.say('aarav', 'when is the lab report due?'))).toMatch(/^⏰ "Lab report" is due /);
+    expect(text(await w.say('aarav', 'when do we have to submit?'))).toContain('Aarav, your work:');
+    expect(await w.rows('SELECT id FROM work WHERE flag IS NOT NULL')).toHaveLength(0);
+    expect(await w.rows("SELECT id FROM work w WHERE status = 'acknowledged' AND student_id IN (SELECT id FROM students WHERE name = 'Aarav Sharma')")).toHaveLength(1);
+  });
 });
 
 describe('a teacher who also coordinates', () => {

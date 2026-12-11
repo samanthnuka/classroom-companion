@@ -20,3 +20,16 @@ const LIST = new RegExp(`${OPENER}(?:${[
 
 /** "What is my homework?", "what is pending?": wants the list, however many tasks are on it. */
 export const asksForList = (text: string): boolean => LIST.test(text);
+
+const WHEN_DUE = new RegExp(`${OPENER}(?:${[
+  String.raw`when\b[^?.!]*?\b(?:due|submit(?:ted)?|submission|hand(?:ed)?[\s-]?in|(?:give|send)\s+(?:it|this))\b[^?.!]*`,
+  String.raw`(?:what(?:['’]?s|\s+is)\s+)?(?:the\s+)?(?:last\s+date|due\s+date|deadline|submission\s+date)(?:\s+(?:to|for|of)\b[^?.!]*)?`,
+  String.raw`(?:last\s+date|submission)\s+kab\s+h(?:ai)?`,
+  String.raw`kab\s+(?:tak\s+)?(?:submit|jama)\b[^?.!]*`,
+].join('|')})\s*[?.!]*\s*$`, 'i');
+
+// Anything else being asked in the same breath means the teacher may still be needed.
+const ALSO_ASKS = /\b(which|how|why|where|pages?|lines?|questions?|q\s?\d+|late|later|after|extra|more|check|marks?)\b/i;
+
+/** "When do we submit?": the due date answers it, so the teacher is not asked. */
+export const asksOnlyWhenDue = (text: string): boolean => WHEN_DUE.test(text) && !ALSO_ASKS.test(text);

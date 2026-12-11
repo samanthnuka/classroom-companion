@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { asksForList } from '../src/telegram/phrases';
+import { asksForList, asksOnlyWhenDue } from '../src/telegram/phrases';
 
 describe('asking for the list of work', () => {
   it.each([
@@ -13,4 +13,16 @@ describe('asking for the list of work', () => {
     'my homework is pending, will do tonight', 'what is pending in question 4', 'when is the homework due',
     'is any homework compulsory?', 'i did not get any homework', 'send the homework again',
   ])('not: %s', (message) => expect(asksForList(message)).toBe(false));
+});
+
+describe('asking only when it is due', () => {
+  it.each([
+    'when do we have to submit?', 'when is the poem due?', 'when is it due', 'last date?', 'what is the last date to submit',
+    'deadline?', "what's the deadline", 'mam when should i submit this', 'last date kab hai', 'kab submit karna hai',
+  ])('%s', (message) => expect(asksOnlyWhenDue(message)).toBe(true));
+
+  it.each([
+    'when is the poem due and which lines?', 'which page was it', 'when can i submit it late?', 'when will you check my homework?',
+    'can I submit on Tuesday?', 'when is question 3 due', 'i will submit when it is done, it is hard',
+  ])('not: %s', (message) => expect(asksOnlyWhenDue(message)).toBe(false));
 });
