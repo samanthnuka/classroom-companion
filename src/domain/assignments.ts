@@ -74,7 +74,7 @@ export async function publishAssignment(db: D1Database, assignmentId: number, ac
   await queueAssignmentMessages(db, `w.assignment_id = ?`, a.id);
 
   const rows = await many<{ name: string; user_id: number | null }>(
-    db, `SELECT s.name, s.user_id FROM work w JOIN students s ON s.id = w.student_id WHERE w.assignment_id = ?`, a.id,
+    db, `SELECT s.name, s.user_id FROM work w JOIN students s ON s.id = w.student_id WHERE w.assignment_id = ? ORDER BY s.name`, a.id,
   );
   await record(db, { type: 'assignment_published', schoolId: a.school_id, classId: a.class_id, assignmentId: a.id, actorUserId, detail: `${a.title} → ${rows.length} students` });
   return {

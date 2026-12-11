@@ -102,10 +102,12 @@ api.get('/teacher/assignments', async (c) => {
             SUM(w.status = 'submitted') AS submitted,
             SUM(w.status = 'completed') AS completed,
             SUM(w.status = 'blocked') AS blocked,
-            SUM(w.status = 'assigned' AND w.flag IS NULL) AS silent,
+            SUM(w.status = 'assigned' AND w.flag IS NULL AND s.user_id IS NOT NULL) AS silent,
+            SUM(w.status = 'assigned' AND s.user_id IS NULL) AS notJoined,
             SUM(w.status = 'assigned' AND w.flag IS NOT NULL) AS replied,
             SUM(w.status IN ('acknowledged','in_progress','needs_revision')) AS active
        FROM assignments a JOIN classes c ON c.id = a.class_id LEFT JOIN work w ON w.assignment_id = a.id
+       LEFT JOIN students s ON s.id = w.student_id
       WHERE ${mine.sql} AND a.status <> 'cancelled'
       GROUP BY a.id ORDER BY (a.status = 'draft') DESC, a.due_at DESC LIMIT 40`,
     ...mine.params,
@@ -423,7 +425,8 @@ api.get('/coordinator/schools/:id', async (c) => {
             (SELECT COUNT(*) FROM work w JOIN assignments a ON a.id = w.assignment_id WHERE a.class_id = c.id AND a.status = 'published' AND a.due_at > ?2 AND a.due_at <= ?1 AND w.status IN ('submitted','completed')) AS pastDueDone,
             (SELECT COUNT(*) FROM work w JOIN assignments a ON a.id = w.assignment_id WHERE a.class_id = c.id AND a.status = 'published' AND a.due_at <= ?1 AND a.due_at > ?2 AND w.status IN ('assigned','acknowledged','in_progress','blocked','needs_revision')) AS overdue,
             (SELECT COUNT(*) FROM work w JOIN assignments a ON a.id = w.assignment_id WHERE a.class_id = c.id AND a.status = 'published' AND w.status = 'blocked') AS stuck,
-            (SELECT COUNT(DISTINCT w.student_id) FROM work w JOIN assignments a ON a.id = w.assignment_id WHERE a.class_id = c.id AND a.status = 'published' AND a.due_at > ?1 AND w.status = 'assigned' AND w.flag IS NULL) AS silent,
+            (SELECT COUNT(DISTINCT w.student_id) FROM work w JOIN assignments a ON a.id = w.assignment_id WHERE a.class_id = c.id AND a.status = 'published' AND a.due_at > ?1 AND w.status = 'assigned' AND w.flag IS NULL
+                AND EXISTS (SELECT 1 FROM students s WHERE s.id = w.student_id AND s.user_id IS NOT NULL)) AS silent,
             (SELECT group_concat(display_name || COALESCE(' (' || subject || ')', ''), ', ') FROM staff t WHERE t.class_id = c.id AND t.role = 'teacher') AS teachers
        FROM classes c WHERE c.school_id = ?3 ORDER BY c.name`,
     now, weekAgo, schoolId,

@@ -4,6 +4,7 @@
 import type { Env } from '../env';
 import { many, marks, nowIso, run } from '../lib/db';
 import { localDayKey, localParts } from '../lib/time';
+import { listNames } from '../lib/text';
 import { writeDigestSummary } from '../llm/understand';
 import { enqueue } from '../messaging/outbox';
 import { POLICY } from '../policy';
@@ -23,13 +24,14 @@ export function digestList(t: Triage): string {
     }
     if (t.needsYou.length > TOP) lines.push(`…and ${t.needsYou.length - TOP} more in the app.`);
   } else {
-    lines.push('Nobody needs chasing right now. 🎉');
+    lines.push(t.notJoined.length ? 'Nobody who has joined needs chasing right now.' : 'Nobody needs chasing right now. 🎉');
   }
   lines.push('', `📥 To review: ${t.toReview.length}   ✅ On track: ${t.onTrack}`);
   if (t.noReply.length) {
     const more = t.noReply.length > TOP ? ` and ${t.noReply.length - TOP} more` : '';
     lines.push(`⏳ No reply yet, nothing due soon: ${t.noReply.slice(0, TOP).join(', ')}${more}`);
   }
+  if (t.notJoined.length) lines.push(`🔗 ${t.notJoined.length} not joined yet: ${listNames(t.notJoined)}`);
   return lines.join('\n');
 }
 
@@ -89,7 +91,7 @@ export async function sendMorningDigests(env: Env, now: Date = new Date(), limit
     if (!schoolId) continue;
     handled++;
     const t = await buildTriage(env.DB, p, now);
-    if (!t.needsYou.length && !t.toReview.length) {
+    if (!t.needsYou.length && !t.toReview.length && !t.notJoined.length) {
       // Nothing to say: leave a marker so we do not re-check every minute.
       await run(env.DB, `INSERT OR IGNORE INTO outbox (school_id, user_id, kind, dedupe_key, not_before, status, created_at) VALUES (?,?,'digest',?,?,'skipped',?)`,
         schoolId, teacher.id, key, nowIso(now), nowIso(now));

@@ -32,12 +32,13 @@ fastest way to say something; a screen is the fastest way to understand where th
 Each morning (and on `/today` or "who is at risk this week?") a teacher gets the few students to
 talk to, ordered by urgency, with the reason. It separates what a WhatsApp group cannot:
 
-stuck · asked a question · never got it · cannot receive it (not joined, or blocked the bot) ·
+stuck · asked a question · never got it · cannot receive it (blocked the bot) ·
 done but cannot send it · overdue, saw it and never replied · overdue, no sign they saw it ·
 due soon and silent · redo not sent
 
-Anyone else who has not replied is named on a separate "No reply yet" line and is never counted as
-on track.
+Students who have not joined are counted on one line of their own: in a new class that is most of
+the roll. Anyone else who has not replied is named on a separate "No reply yet" line and is never
+counted as on track.
 
 The list is computed by rules from stored facts ([src/domain/triage.ts](src/domain/triage.ts)).
 The model only writes a one-or-two-line introduction, which is dropped if it names a student who

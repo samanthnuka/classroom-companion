@@ -15,6 +15,7 @@ import { openApp } from '../messaging/render';
 import { inQuietHours } from '../lib/time';
 import { downloadFile, type Button } from './api';
 import { clearState, peekState, say, setState, sourceKey, takeState, type Ctx, type Incoming } from './context';
+import { listNames } from '../lib/text';
 
 /** Always shown with the teacher's own class, never someone else's. */
 export const teacherExample = (className = '8B') => `“${className}: exercise 4.2 q1 to q8, bring it day after. Those who did the extra sheet can skip q8.”`;
@@ -205,7 +206,7 @@ export async function showDraft(ctx: Ctx, assignmentId: number, saidNext = false
     a.instructions,
     '',
     `⏰ Due ${formatWhen(a.due_at, tz)}`,
-    `👥 ${targets.length ? who.map((r) => r.name).join(', ') : `Whole class (${who.length})`}${notJoined ? ` — ${notJoined} not joined yet` : ''}`,
+    `👥 ${targets.length ? listNames(who.map((r) => r.name), 8) : `Whole class (${who.length})`}${notJoined ? ` — ${notJoined} not joined yet` : ''}`,
   ];
   if (clash.length) {
     lines.push(`⚠️ ${grant.className} already has ${clash.length} other task${clash.length > 1 ? 's' : ''} due that day: ${clash.map((c) => `${c.title}${c.teacher ? ` (${c.teacher})` : ''}`).join(', ')}`);
@@ -230,7 +231,7 @@ export async function publish(ctx: Ctx, assignmentId: number) {
   await requireTeacherAssignment(ctx.db, ctx.p, assignmentId);
   const r = await publishAssignment(ctx.db, assignmentId, ctx.p.user.id);
   if (r.status !== 'published') return say(ctx, r.status === 'already' ? 'Already sent ✅' : 'That task was cancelled.');
-  const missing = r.unlinked.length ? `\nNot joined yet: ${r.unlinked.join(', ')} (share their invite code from the app).` : '';
+  const missing = r.unlinked.length ? `\nNot joined yet: ${listNames(r.unlinked)} (share their invite codes from the app).` : '';
   return say(ctx, `✅ Assigned to ${r.recipients} student${r.recipients === 1 ? '' : 's'}.${missing}${await quietNote(ctx)}`, [openApp(appUrl(ctx, `assignment=${assignmentId}`), 'Track in app')]);
 }
 

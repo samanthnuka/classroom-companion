@@ -172,8 +172,9 @@ VIEWS['teacher.today'] = async () => {
       [[t.needsYou.length, 'to talk to'], [t.toReview.length, 'to review'], [t.onTrack, 'on track']]
         .map(([n, l]) => h('div', { class: 'stat card' }, h('b', null, n), h('span', null, l)))),
     t.noReply.length ? h('p', { class: 'muted' }, `No reply yet, nothing due soon: ${t.noReply.join(', ')}`) : null,
+    t.notJoined.length ? h('details', { class: 'muted' }, h('summary', null, `${t.notJoined.length} not joined yet`), h('p', null, t.notJoined.join(', '))) : null,
     h('h2', null, 'Talk to, most urgent first'),
-    t.needsYou.length ? t.needsYou.map(person) : empty(t.total ? 'Nobody needs chasing right now 🎉' : 'No active tasks yet. Tap “+ New task”.'),
+    t.needsYou.length ? t.needsYou.map(person) : empty(!t.total ? 'No active tasks yet. Tap “+ New task”.' : t.notJoined.length ? 'Nobody who has joined needs chasing right now.' : 'Nobody needs chasing right now 🎉'),
     t.toReview.length ? [h('h2', null, 'Waiting for your review'), t.toReview.map((r) =>
       h('div', { class: 'card tap', onclick: () => open({ type: 'assignment', id: r.assignmentId, focus: r.workId }) },
         h('div', { class: 'row' }, h('h3', null, r.name), chip('Review', 'amber')),
@@ -192,7 +193,7 @@ VIEWS['teacher.tasks'] = async () => {
       h('div', { class: 'row' }, h('h3', null, a.title), a.status === 'draft' ? chip('Draft', 'amber') : chip(a.class_name)),
       h('div', { class: 'muted' }, `${a.subject ?? ''} · due ${a.due}${a.past ? ' (past)' : ''}`),
       a.total ? h('div', { class: 'bar' }, parts.map(([n, c]) => (n ? h('i', { class: `c-${c}`, style: `width:${(100 * n) / a.total}%` }) : null))) : null,
-      a.total ? h('div', { class: 'muted' }, parts.filter(([n]) => n).map(([n, , l]) => `${n} ${l}`).join(' · ')) : null);
+      a.total ? h('div', { class: 'muted' }, [...parts, [a.notJoined, '', 'not joined']].filter(([n]) => n).map(([n, , l]) => `${n} ${l}`).join(' · ')) : null);
   });
 };
 
@@ -319,7 +320,8 @@ DETAIL.form = async ({ edit }) => {
     const checked = [...studentsBox.querySelectorAll('input:checked')].map((i) => Number(i.value));
     if (!checked.length) return toast('Pick at least one student.');
     const r = await api('/teacher/assignments', { method: 'POST', body: { classId: Number(classSelect.value), title: title.value, instructions: instructions.value, dueLocal: due.value, studentIds: checked, requestId } });
-    toast(r.status === 'already' ? 'Already sent' : `Sent to ${r.recipients} student(s)${r.unlinked?.length ? `. Not joined: ${r.unlinked.join(', ')}` : ''}`);
+    const absent = r.unlinked?.length ?? 0;
+    toast(r.status === 'already' ? 'Already sent' : `Sent to ${r.recipients} student(s)${absent ? `. ${absent} not joined yet` : ''}`);
     return open({ type: 'assignment', id: r.assignmentId });
   });
 

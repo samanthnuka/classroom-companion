@@ -15,11 +15,20 @@ export function describeRun(lines: ReminderLine[]): string {
   const row = (l: ReminderLine) => `• ${l.student} — ${l.title.slice(0, 32)} [${l.status}]: ${l.detail}`;
   const sent = lines.filter((l) => l.outcome === 'sent');
   const skipped = lines.filter((l) => l.outcome === 'skipped');
+  // A full class gives the same reason dozens of times: individual cases first, then one line each.
+  const byReason = new Map<string, ReminderLine[]>();
+  for (const l of skipped) byReason.set(l.detail, [...(byReason.get(l.detail) ?? []), l]);
+  const groups = [...byReason.values()];
+  const notReminded = [
+    ...groups.filter((g) => g.length <= 3).flat().map(row),
+    ...groups.filter((g) => g.length > 3).map((g) => `• ${new Set(g.map((l) => l.student)).size} students, ${g[0].detail}`),
+  ];
+  const capped = (rows: string[]) => (rows.length > 15 ? [...rows.slice(0, 15), `…and ${rows.length - 15} more`] : rows);
   return [
     `Reminders queued: ${sent.length}`,
-    ...sent.map(row),
+    ...capped(sent.map(row)),
     skipped.length ? `\nNot reminded: ${skipped.length}` : '',
-    ...skipped.slice(0, 15).map(row),
+    ...capped(notReminded),
   ].filter(Boolean).join('\n');
 }
 

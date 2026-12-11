@@ -63,8 +63,21 @@
       if (ai) head.append(el('div', ai.ok ? 'muted' : 'warn', ai.ok ? `AI check passed (${ai.using})` : `AI check failed (${ai.using}): ${ai.error}. Buttons and the form still work.`));
       const nodes = [head];
       let school = '';
+      let group = null; // one folded list per class: a full school has more invites than a page can show
+      let groupKey = '';
       for (const i of invites ?? []) {
         if (i.school !== school) nodes.push(el('h2', null, (school = i.school)));
+        const key = i.role === 'student' ? `${i.school}|${i.class}` : '';
+        if (key !== groupKey) {
+          groupKey = key;
+          group = null;
+          if (key) {
+            const n = invites.filter((x) => x.role === 'student' && x.school === i.school && x.class === i.class).length;
+            group = el('details');
+            group.append(el('summary', 'card', `${i.class} students (${n})`));
+            nodes.push(group);
+          }
+        }
         const card = el('div', 'card');
         const top = el('div', 'row');
         top.append(el('h3', null, i.name), el('span', 'chip', i.role));
@@ -79,9 +92,10 @@
         const actions = el('div', 'actions');
         actions.append(copy);
         card.append(top, el('div', 'muted', [i.class, i.subject, i.code].filter(Boolean).join(' · ')), open, actions);
-        nodes.push(card);
+        if (group) group.append(card);
+        else nodes.push(card);
       }
-      if (invites) nodes.push(el('p', 'muted', 'Each link works once. Open it in the Telegram account that should play that person. One account can hold several roles: use /switch in the bot.'));
+      if (invites) nodes.push(el('p', 'muted', 'Each link works once. Open it in the Telegram account that should play that person. A teacher with two classes has two links. One account can hold several roles: use /switch in the bot.'));
       $('result').replaceChildren(...nodes);
     }
   </script>
