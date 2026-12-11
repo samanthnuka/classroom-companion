@@ -222,6 +222,14 @@ describe('identity and access', () => {
     expect((await w.api('anita', `/teacher/assignments/${id}`)).status).toBe(200);
   });
 
+  it('says whose chat it has become when an account gains a second role', async () => {
+    const w = await classroom();
+    expect(w.inbox('anita').some((m) => m.text.includes('more than one role'))).toBe(false);
+    await w.say('anita', `/start ${await w.code('kabir')}`);
+    const linked = await w.press('anita', 'Yes');
+    expect(linked[0].text).toContain("This chat is now Kabir's. Send /switch to change.");
+  });
+
   it('handles one family phone with two students', async () => {
     const w = await classroom();
     await w.say('aarav', `/start ${await w.code('kabir')}`); // sibling on the same phone

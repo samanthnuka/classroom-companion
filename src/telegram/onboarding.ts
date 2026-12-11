@@ -41,17 +41,21 @@ export async function confirmLink(ctx: Ctx, code: string) {
   }
   const { invite } = r;
   const name = invite.display_name.split(' ')[0];
+  // Linking moves the chat to the new role. If there was another one, say so, or the next
+  // message is read as the wrong person's.
+  const moved = persona(ctx.p).type === 'unknown' ? ''
+    : `\n\nYou have more than one role here. This chat is now ${invite.kind === 'student' ? `${name}'s` : 'in teacher / coordinator mode'}. Send /switch to change.`;
   if (invite.kind === 'student') {
     return say(
       ctx,
-      `Welcome, ${name} 👋\nI'll send your ${invite.class_name} homework here. Just reply in your own words — progress, "I'm stuck", photos or voice notes.`,
+      `Welcome, ${name} 👋\nI'll send your ${invite.class_name} homework here. Just reply in your own words — progress, "I'm stuck", photos or voice notes.${moved}`,
       [openApp(ctx.publicUrl, 'My work')],
     );
   }
   if (invite.kind === 'teacher') {
-    return say(ctx, `Welcome, ${invite.display_name} 👋 You can now assign work to ${invite.class_name}. Just type it, for example:\n${teacherExample(invite.class_name ?? undefined)}`, [openApp(ctx.publicUrl)]);
+    return say(ctx, `Welcome, ${invite.display_name} 👋 You can now assign work to ${invite.class_name}. Just type it, for example:\n${teacherExample(invite.class_name ?? undefined)}${moved}`, [openApp(ctx.publicUrl)]);
   }
-  return say(ctx, `Welcome, ${invite.display_name} 👋 Open the app to see how each class is doing and to add classes, teachers and students.`, [openApp(ctx.publicUrl)]);
+  return say(ctx, `Welcome, ${invite.display_name} 👋 Open the app to see how each class is doing and to add classes, teachers and students.${moved}`, [openApp(ctx.publicUrl)]);
 }
 
 export async function declineLink(ctx: Ctx, code: string) {
@@ -105,5 +109,5 @@ export async function switchTo(ctx: Ctx, target: string) {
   await run(ctx.db, `UPDATE users SET acting_as = ? WHERE id = ?`, value, ctx.p.user.id);
   const user = (await one<any>(ctx.db, 'SELECT * FROM users WHERE id = ?', ctx.p.user.id))!;
   const next = persona(await loadPrincipal(ctx.db, user));
-  return say(ctx, next.type === 'student' ? `Now chatting as ${next.student.name}.` : 'Now chatting as staff.');
+  return say(ctx, next.type === 'student' ? `Now chatting as ${next.student.name}.` : 'Now chatting as teacher / coordinator.');
 }
