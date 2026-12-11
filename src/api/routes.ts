@@ -282,7 +282,8 @@ api.get('/teacher/activity', async (c) => {
        LEFT JOIN assignments a ON a.id = e.assignment_id
        LEFT JOIN classes cl ON cl.id = COALESCE(e.class_id, a.class_id)
       WHERE (${mine.sql} OR (e.assignment_id IS NULL AND e.class_id IN (${marks(ids.length)})))
-        AND e.type NOT IN ('access_denied')
+        -- 'work_submitted' repeats 'submission_received', which says what arrived.
+        AND e.type NOT IN ('access_denied','work_submitted')
       ORDER BY e.id DESC LIMIT 40`,
     ...mine.params, ...ids,
   );
