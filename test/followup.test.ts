@@ -102,3 +102,17 @@ describe('the briefing and the views', () => {
     expect(detail.work.find((x: any) => x.name === 'Diya Reddy').late).toBe(false);
   });
 });
+
+describe('server logs', () => {
+  it('carry no names or message text, while the Activity tab keeps them', async () => {
+    const w = await classroom();
+    await w.say('aarav', 'which page is it?');
+    w.model = () => '{"intent": Aarav says which page';
+    await w.say('aarav', 'my mother will send the photo');
+    const printed = JSON.stringify(w.logs);
+    for (const secret of ['Aarav', 'Anita', 'Asks which page', 'mother']) expect(printed).not.toContain(secret);
+    expect(w.events()).toEqual(expect.arrayContaining(['student_linked', 'flag_question', 'model_failure']));
+    const feed = (await w.api('anita', '/teacher/activity')).body.events;
+    expect(feed.find((e: any) => e.type === 'flag_question').detail).toBe('Asks which page it was');
+  });
+});

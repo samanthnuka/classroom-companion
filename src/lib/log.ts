@@ -15,6 +15,14 @@ export interface EventInput {
   detail?: string | null;
 }
 
+// An event's detail can be a person's name or words from their message. The database keeps it
+// for the app's Activity tab; the server log prints it only for the types listed here.
+const DETAIL_IS_SAFE_TO_PRINT = new Set([
+  'assignment_created', 'assignment_published', 'assignment_updated', 'assignment_cancelled', 'class_created',
+  'students_added', 'settings_changed', 'submission_received', 'feedback_sent', 'feedback_delivered',
+  'reminder_sent', 'model_failure', 'send_failed', 'access_denied', 'triage_viewed', 'error',
+]);
+
 /** Logs and keeps an audit row (the Activity feed in the Mini App). */
 export async function record(db: D1Database, e: EventInput) {
   await eventStatement(db, e).run();
@@ -28,7 +36,7 @@ export function eventStatement(db: D1Database, e: EventInput): D1PreparedStateme
     assignmentId: e.assignmentId ?? undefined,
     studentId: e.studentId ?? undefined,
     actorUserId: e.actorUserId ?? undefined,
-    detail: e.detail ?? undefined,
+    detail: DETAIL_IS_SAFE_TO_PRINT.has(e.type) ? (e.detail ?? undefined) : undefined,
   });
   return db
     .prepare(

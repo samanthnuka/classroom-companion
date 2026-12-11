@@ -168,7 +168,8 @@ export async function askJson<S extends z.ZodType>(
         problem = '';
       } else {
         reason = 'invalid_output';
-        problem = (err as Error).message;
+        // A JSON parser quotes the text it choked on, which can echo a student's message into the log.
+        problem = err instanceof SyntaxError ? 'the reply was not valid JSON' : (err as Error).message;
       }
     }
   }
