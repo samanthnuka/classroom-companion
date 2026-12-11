@@ -251,10 +251,37 @@ api.post('/teacher/assignments', async (c) => {
   const p = c.get('p');
   const db = c.env.DB;
   const input = await body(c, z.object({
-    classId: z.number().int(), title: text(120), instructions: text(1500), dueLocal: z.string(),
+    classId: z.number().int().optional(), classIds: z.array(z.number().int()).length(2).optional(),
+    title: text(120), instructions: text(1500), dueLocal: z.string(),
     studentIds: z.array(z.number().int()).max(60).optional(), requestId,
   }));
-  const cls = await requireTeacherClass(db, p, input.classId);
+  if ((input.classId == null) === (input.classIds == null)) throw new BadRequest('Choose a class.');
+
+  // Both: one teacher who takes this subject in two sections. Each section still gets a task of its
+  // own, to the whole class, so replies, reminders and progress stay apart.
+  if (input.classIds) {
+    const group = bothSections(p, null);
+    const asked = new Set(input.classIds);
+    if (!group || asked.size !== group.sections.length || !group.sections.every((g) => asked.has(g.classId))) await deny(db, p, `both sections ${input.classIds.join(',')}`);
+    if (input.studentIds?.length) throw new BadRequest('Both sections go to the whole of each class. Choose one section to pick students.');
+    const made = [];
+    for (const g of group!.sections) {
+      const cls = await requireTeacherClass(db, p, g.classId);
+      const { assignment } = await createDraft(db, {
+        schoolId: cls.school_id, classId: cls.id, teacherId: p.user.id, subject: group!.subject, title: input.title,
+        instructions: input.instructions, dueAt: dueFrom(input.dueLocal, g.timezone), targetIds: null, sourceKey: `app:${p.user.id}:${input.requestId}:${cls.id}`,
+      });
+      made.push({ assignmentId: assignment.id, className: g.className, ...(await publishAssignment(db, assignment.id, p.user.id)) });
+    }
+    return c.json({
+      assignmentId: made[0].assignmentId, assignmentIds: made.map((m) => m.assignmentId),
+      status: made.every((m) => m.status === 'already') ? 'already' : 'published',
+      recipients: made.reduce((n, m) => n + m.recipients, 0), unlinked: made.flatMap((m) => m.unlinked),
+      sections: made.map((m) => ({ assignmentId: m.assignmentId, className: m.className, recipients: m.recipients })),
+    });
+  }
+
+  const cls = await requireTeacherClass(db, p, input.classId!);
   // The subject is the teacher's. If this view holds two teachers of the class, nobody has chosen one.
   if (new Set(p.teaching.filter((t) => t.classId === cls.id).map((t) => t.displayName)).size > 1) {
     throw new BadRequest('More than one of your teachers takes this class. Choose the teacher at the top first.');
@@ -275,20 +302,6 @@ api.post('/teacher/assignments', async (c) => {
   const result = await publishAssignment(db, assignment.id, p.user.id);
   return c.json({ assignmentId: assignment.id, ...result });
 });
-
-api.patch('/teacher/assignments/:id', async (c) => {
-  const p = c.get('p');
-  const db = c.env.DB;
-  const { id, class_id } = await requireTeacherAssignment(db, p, idParam(c.req.param('id')));
-  const grant = p.teaching.find((t) => t.classId === class_id)!;
-  const input = await body(c, z.object({ title: text(120), instructions: text(1500), dueLocal: z.string() }).partial());
-  const current = (await getAssignment(db, id))!;
-  // Only treat the date as changed if the form value really differs (avoids losing seconds).
-  const dueAt = input.dueLocal && input.dueLocal !== toLocalInput(current.due_at, grant.timezone) ? dueFrom(input.dueLocal, grant.timezone) : null;
-  const r = await updateAssignment(db, id, { title: input.title, instructions: input.instructions, dueAt }, p.user.id);
-  return c.json(r);
-});
-
 api.post('/teacher/assignments/:id/publish', async (c) => {
   const p = c.get('p');
   const { id } = await requireTeacherAssignment(c.env.DB, p, idParam(c.req.param('id')));

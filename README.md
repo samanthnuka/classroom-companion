@@ -28,6 +28,12 @@ right time, and turns forty messages into one short list.
 Why: teachers are on their phones between classes and students already live in chat. A message is the
 fastest way to say something; a screen is the fastest way to understand where thirty students are.
 
+Each person gets a dashboard made for them, in Telegram or in a browser tab (see *Dashboard in a browser*):
+a teacher sees who to talk to, what is waiting for review and how each open task is going; a student sees
+what to do next, a progress ring for the week and a five-step tracker on every task; a phone shared by
+siblings opens on a *Who's studying?* picker; the coordinator sees each class at a glance. It follows the
+light or dark theme of Telegram or the browser and has a side menu on a wide screen.
+
 ## The one thing built to be great: the "Talk to" list
 
 **Why this one:** the pilot's teachers say they "need to know who to talk to tomorrow morning".
@@ -171,7 +177,8 @@ refusal is logged as `access_denied`.
   Pooja Mishra, Hindi). It sits beside 8A and 8B on the class question and on the draft, and makes a
   task for each section from one message ("8A and 8B: …" does the same). They share one card and one
   send, to the whole of each section, and stay two tasks: own students, replies and reminders. Naming
-  students means choosing one section. Anyone else gets no Both, and a made-up one is refused and
+  students means choosing one section. The Mini App's new-task form has the same *Both* choice (it sends
+  both classes, and the server checks them with the same rule). Anyone else gets no Both, and a made-up one is refused and
   logged. Two Maths teachers on one phone (Anita in 8B, Prakash in 8A) are not one teacher. The rule
   is `bothSections` in [src/domain/access.ts](src/domain/access.ts), found from the teacher's name and
   subject in the school roster, so it follows whoever teaches that way, not two fixed names.

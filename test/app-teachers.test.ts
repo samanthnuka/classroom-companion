@@ -161,3 +161,50 @@ describe('the header cannot add anything', () => {
     expect((await w.api('aarav', `/student/${id}/work`, undefined, 'GET', ALL)).status).toBe(200);
   });
 });
+
+describe('Both, from the app\'s new-task form', () => {
+  const post = (w: World, headers: Record<string, string>, body: Record<string, unknown>) =>
+    w.api<any>('staff', '/teacher/assignments', { title: 'Learn the poem', instructions: 'By heart, please.', dueLocal: '2026-12-18T20:00', requestId: 'both-request-1', ...body }, 'POST', headers);
+
+  it('lists who may send to both sections: the teacher who takes one subject in both', async () => {
+    const w = await phone('Anita Rao', 'Farah Khan', 'Pooja Mishra');
+    const { teachers } = (await w.api<any>('staff', '/me')).body;
+    const both = (name: string) => teachers.find((t: { name: string }) => t.name === name).both;
+    expect(both('Anita Rao')).toBeNull();
+    expect(both('Farah Khan')).toMatchObject({ subject: 'English', classIds: [expect.any(Number), expect.any(Number)] });
+    expect(both('Pooja Mishra')).toMatchObject({ subject: 'Hindi' });
+  });
+
+  it('makes one task for each section, in the teacher\'s subject, to the whole class', async () => {
+    const w = await phone('Anita Rao', 'Farah Khan');
+    const ids = (await w.api<any>('staff', '/me')).body.teachers.find((t: { name: string }) => t.name === 'Farah Khan').both.classIds as number[];
+    const res = await post(w, as('Farah Khan'), { classIds: ids });
+    expect(res.status).toBe(200);
+    expect(res.body.assignmentIds).toHaveLength(2);
+    expect(res.body.recipients).toBe(62);
+    expect(res.body.sections.map((s: { className: string; recipients: number }) => [s.className, s.recipients])).toEqual([['8A', 31], ['8B', 31]]);
+    const rows = await w.rows<{ cls: string; subject: string; n: number }>(
+      `SELECT c.name AS cls, a.subject, (SELECT COUNT(*) FROM work x WHERE x.assignment_id = a.id) AS n FROM assignments a JOIN classes c ON c.id = a.class_id ORDER BY c.name`);
+    expect(rows).toEqual([{ cls: '8A', subject: 'English', n: 31 }, { cls: '8B', subject: 'English', n: 31 }]);
+
+    // The same request again changes nothing.
+    const again = await post(w, as('Farah Khan'), { classIds: ids });
+    expect(again.body.status).toBe('already');
+    expect(await w.rows(`SELECT id FROM assignments`)).toHaveLength(2);
+  });
+
+  it('is refused for anyone else: one-section teachers, the wrong pair, a name, or a view of several teachers', async () => {
+    const w = await phone('Anita Rao', 'Farah Khan', 'Pooja Mishra');
+    const [a, b] = (await classes(w, 'staff', ALL)).map((c) => c.classId);
+    expect((await post(w, as('Anita Rao'), { classIds: [a, b] })).status).toBe(404);
+    expect((await post(w, ALL, { classIds: [a, b] })).status).toBe(404); // Farah and Pooja both hold the pair: nobody chose
+    expect((await post(w, as('Farah Khan'), { classIds: [a, a] })).status).toBe(404);
+    expect((await post(w, as('Farah Khan'), { classIds: [a, 99999] })).status).toBe(404);
+    const named = await post(w, as('Farah Khan'), { classIds: [a, b], studentIds: [1] });
+    expect(named.status).toBe(400);
+    expect((await post(w, as('Farah Khan'), { classIds: [a, b], classId: a })).status).toBe(400); // one or the other
+    expect((await post(w, as('Farah Khan'), {})).status).toBe(400);
+    expect(await w.rows(`SELECT id FROM assignments`)).toHaveLength(0);
+    expect((await w.rows<{ n: number }>(`SELECT COUNT(*) AS n FROM events WHERE type = 'access_denied'`))[0].n).toBeGreaterThanOrEqual(4);
+  });
+});
