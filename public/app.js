@@ -1,12 +1,24 @@
-// Classroom Companion Mini App. Plain JavaScript, no build step.
+// Classroom Companion. Plain JavaScript, no build step.
 // All user-supplied text goes into the page with textContent (never innerHTML).
 
 const tg = window.Telegram?.WebApp;
+const inTelegram = Boolean(tg?.initData);
 tg?.ready?.();
 tg?.expand?.();
 
 const params = new URLSearchParams(location.search);
-const state = { me: null, hat: null, tab: null, detail: null };
+const state = { me: null, hat: null, tab: null, detail: null, todayClass: null, showAll: false };
+
+// ------------------------------------------------------------------ theme ---
+const colourScheme = window.matchMedia?.('(prefers-color-scheme: dark)');
+function applyTheme() {
+  const dark = inTelegram ? tg.colorScheme === 'dark' : Boolean(colourScheme?.matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  try { tg?.setHeaderColor?.(dark ? '#0e1020' : '#f3f5fb'); tg?.setBackgroundColor?.(dark ? '#0e1020' : '#f3f5fb'); } catch { /* an older Telegram */ }
+}
+applyTheme();
+tg?.onEvent?.('themeChanged', applyTheme);
+colourScheme?.addEventListener?.('change', applyTheme);
 
 // ---------------------------------------------------------------- helpers ---
 function h(tag, props, ...children) {
@@ -15,6 +27,7 @@ function h(tag, props, ...children) {
     if (v == null || v === false) continue;
     if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
     else if (k === 'class') el.className = v;
+    else if (k === 'style') el.setAttribute('style', v);
     else if (k in el && k !== 'list') el[k] = v;
     else el.setAttribute(k, v);
   }
@@ -27,7 +40,35 @@ function h(tag, props, ...children) {
 const $ = (id) => document.getElementById(id);
 const uid = () => crypto.randomUUID();
 const chip = (label, colour = 'grey') => h('span', { class: `chip c-${colour}` }, label);
-const empty = (msg) => h('p', { class: 'muted center' }, msg);
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const emptyState = (emoji, msg) => h('div', { class: 'empty' }, h('span', { class: 'big', 'aria-hidden': 'true' }, emoji), msg);
+const skeletons = () => [h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' }), h('div', { class: 'skeleton' })];
+
+const hueOf = (s) => { let n = 7; for (const ch of String(s)) n = (n * 31 + ch.charCodeAt(0)) % 360; return n; };
+const initials = (name) => String(name).split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
+const avatar = (name, size = '') => h('span', { class: `avatar ${size}`, style: `--h:${hueOf(name)}`, 'aria-hidden': 'true' }, initials(name));
+
+const SUBJECTS = [
+  [/math|algebra|geometry/i, '📐', 215], [/english|literature/i, '📖', 265], [/hindi|sanskrit|telugu|urdu/i, '🪔', 24],
+  [/science|physics|chemistry|biology/i, '🔬', 150], [/social|history|geograph|civics|evs/i, '🌍', 175],
+  [/computer|coding/i, '💻', 235], [/art|draw|craft/i, '🎨', 330], [/music|dance/i, '🎵', 300], [/sport|games|physical/i, '⚽', 130],
+];
+const subjectLook = (subject) => {
+  const hit = SUBJECTS.find(([re]) => re.test(subject ?? ''));
+  return hit ? { emoji: hit[1], hue: hit[2] } : { emoji: '📝', hue: hueOf(subject ?? 'task') };
+};
+
+const greeting = () => { const hour = new Date().getHours(); return hour < 5 ? 'Hello' : hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening'; };
+
+/** "due in 5 h", "due tomorrow", "2 d late": a tone for the chip and the words. */
+function dueIn(iso) {
+  const hours = (new Date(iso).getTime() - Date.now()) / 3600000;
+  if (hours < 0) { const late = -hours; return { tone: 'red', text: late < 1 ? 'due just now' : late < 24 ? `${Math.round(late)} h late` : `${Math.round(late / 24)} d late` }; }
+  if (hours < 1) return { tone: 'red', text: 'due within the hour' };
+  if (hours < 24) return { tone: 'amber', text: `due in ${Math.round(hours)} h` };
+  const days = Math.round(hours / 24);
+  return { tone: days <= 2 ? 'blue' : 'grey', text: days === 1 ? 'due tomorrow' : `due in ${days} days` };
+}
 
 let toastTimer;
 function toast(msg) {
@@ -38,9 +79,12 @@ function toast(msg) {
   toastTimer = setTimeout(() => el.classList.remove('show'), 3500);
 }
 
-/** Sign-in, and which teacher is on screen ("*" is all of them). The server only ever narrows by it. */
+/** Who is asking. Inside Telegram it is Telegram's signed data; in a browser tab, the cookie from the sign-in link. */
 const authHeaders = () => ({
-  authorization: `tma ${tg?.initData ?? ''}`,
+  ...(inTelegram ? { authorization: `tma ${tg.initData}` } : {}),
+  // Only our own page can add this, which is what makes a cookie safe to accept for changes.
+  'x-requested-with': 'classroom-companion',
+  // Which teacher is on screen ("*" is all of them). The server only ever narrows by it.
   ...(state.hat ? { 'x-teacher': encodeURIComponent(state.hat.startsWith('teacher:') ? state.hat.slice(8) : '*') } : {}),
 });
 
@@ -51,7 +95,7 @@ async function api(path, { method = 'GET', body } = {}) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error ?? 'Request failed');
+  if (!res.ok) throw Object.assign(new Error(data.error ?? 'Request failed'), { status: res.status });
   return data;
 }
 
@@ -65,6 +109,10 @@ function button(label, onclick, cls = '') {
   });
   return b;
 }
+const iconButton = (emoji, label, onclick) => h('button', {
+  class: 'icon-btn', type: 'button', title: label, 'aria-label': label,
+  onclick: async () => { try { await onclick(); } catch (err) { toast(err.message); } },
+}, emoji);
 
 async function copy(value) {
   try { await navigator.clipboard.writeText(value); toast('Copied'); }
@@ -87,7 +135,7 @@ function eventDetail(e) {
   return e.title ?? (e.detail === e.student ? null : e.detail);
 }
 
-// ----------------------------------------------------------------- shell ---
+// ------------------------------------------------------------------ shell ---
 /** "Farah Khan (English · 8A + 8B)" */
 const teacherLabel = (t) => `${t.name} (${[t.subjects, t.classes.map((c) => c.className).join(' + ')].filter(Boolean).join(' · ')})`;
 
@@ -96,7 +144,7 @@ function hats(me) {
   return [
     // An account that holds several teachers lists each one, and "all of them" for the whole picture.
     ...(teachers.length > 1
-      ? [{ key: 'teacher:*', label: 'Teacher: all of them' }, ...teachers.map((t) => ({ key: `teacher:${t.name}`, label: `Teacher: ${teacherLabel(t)}` }))]
+      ? [{ key: 'teacher:*', label: 'All teachers on this phone' }, ...teachers.map((t) => ({ key: `teacher:${t.name}`, label: teacherLabel(t) }))]
       : teachers.length ? [{ key: 'teacher:*', label: 'Teacher' }] : []),
     ...me.coordinator.map((c) => ({ key: `coordinator:${c.schoolId}`, label: `Coordinator · ${c.schoolName}` })),
     ...me.students.map((s) => ({ key: `student:${s.studentId}`, label: `${s.name} (student)` })),
@@ -104,9 +152,9 @@ function hats(me) {
 }
 
 const TABS = {
-  teacher: [['today', 'Today'], ['tasks', 'Tasks'], ['class', 'Class'], ['activity', 'Activity']],
-  student: [['todo', 'To do'], ['done', 'Done & feedback']],
-  coordinator: [['classes', 'Classes'], ['people', 'Invites & settings'], ['health', 'Health']],
+  teacher: [['today', 'Today', '🏠'], ['tasks', 'Tasks', '📋'], ['class', 'Class', '👥'], ['activity', 'Activity', '🕑']],
+  student: [['todo', 'My work', '✏️'], ['done', 'Done', '✅']],
+  coordinator: [['classes', 'Classes', '🏫'], ['people', 'People', '🔑'], ['health', 'Health', '💚']],
 };
 const role = () => state.hat.split(':')[0];
 const hatId = () => Number(state.hat.split(':')[1]);
@@ -115,6 +163,8 @@ const hatId = () => Number(state.hat.split(':')[1]);
 const shownTeacher = () => (role() === 'teacher' && state.hat !== 'teacher:*' ? state.me.teachers.find((t) => t.name === state.hat.slice(8)) ?? null : null);
 /** Their classes: one teacher's, or every class on the account. */
 const myClasses = () => shownTeacher()?.classes ?? state.me.teacher;
+/** The teacher this screen is for, when there is one: the chosen one, or the only one on the phone. */
+const thisTeacher = () => shownTeacher() ?? (state.me.teachers?.length === 1 ? state.me.teachers[0] : null);
 /** One phone holding several teachers: a task needs one of them chosen, because the subject is theirs. */
 const needsTeacher = () => role() === 'teacher' && state.hat === 'teacher:*' && (state.me.teachers?.length ?? 0) > 1;
 
@@ -125,109 +175,193 @@ function chrome() {
     teacher: shownTeacher() ? `${shownTeacher().name} · ${[shownTeacher().subjects, shownTeacher().classes.map((c) => c.className).join(' + ')].filter(Boolean).join(' · ')}`
       : me.teacher.map((t) => `${t.className}${t.subject ? ` ${t.subject}` : ''}`).join(' · '),
     student: me.students.find((s) => s.studentId === hatId())?.className ?? '',
-    coordinator: 'School overview',
+    coordinator: me.coordinator.find((c) => c.schoolId === hatId())?.schoolName ?? 'School overview',
   }[role()];
+
   const option = (x) => h('option', { value: x.key, selected: x.key === state.hat }, x.label);
   const group = (label, kind) => { const own = list.filter((x) => x.key.startsWith(kind)); return own.length ? h('optgroup', { label }, own.map(option)) : null; };
-  const switcher = h('select', { 'aria-label': 'Role', onchange: (e) => { state.hat = e.target.value; state.tab = TABS[role()][0][0]; state.detail = null; show(); } },
-    group('Teachers', 'teacher:'), group('Coordinator', 'coordinator:'), group('Students', 'student:'));
+  const switcher = h('select', {
+    class: 'pill-select', 'aria-label': 'Who is using the app',
+    onchange: (e) => { state.hat = e.target.value; state.tab = TABS[role()][0][0]; state.detail = null; state.showAll = false; show(); },
+  }, group('Teachers', 'teacher:'), group('Coordinator', 'coordinator:'), group('Students', 'student:'));
+
   // h() skips null children; replaceChildren() would print the word "null".
-  $('header').replaceChildren(h('div', null, h('h1', null, 'Classroom Companion'), h('div', { class: 'sub' }, subtitle)), ...(list.length > 1 ? [switcher] : []));
-  $('tabs').replaceChildren(...TABS[role()].map(([key, label]) =>
-    h('button', { class: key === state.tab && !state.detail ? 'on' : '', onclick: () => { state.tab = key; state.detail = null; show(); } }, label)));
+  $('header').replaceChildren(
+    h('div', { class: 'brandmark', 'aria-hidden': 'true' }, '🎓'),
+    h('div', { class: 'titles' }, h('h1', null, 'Classroom Companion'), h('div', { class: 'sub' }, subtitle)),
+    h('div', { class: 'tools' },
+      list.length > 1 ? switcher : null,
+      inTelegram ? iconButton('🖥️', 'Open the full dashboard in your browser', openInBrowser) : null,
+      !inTelegram && me.via === 'browser' ? iconButton('⏏️', 'Sign out of this browser', signOut) : null));
+  $('tabs').replaceChildren(
+    h('div', { class: 'brand' }, h('span', { class: 'brandmark', 'aria-hidden': 'true' }, '🎓'), 'Classroom Companion'),
+    ...TABS[role()].map(([key, label, icon]) =>
+      h('button', { class: key === state.tab && !state.detail ? 'on' : '', onclick: () => { state.tab = key; state.detail = null; state.showAll = false; show(); } },
+        h('span', { class: 'ico', 'aria-hidden': 'true' }, icon), label)));
+}
+
+/** A link that works once, for ten minutes, to open this same dashboard in the phone's browser. */
+async function openInBrowser() {
+  const { url } = await api('/browser-link', { method: 'POST', body: {} });
+  if (tg?.openLink) tg.openLink(url, { try_browser: 'chrome' });
+  else window.open(url, '_blank', 'noopener');
+  toast('Opening your browser…');
+}
+async function signOut() {
+  await api('/session/end', { method: 'POST', body: {} });
+  state.me = null;
+  $('header').replaceChildren();
+  $('tabs').replaceChildren();
+  $('view').replaceChildren(signInCard('You are signed out.'));
+}
+
+function signInCard(message) {
+  return h('div', { class: 'card signin' },
+    h('div', { class: 'big', 'aria-hidden': 'true' }, '🔒'),
+    h('h2', null, inTelegram ? 'Please open the app again' : 'Open this from Telegram'),
+    h('p', { class: 'muted' }, message),
+    inTelegram ? null : h('ol', null,
+      h('li', null, 'Open the Classroom Companion bot in Telegram.'),
+      h('li', null, 'Send /dashboard and tap “Open dashboard”.'),
+      h('li', null, 'Or open the app there and tap the 🖥️ button at the top.')));
 }
 
 let renderSeq = 0;
+let renderedKey = '';
 async function show() {
   chrome();
   const seq = ++renderSeq;
   document.querySelector('.fab')?.remove();
-  if (state.detail) { tg?.BackButton?.show?.(); } else { tg?.BackButton?.hide?.(); }
+  if (state.detail) tg?.BackButton?.show?.(); else tg?.BackButton?.hide?.();
+  // A new screen shows placeholders. The same screen after a tap keeps what it had until the new one is ready.
+  const key = `${state.hat}|${state.tab}|${state.detail ? JSON.stringify([state.detail.type, state.detail.id ?? state.detail.classId ?? '']) : ''}`;
+  if (key !== renderedKey) { renderedKey = key; window.scrollTo(0, 0); $('view').replaceChildren(...skeletons()); }
   try {
     const nodes = state.detail ? await DETAIL[state.detail.type](state.detail) : await VIEWS[`${role()}.${state.tab}`]();
     if (seq === renderSeq) $('view').replaceChildren(...[nodes].flat(Infinity).filter(Boolean));
   } catch (err) {
-    if (seq === renderSeq) $('view').replaceChildren(empty(err.message), h('div', { class: 'center' }, button('Retry', show)));
+    if (seq !== renderSeq) return;
+    $('view').replaceChildren(err.status === 401 ? signInCard(err.message)
+      : h('div', null, emptyState('⚠️', err.message), h('div', { class: 'center' }, button('Retry', show))));
   }
 }
-const open = (detail) => { state.detail = detail; window.scrollTo(0, 0); return show(); };
+const open = (detail) => { state.detail = detail; return show(); };
 tg?.BackButton?.onClick?.(() => { state.detail = null; show(); });
-const backLink = () => (tg?.BackButton ? null : button('← Back', () => { state.detail = null; return show(); }, 'ghost'));
+const backLink = () => (tg?.BackButton ? null : h('div', { style: 'margin:4px 0 12px' }, button('← Back', () => { state.detail = null; return show(); }, 'ghost sm')));
 
 function fab() {
   if (needsTeacher()) return;
-  const b = button('+ New task', () => open({ type: 'form' }), 'fab');
-  document.body.append(b);
+  document.body.append(button('＋ New task', () => open({ type: 'form' }), 'fab'));
 }
 
-// --------------------------------------------------------------- teacher ---
 const VIEWS = {};
 const DETAIL = {};
+const sectionTitle = (text, count, more) => h('div', { class: 'section-title' }, text, count != null ? h('span', { class: 'count' }, count) : null, more ?? null);
+const bar = (parts, total) => h('div', { class: 'bar', role: 'img', 'aria-label': parts.filter(([n]) => n).map(([n, , l]) => `${n} ${l}`).join(', ') },
+  parts.map(([n, c]) => (n ? h('i', { style: `--c:var(--${c});width:${(100 * n) / total}%` }) : null)));
+const legend = (parts) => h('div', { class: 'legend' }, parts.filter(([n]) => n).map(([n, c, l]) => h('span', { style: `--c:var(--${c})` }, `${n} ${l}`)));
+const tile = (n, label, emoji, colour, hot) => h('div', { class: `tile ${hot ? 'hot' : ''}`, style: `--c:var(--${colour})` },
+  h('span', { class: 'ico', 'aria-hidden': 'true' }, emoji), h('div', null, h('b', null, n), h('span', null, label)));
 
+// ---------------------------------------------------------------- teacher ---
 function demoCard() {
   if (!state.me.demo) return null;
-  const select = h('select', null, [[0, 'Now'], [5, '+5 hours'], [20, '+20 hours'], [30, '+30 hours'], [72, '+3 days']].map(([v, l]) => h('option', { value: v }, l)));
+  const select = h('select', { class: 'field' }, [[0, 'Now'], [5, '+5 hours'], [20, '+20 hours'], [30, '+30 hours'], [72, '+3 days']].map(([v, l]) => h('option', { value: v }, l)));
   const out = h('div', { class: 'pre muted' });
   return h('div', { class: 'card' },
     h('div', { class: 'muted' }, 'Demo: run the reminder job as if the time were'),
-    h('div', { class: 'row', style: 'margin-top:6px' }, select, button('Run', async () => {
+    h('div', { class: 'actions' }, select, button('Run', async () => {
       const r = await api('/demo/remind', { method: 'POST', body: { hours: Number(select.value) } });
       out.textContent = `As of ${r.asOf}\n${r.summary}`;
     }, 'ghost')),
     out);
 }
 
+const parts = (a) => [[a.completed, 'green', 'done'], [a.submitted, 'amber', 'to review'], [a.active, 'blue', 'working'], [a.replied, 'blue', 'replied'], [a.blocked, 'red', 'stuck'], [a.silent, 'grey', 'no reply'], [a.notJoined, 'grey', 'not joined']];
+
+function taskCard(a) {
+  const look = subjectLook(a.subject);
+  const p = parts(a);
+  return h('div', { class: 'card work tap', style: `--h:${look.hue}`, onclick: () => open({ type: 'assignment', id: a.id }) },
+    h('div', { class: 'pad' },
+      h('div', { class: 'row top-aligned' },
+        h('div', { class: 'row grow', style: 'justify-content:flex-start' }, h('span', { class: 'badge', 'aria-hidden': 'true' }, look.emoji),
+          h('div', { class: 'grow' }, h('h3', null, a.title), h('div', { class: 'muted' }, `${a.subject ?? 'Task'} · due ${a.due}${a.past ? ' (past)' : ''}`))),
+        a.status === 'draft' ? chip('Draft', 'amber') : chip(a.class_name)),
+      a.total ? [h('div', { style: 'margin-top:12px' }, bar(p, a.total)), legend(p)] : null));
+}
+
 VIEWS['teacher.today'] = async () => {
   // A teacher of two sections sees one at a time.
   const classes = myClasses();
   if (classes.length > 1 && !classes.some((c) => c.classId === state.todayClass)) state.todayClass = classes[0].classId;
-  const t = await api(classes.length > 1 ? `/teacher/today?class=${state.todayClass}` : '/teacher/today');
+  const picked = classes.length > 1 ? classes.find((c) => c.classId === state.todayClass) : null;
+  const [t, tasks] = await Promise.all([
+    api(picked ? `/teacher/today?class=${picked.classId}` : '/teacher/today'),
+    api('/teacher/assignments').catch(() => ({ assignments: [] })),
+  ]);
   fab();
-  const person = (p) => h('div', { class: 'card' },
-    h('div', { class: 'row' }, h('h3', null, p.name), chip(p.className)),
-    p.items.map((i) => h('div', { class: 'item' },
-      h('div', { class: 'row' }, h('div', null, chip(i.label, REASON_COLOUR[i.code]), h('div', { class: 'muted' }, `${i.title} · due ${i.due}`))),
-      h('div', { class: 'actions' },
-        button('Open', () => open({ type: 'assignment', id: i.assignmentId, focus: i.workId }), 'ghost'),
-        ['not_linked', 'unreachable'].includes(i.code) ? button('Get invite link', () => { state.tab = 'class'; return show(); }, 'ghost') : null,
-        ['not_seen', 'seen_silent', 'overdue', 'overdue_silent', 'overdue_unseen', 'overdue_stuck', 'stuck', 'stuck_answered', 'redo'].includes(i.code)
-          ? button('Nudge', async () => toast((await api(`/teacher/work/${i.workId}/nudge`, { method: 'POST' })).message), 'ghost') : null,
-        i.code === 'cant_upload' ? button('Received in class', async () => { await api(`/teacher/work/${i.workId}/received`, { method: 'POST' }); toast('Marked'); return show(); }) : null,
-      ))));
+  const active = tasks.assignments.filter((a) => a.status === 'published' && !a.past && (!picked || a.class_name === picked.className)).reverse().slice(0, 4);
+  const first = thisTeacher()?.name.split(' ')[0];
+  const urgent = t.needsYou.length;
   const { handedIn, stuck, asked } = t.recent;
-  const recent = [handedIn && `${handedIn} handed in`, stuck && `${stuck} got stuck`, asked && `${asked} asked a question`].filter(Boolean);
-  return [
-    classes.length > 1 ? h('div', { class: 'actions' }, classes.map((c) =>
-      button(c.className, () => { state.todayClass = c.classId; return show(); }, c.classId === state.todayClass ? '' : 'ghost'))) : null,
-    h('div', { class: 'stats' },
-      [[t.needsYou.length, 'to talk to'], [t.toReview.length, 'to review'], [t.onTrack, 'on track']]
-        .map(([n, l]) => h('div', { class: 'stat card' }, h('b', null, n), h('span', null, l)))),
-    needsTeacher() ? h('p', { class: 'muted' }, 'This phone holds several teachers. To add a task, choose one at the top.') : null,
-    t.total ? h('p', { class: 'muted' }, `Last 24 h: ${recent.join(' · ') || 'nothing new from students'}`) : null,
-    t.noReply.length ? h('p', { class: 'muted' }, `No reply yet, nothing due soon: ${t.noReply.join(', ')}`) : null,
-    t.notJoined.length ? h('details', { class: 'muted' }, h('summary', null, `${t.notJoined.length} not joined yet`), h('p', null, t.notJoined.join(', '))) : null,
-    h('h2', null, 'Talk to, most urgent first'),
-    t.needsYou.length ? t.needsYou.map(person) : empty(!t.total ? 'No active tasks yet. Tap “+ New task”.' : t.notJoined.length ? 'Nobody who has joined needs chasing right now.' : 'Nobody needs chasing right now 🎉'),
-    t.toReview.length ? [h('h2', null, 'Waiting for your review'), t.toReview.map((r) =>
-      h('div', { class: 'card tap', onclick: () => open({ type: 'assignment', id: r.assignmentId, focus: r.workId }) },
-        h('div', { class: 'row' }, h('h3', null, r.name), chip('Review', 'amber')),
-        h('div', { class: 'muted' }, `${r.className} · ${r.title}`)))] : null,
+
+  const person = (p) => h('div', { class: 'card person' }, avatar(p.name),
+    h('div', { class: 'grow' },
+      h('div', { class: 'row' }, h('span', { class: 'who' }, p.name), chip(p.className)),
+      p.items.map((i) => h('div', { class: 'reason' },
+        h('div', null, chip(i.label, REASON_COLOUR[i.code])),
+        h('div', { class: 'muted', style: 'margin-top:4px' }, `${i.title} · due ${i.due}`),
+        h('div', { class: 'actions' },
+          button('Open', () => open({ type: 'assignment', id: i.assignmentId, focus: i.workId }), 'ghost sm'),
+          ['not_linked', 'unreachable'].includes(i.code) ? button('Get invite link', () => { state.tab = 'class'; return show(); }, 'ghost sm') : null,
+          ['not_seen', 'seen_silent', 'overdue', 'overdue_silent', 'overdue_unseen', 'overdue_stuck', 'stuck', 'stuck_answered', 'redo'].includes(i.code)
+            ? button('Nudge', async () => toast((await api(`/teacher/work/${i.workId}/nudge`, { method: 'POST' })).message), 'ghost sm') : null,
+          i.code === 'cant_upload' ? button('Received in class', async () => { await api(`/teacher/work/${i.workId}/received`, { method: 'POST' }); toast('Marked'); return show(); }, 'sm') : null)))));
+
+  const shownPeople = state.showAll ? t.needsYou : t.needsYou.slice(0, 6);
+  const talk = [
+    sectionTitle('🗣️ Talk to first', urgent || null, urgent > 6 ? h('button', { class: 'more', onclick: () => { state.showAll = !state.showAll; show(); } }, state.showAll ? 'Show fewer' : `Show all ${urgent}`) : null),
+    urgent ? h('div', { class: 'stack' }, shownPeople.map(person))
+      : h('div', { class: 'card' }, emptyState(!t.total ? '🌱' : '🎉', !t.total ? 'No active tasks yet. Tap “New task” to start.' : t.notJoined.length ? 'Nobody who has joined needs chasing right now.' : 'Nobody needs chasing right now.')),
+  ];
+  const side = [
+    t.toReview.length ? [sectionTitle('📝 Waiting for your review', t.toReview.length), h('div', { class: 'stack' }, t.toReview.map((r) =>
+      h('div', { class: 'card person tap', onclick: () => open({ type: 'assignment', id: r.assignmentId, focus: r.workId }) }, avatar(r.name),
+        h('div', { class: 'grow' }, h('div', { class: 'row' }, h('span', { class: 'who' }, r.name), chip('Review', 'amber')), h('div', { class: 'muted' }, `${r.className} · ${r.title}`)))))] : null,
+    active.length ? [sectionTitle('📬 Open tasks', null, h('button', { class: 'more', onclick: () => { state.tab = 'tasks'; show(); } }, 'See all')), h('div', { class: 'stack' }, active.map(taskCard))] : null,
+    t.noReply.length || t.notJoined.length ? [sectionTitle('Quiet for now'),
+      h('div', { class: 'card muted' },
+        t.noReply.length ? h('p', null, `No reply yet, nothing due soon: ${t.noReply.join(', ')}`) : null,
+        t.notJoined.length ? h('details', null, h('summary', null, plural(t.notJoined.length, 'student') + ' not joined yet'), h('p', { style: 'margin-top:6px' }, t.notJoined.join(', '))) : null)] : null,
     demoCard(),
+  ];
+
+  return [
+    h('section', { class: 'hero' },
+      h('h2', null, `${greeting()}${first ? `, ${first}` : ''} 👋`),
+      h('p', null, !t.total ? 'No tasks are running yet.' : urgent ? `${plural(urgent, 'student')} could use a word from you.` : t.toReview.length ? `${plural(t.toReview.length, 'piece')} of work waiting for your review.` : 'Everything is on track. 🎉'),
+      h('div', { class: 'chips' },
+        chip(new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })),
+        t.total ? [handedIn ? chip(`${handedIn} handed in (24 h)`) : null, stuck ? chip(`${stuck} got stuck`) : null, asked ? chip(`${asked} asked a question`) : null] : null),
+      picked ? h('div', { class: 'seg' }, classes.map((c) => h('button', { class: c.classId === state.todayClass ? 'on' : '', onclick: () => { state.todayClass = c.classId; show(); } }, c.className))) : null),
+    needsTeacher() ? h('div', { class: 'warn' }, 'This phone holds several teachers. To add a task, choose one at the top.') : null,
+    h('div', { class: 'tiles' },
+      tile(urgent, 'to talk to', '🗣️', 'red', urgent > 0), tile(t.toReview.length, 'to review', '📝', 'amber', t.toReview.length > 0),
+      tile(t.onTrack, 'on track', '✅', 'green', false), tile(t.notJoined.length, 'not joined yet', '📵', 'grey', false)),
+    h('div', { class: 'cols', style: 'margin-top:8px' }, h('div', null, talk), h('div', null, side)),
   ];
 };
 
 VIEWS['teacher.tasks'] = async () => {
   const { assignments } = await api('/teacher/assignments');
   fab();
-  if (!assignments.length) return empty('No tasks yet. Tap “+ New task”, or just type one to the bot.');
-  return assignments.map((a) => {
-    const parts = [[a.completed, 'green', 'done'], [a.submitted, 'amber', 'to review'], [a.active, 'blue', 'working'], [a.replied, 'blue', 'replied'], [a.blocked, 'red', 'stuck'], [a.silent, 'grey', 'no reply']];
-    return h('div', { class: 'card tap', onclick: () => open({ type: 'assignment', id: a.id }) },
-      h('div', { class: 'row' }, h('h3', null, a.title), a.status === 'draft' ? chip('Draft', 'amber') : chip(a.class_name)),
-      h('div', { class: 'muted' }, `${a.subject ?? ''} · due ${a.due}${a.past ? ' (past)' : ''}`),
-      a.total ? h('div', { class: 'bar' }, parts.map(([n, c]) => (n ? h('i', { class: `c-${c}`, style: `width:${(100 * n) / a.total}%` }) : null))) : null,
-      a.total ? h('div', { class: 'muted' }, [...parts, [a.notJoined, '', 'not joined']].filter(([n]) => n).map(([n, , l]) => `${n} ${l}`).join(' · ')) : null);
-  });
+  if (!assignments.length) return emptyState('📋', 'No tasks yet. Tap “New task”, or just type one to the bot.');
+  const drafts = assignments.filter((a) => a.status === 'draft');
+  const running = assignments.filter((a) => a.status !== 'draft' && !a.past);
+  const past = assignments.filter((a) => a.status !== 'draft' && a.past);
+  const group = (title, list) => (list.length ? [sectionTitle(title, list.length), h('div', { class: 'cards' }, list.map(taskCard))] : null);
+  return [group('✏️ Drafts, not sent', drafts), group('📬 Open', running), group('🗂️ Past their due date', past)];
 };
 
 function submissionView(s) {
@@ -245,18 +379,22 @@ function submissionView(s) {
       else if (file.type.startsWith('audio/')) holder.append(h('audio', { controls: true, src: url, style: 'width:100%' }));
       else holder.append(h('a', { href: url, download: s.fileName ?? 'submission' }, 'Download file'));
       actions.remove();
-    }, 'ghost'));
+    }, 'ghost sm'));
   }
   return holder;
 }
 
-const feedbackView = (f) => h('div', { class: 'bubble' },
+const feedbackView = (f) => h('div', { class: `bubble ${f.decision === 'completed' ? 'good' : 'redo'}` },
   h('div', { class: 'row' }, chip(f.decision === 'completed' ? 'Complete' : 'Redo', f.decision === 'completed' ? 'green' : 'amber'), h('span', { class: 'muted' }, f.at)),
-  h('div', { class: 'pre' }, f.text));
+  h('div', { class: 'pre', style: 'margin-top:4px' }, f.text));
 
 DETAIL.assignment = async ({ id, focus }) => {
   const { assignment: a, work } = await api(`/teacher/assignments/${id}`);
   const refresh = () => show();
+  const look = subjectLook(a.subject);
+  const count = (status) => work.filter((w) => w.status === status).length;
+  const p = [[count('completed'), 'green', 'done'], [count('submitted'), 'amber', 'to review'], [work.filter((w) => ['acknowledged', 'in_progress', 'needs_revision'].includes(w.status)).length, 'blue', 'working'],
+    [count('blocked'), 'red', 'stuck'], [work.filter((w) => w.status === 'assigned' && w.linked).length, 'grey', 'no reply'], [work.filter((w) => !w.linked).length, 'grey', 'not joined']];
 
   const row = (w) => {
     const requestId = uid();
@@ -271,36 +409,40 @@ DETAIL.assignment = async ({ id, focus }) => {
     const isOpen = ['assigned', 'acknowledged', 'in_progress', 'blocked', 'needs_revision'].includes(w.status);
     const evidence = !w.linked ? 'Not joined yet' : w.status !== 'assigned' ? null : w.seen ? 'Saw it, no reply' : w.delivered ? 'Delivered, no sign they saw it' : 'Not delivered yet';
     return h('div', { class: 'card', id: `w${w.workId}` },
-      h('div', { class: 'row' }, h('h3', null, w.name),
+      h('div', { class: 'row top-aligned' },
+        h('div', { class: 'row', style: 'justify-content:flex-start' }, avatar(w.name, 'sm'), h('h3', null, w.name)),
         h('span', null, w.overdue ? chip('Overdue', 'red') : w.late ? chip('Late', 'amber') : null, ' ', chip(w.statusLabel, STATUS_COLOUR[w.status]))),
-      evidence ? h('div', { class: 'muted' }, evidence) : null,
+      evidence ? h('div', { class: 'muted', style: 'margin-top:6px' }, evidence) : null,
       w.note && !['completed', 'cancelled', 'excused'].includes(w.status)
-        ? h('div', { class: 'muted' }, w.status === 'submitted' ? `Said earlier: “${w.note}”` : `“${w.note}”`) : null,
+        ? h('div', { class: 'muted', style: 'margin-top:6px' }, w.status === 'submitted' ? `Said earlier: “${w.note}”` : `“${w.note}”`) : null,
       w.submissions.map(submissionView),
       w.feedback.map(feedbackView),
-      w.status === 'submitted' ? [feedbackBox, h('div', { class: 'actions' }, button('✅ Complete', send('completed')), button('🔁 Needs redo', send('needs_revision'), 'ghost'))] : null,
+      w.status === 'submitted' ? [h('div', { style: 'margin-top:10px' }, feedbackBox), h('div', { class: 'actions' }, button('✅ Complete', send('completed'), 'good'), button('🔁 Needs redo', send('needs_revision'), 'ghost'))] : null,
       a.status === 'published' && w.status !== 'submitted' ? [
         messageBox,
         h('div', { class: 'actions' },
-          isOpen && w.linked ? button('Nudge', async () => toast((await api(`/teacher/work/${w.workId}/nudge`, { method: 'POST' })).message), 'ghost') : null,
+          isOpen && w.linked ? button('Nudge', async () => toast((await api(`/teacher/work/${w.workId}/nudge`, { method: 'POST' })).message), 'ghost sm') : null,
           w.linked ? button('Message', async () => {
             if (messageBox.hidden) { messageBox.hidden = false; messageBox.focus(); return; }
             if (!messageBox.value.trim()) return toast('Type a message first.');
             await api(`/teacher/work/${w.workId}/message`, { method: 'POST', body: { text: messageBox.value, requestId: uid() } });
             toast('Sent');
             return refresh();
-          }, 'ghost') : null,
-          isOpen ? button('Received in class', async () => { await api(`/teacher/work/${w.workId}/received`, { method: 'POST' }); return refresh(); }, 'ghost') : null),
+          }, 'ghost sm') : null,
+          isOpen ? button('Received in class', async () => { await api(`/teacher/work/${w.workId}/received`, { method: 'POST' }); return refresh(); }, 'ghost sm') : null),
       ] : null);
   };
 
   let confirmCancel = false;
   const nodes = [
     backLink(),
-    h('div', { class: 'card' },
-      h('div', { class: 'row' }, h('h3', null, a.title), chip(a.status === 'draft' ? 'Draft — not sent' : a.status === 'cancelled' ? 'Cancelled' : a.className, a.status === 'draft' ? 'amber' : 'grey')),
-      h('div', { class: 'muted' }, `${a.className} · ${a.subject ?? ''} · due ${a.due}`),
-      h('div', { class: 'pre', style: 'margin-top:8px' }, a.instructions),
+    h('div', { class: 'card work', style: `--h:${look.hue}` }, h('div', { class: 'pad' },
+      h('div', { class: 'row top-aligned' },
+        h('div', { class: 'row grow', style: 'justify-content:flex-start' }, h('span', { class: 'badge', 'aria-hidden': 'true' }, look.emoji),
+          h('div', { class: 'grow' }, h('h3', null, a.title), h('div', { class: 'muted' }, `${a.className} · ${a.subject ?? ''} · due ${a.due}`))),
+        chip(a.status === 'draft' ? 'Draft, not sent' : a.status === 'cancelled' ? 'Cancelled' : a.className, a.status === 'draft' ? 'amber' : 'grey')),
+      h('div', { class: 'pre', style: 'margin-top:12px' }, a.instructions),
+      work.length ? [h('div', { style: 'margin-top:14px' }, bar(p, work.length)), legend(p)] : null,
       a.status !== 'cancelled' ? h('div', { class: 'actions' },
         a.status === 'draft' ? button('✅ Send to students', async () => { await api(`/teacher/assignments/${a.id}/publish`, { method: 'POST' }); toast('Sent'); return refresh(); }) : null,
         button('✏️ Edit', () => open({ type: 'form', edit: a }), 'ghost'),
@@ -308,8 +450,9 @@ DETAIL.assignment = async ({ id, focus }) => {
           if (!confirmCancel) { confirmCancel = true; return toast('Tap “Cancel task” again to confirm. Students will be told.'); }
           await api(`/teacher/assignments/${a.id}/cancel`, { method: 'POST' });
           return refresh();
-        }, 'danger')) : null),
-    work.map(row),
+        }, 'danger')) : null)),
+    sectionTitle('Students', work.length),
+    h('div', { class: 'cards' }, work.map(row)),
   ];
   if (focus) setTimeout(() => $(`w${focus}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 50);
   return nodes;
@@ -318,31 +461,54 @@ DETAIL.assignment = async ({ id, focus }) => {
 DETAIL.form = async ({ edit }) => {
   const { classes } = await api('/teacher/classes');
   const requestId = uid();
-  const tomorrow = new Date(Date.now() + 86400000);
-  const pad = (n) => String(n).padStart(2, '0');
-  const defaultDue = edit?.dueLocal ?? `${tomorrow.getFullYear()}-${pad(tomorrow.getMonth() + 1)}-${pad(tomorrow.getDate())}T20:00`;
+  // Both: a teacher who takes one subject in two sections may give each a task in one go.
+  const both = edit ? null : thisTeacher()?.both ?? null;
+  const bothClasses = both ? both.classIds.map((id) => classes.find((c) => c.classId === id)).filter(Boolean) : [];
+  let choice = edit ? edit.classId : classes[0]?.classId; // a class id, or 'both'
 
-  const classSelect = h('select', null, classes.map((c) => h('option', { value: c.classId, selected: c.classId === edit?.classId }, c.className)));
+  const pad = (n) => String(n).padStart(2, '0');
+  const dueAt = (days) => { const d = new Date(Date.now() + days * 86400000); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T20:00`; };
   const title = h('input', { maxLength: 120, value: edit?.title ?? '', placeholder: 'Exercise 4.2, Q1–Q8' });
   const instructions = h('textarea', { maxLength: 1500, value: edit?.instructions ?? '', placeholder: 'What should students do?' });
-  const due = h('input', { type: 'datetime-local', value: defaultDue });
+  const due = h('input', { type: 'datetime-local', value: edit?.dueLocal ?? dueAt(1) });
   const studentsBox = h('div', { class: 'checks' });
+  const studentsArea = h('div');
   const clashBox = h('div', { class: 'warn', hidden: true });
+  const picker = h('div', { class: 'seg' });
 
+  const targets = () => (choice === 'both' ? bothClasses : classes.filter((c) => c.classId === choice));
   const fillStudents = () => {
-    const cls = classes.find((c) => c.classId === Number(classSelect.value));
+    if (choice === 'both') {
+      studentsArea.replaceChildren(h('div', { class: 'card muted' }, `Whole classes: ${bothClasses.map((c) => `${c.className} (${c.students.length})`).join(' + ')}. Each section gets a task of its own, tracked apart.`));
+      return;
+    }
+    const cls = classes.find((c) => c.classId === choice);
     studentsBox.replaceChildren(...(cls?.students ?? []).map((s) =>
       h('label', null, h('input', { type: 'checkbox', checked: true, value: s.studentId }), `${s.name}${s.linked ? '' : ' (not joined yet)'}`)));
+    const setAll = (on) => studentsBox.querySelectorAll('input').forEach((i) => { i.checked = on; });
+    studentsArea.replaceChildren(
+      h('div', { class: 'quick' }, h('button', { type: 'button', class: 'btn ghost sm', onclick: () => setAll(true) }, 'Everyone'), h('button', { type: 'button', class: 'btn ghost sm', onclick: () => setAll(false) }, 'No one')),
+      h('div', { style: 'margin-top:8px' }, studentsBox));
   };
   const checkClash = async () => {
-    const r = await api(`/teacher/workload?classId=${classSelect.value}&due=${encodeURIComponent(due.value)}&exclude=${edit?.id ?? 0}`).catch(() => ({ clashes: [] }));
-    clashBox.hidden = !r.clashes.length;
-    clashBox.textContent = r.clashes.length ? `⚠️ This class already has ${r.clashes.length} task(s) due that day: ${r.clashes.map((c) => `${c.title}${c.teacher ? ` (${c.teacher})` : ''}`).join(', ')}` : '';
+    const found = [];
+    for (const c of targets()) {
+      const r = await api(`/teacher/workload?classId=${c.classId}&due=${encodeURIComponent(due.value)}&exclude=${edit?.id ?? 0}`).catch(() => ({ clashes: [] }));
+      if (r.clashes.length) found.push(`${c.className} already has ${r.clashes.length} due that day: ${r.clashes.map((x) => `${x.title}${x.teacher ? ` (${x.teacher})` : ''}`).join(', ')}`);
+    }
+    clashBox.hidden = !found.length;
+    clashBox.textContent = found.length ? `⚠️ ${found.join('. ')}` : '';
   };
-  classSelect.addEventListener('change', () => { fillStudents(); checkClash(); });
+  const paintPicker = () => picker.replaceChildren(
+    ...classes.map((c) => h('button', { type: 'button', class: c.classId === choice ? 'on' : '', onclick: () => { choice = c.classId; paintPicker(); fillStudents(); checkClash(); } }, c.className)),
+    ...(bothClasses.length > 1 ? [h('button', { type: 'button', class: choice === 'both' ? 'on' : '', onclick: () => { choice = 'both'; paintPicker(); fillStudents(); checkClash(); } }, `Both (${bothClasses.map((c) => c.className).join(' + ')})`)] : []));
   due.addEventListener('change', checkClash);
+  paintPicker();
   fillStudents();
   checkClash();
+
+  const quickDue = h('div', { class: 'quick' }, [['Tomorrow', 1], ['In 3 days', 3], ['Next week', 7]].map(([label, days]) =>
+    h('button', { type: 'button', class: 'btn ghost sm', onclick: () => { due.value = dueAt(days); checkClash(); } }, label)));
 
   const submit = button(edit ? 'Save changes' : 'Send to students', async () => {
     if (!title.value.trim() || !instructions.value.trim()) return toast('Add a title and instructions.');
@@ -351,46 +517,39 @@ DETAIL.form = async ({ edit }) => {
       toast(r.changed ? (edit.status === 'draft' ? 'Saved' : 'Saved. Students who have it are being told.') : 'Nothing changed.');
       return open({ type: 'assignment', id: edit.id });
     }
+    const base = { title: title.value, instructions: instructions.value, dueLocal: due.value, requestId };
+    if (choice === 'both') {
+      const r = await api('/teacher/assignments', { method: 'POST', body: { ...base, classIds: bothClasses.map((c) => c.classId) } });
+      toast(r.status === 'already' ? 'Already sent' : `Sent to ${r.recipients} students: ${r.sections.map((s) => `${s.className} ${s.recipients}`).join(', ')}`);
+      state.tab = 'tasks';
+      state.detail = null;
+      return show();
+    }
     const checked = [...studentsBox.querySelectorAll('input:checked')].map((i) => Number(i.value));
     if (!checked.length) return toast('Pick at least one student.');
-    const r = await api('/teacher/assignments', { method: 'POST', body: { classId: Number(classSelect.value), title: title.value, instructions: instructions.value, dueLocal: due.value, studentIds: checked, requestId } });
+    const r = await api('/teacher/assignments', { method: 'POST', body: { ...base, classId: choice, studentIds: checked } });
     const absent = r.unlinked?.length ?? 0;
-    toast(r.status === 'already' ? 'Already sent' : `Sent to ${r.recipients} student(s)${absent ? `. ${absent} not joined yet` : ''}`);
+    toast(r.status === 'already' ? 'Already sent' : `Sent to ${plural(r.recipients, 'student')}${absent ? `. ${absent} not joined yet` : ''}`);
     return open({ type: 'assignment', id: r.assignmentId });
   });
 
   return [
     backLink(),
-    h('h2', null, edit ? 'Edit task' : 'New task'),
-    edit ? null : [h('label', null, 'Class'), classSelect],
-    h('label', null, 'Title'), title,
-    h('label', null, 'Instructions'), instructions,
-    h('label', null, 'Due (school time)'), due,
-    clashBox,
-    edit ? null : [h('label', null, 'Students'), studentsBox],
-    h('div', { class: 'actions' }, submit),
+    h('div', { class: 'card' },
+      h('h3', null, edit ? 'Edit task' : 'New task'),
+      edit ? null : [h('label', null, 'Class'), picker],
+      h('label', null, 'Title'), title,
+      h('label', null, 'Instructions'), instructions,
+      h('label', null, 'Due (school time)'), due, quickDue,
+      clashBox,
+      edit ? null : [h('label', null, 'Students'), studentsArea],
+      h('div', { class: 'actions' }, submit)),
   ];
 };
 
-function rosterCard(s, extra) {
-  let confirmed = !s.linked; // unlinking a joined student needs a second tap
-  return h('div', { class: 'item' },
-    h('div', { class: 'row' }, h('div', null, s.name), s.linked ? chip('Joined', 'green') : chip('Not joined', 'grey')),
-    !s.linked && s.link ? h('div', { class: 'muted pre' }, s.code) : null,
-    h('div', { class: 'actions' },
-      !s.linked && s.link ? button('Copy invite link', () => copy(s.link), 'ghost') : null,
-      button(s.linked ? 'Reset link' : 'New code', async () => {
-        if (!confirmed) { confirmed = true; return toast(`Tap again to unlink ${s.name}'s phone and issue a new code.`); }
-        const r = await api(`/students/${s.studentId}/reinvite`, { method: 'POST' });
-        toast(`New code: ${r.code}`);
-        return show();
-      }, 'ghost'),
-      extra));
-}
-
 function addStudentsForm(classId) {
   const box = h('textarea', { placeholder: 'One name per line' });
-  return h('div', { class: 'item' }, h('label', null, 'Add students'), box,
+  return h('div', { style: 'margin-top:14px' }, h('label', null, 'Add students'), box,
     h('div', { class: 'actions' }, button('Add & create invites', async () => {
       const names = box.value.split('\n').map((x) => x.trim()).filter(Boolean);
       const r = await api(`/classes/${classId}/students`, { method: 'POST', body: { names } });
@@ -399,88 +558,168 @@ function addStudentsForm(classId) {
     })));
 }
 
+function rosterCard(s, extra) {
+  let confirmed = !s.linked; // unlinking a joined student needs a second tap
+  return h('div', { class: 'rosterrow' },
+    avatar(s.name, 'sm'),
+    h('div', { class: 'grow' }, h('div', { style: 'font-weight:700' }, s.name), !s.linked && s.link ? h('div', { class: 'muted pre small' }, s.code) : null),
+    s.linked ? chip('Joined', 'green') : chip('Not joined', 'grey'),
+    h('div', { class: 'actions' },
+      !s.linked && s.link ? button('Copy invite link', () => copy(s.link), 'ghost sm') : null,
+      button(s.linked ? 'Reset link' : 'New code', async () => {
+        if (!confirmed) { confirmed = true; return toast(`Tap again to unlink ${s.name}'s phone and issue a new code.`); }
+        const r = await api(`/students/${s.studentId}/reinvite`, { method: 'POST' });
+        toast(`New code: ${r.code}`);
+        return show();
+      }, 'ghost sm'),
+      extra));
+}
+
 VIEWS['teacher.class'] = async () => {
   const { classes } = await api('/teacher/classes');
-  return classes.map((c) => h('div', { class: 'card' },
-    h('h3', null, c.className),
-    c.students.length ? c.students.map((s) => rosterCard(s)) : h('p', { class: 'muted' }, 'No students yet.'),
-    addStudentsForm(c.classId)));
+  return h('div', { class: 'cards' }, classes.map((c) => {
+    const joined = c.students.filter((s) => s.linked).length;
+    return h('div', { class: 'card' },
+      h('div', { class: 'row' }, h('h3', null, `Class ${c.className}`), chip(`${joined} of ${c.students.length} joined`, joined === c.students.length && joined ? 'green' : 'blue')),
+      c.students.length ? h('div', { style: 'margin-top:10px' }, bar([[joined, 'green', 'joined'], [c.students.length - joined, 'grey', 'not joined']], c.students.length)) : null,
+      c.students.length ? c.students.map((s) => rosterCard(s)) : h('p', { class: 'muted' }, 'No students yet.'),
+      addStudentsForm(c.classId));
+  }));
 };
 
 VIEWS['teacher.activity'] = async () => {
   const { events } = await api('/teacher/activity');
-  if (!events.length) return empty('Nothing has happened yet.');
-  return h('div', { class: 'card' }, events.map((e) => h('div', { class: 'item' },
-    h('div', { class: 'row' }, h('div', null, [EVENT_LABEL[e.type] ?? e.type.replaceAll('_', ' '), e.student].filter(Boolean).join(' · ')), h('span', { class: 'muted when' }, e.at)),
-    h('div', { class: 'muted' }, [e.className, eventDetail(e)].filter(Boolean).join(' · ')))));
+  if (!events.length) return emptyState('🕑', 'Nothing has happened yet.');
+  return h('div', { class: 'card' }, events.map((e) => h('div', { class: 'event' }, h('span', { class: 'dot', 'aria-hidden': 'true' }),
+    h('div', { class: 'grow' },
+      h('div', { class: 'row' }, h('div', { style: 'font-weight:700' }, [EVENT_LABEL[e.type] ?? e.type.replaceAll('_', ' '), e.student].filter(Boolean).join(' · ')), h('span', { class: 'muted when' }, e.at)),
+      h('div', { class: 'muted' }, [e.className, eventDetail(e)].filter(Boolean).join(' · '))))));
 };
 
-// --------------------------------------------------------------- student ---
+// ---------------------------------------------------------------- student ---
 const CLOSED = 'This one is already submitted or closed.';
+const STEPS = ['Sent', 'Seen', 'Working', 'Handed in', 'Done'];
 
-function workCard(w, actions) {
+/** Where a piece of work is, as five dots. Stuck and redo take the third dot's place in red or amber. */
+function stepper(status) {
+  if (['cancelled', 'excused'].includes(status)) return null;
+  const at = { assigned: 0, acknowledged: 1, in_progress: 2, blocked: 2, needs_revision: 2, submitted: 3, completed: 4 }[status] ?? 0;
+  const labels = status === 'blocked' ? ['Sent', 'Seen', 'Stuck', 'Handed in', 'Done'] : status === 'needs_revision' ? ['Sent', 'Seen', 'Redo', 'Handed in', 'Done'] : STEPS;
+  const tone = status === 'blocked' ? 'red' : status === 'needs_revision' ? 'amber' : '';
+  return h('ol', { class: 'steps', 'aria-label': 'How far along' }, labels.map((l, i) => h('li', { class: i < at || status === 'completed' ? 'done' : i === at ? `now ${tone}` : '' }, l)));
+}
+
+function workCard(w, actions, { feature = false, expanded = false } = {}) {
+  const look = subjectLook(w.subject);
   const noteBox = h('textarea', { placeholder: 'What is confusing?', hidden: true });
   const answerBox = h('textarea', { placeholder: 'Type your answer', hidden: true });
   const requestId = uid();
   const act = (action, note) => api(`/student/work/${w.workId}/action`, { method: 'POST', body: { action, ...(note ? { note } : {}) } });
   const done = async (msg) => { toast(msg); await show(); };
-  return h('div', { class: 'card' },
-    h('div', { class: 'row' }, h('h3', null, w.title), h('span', null, w.overdue ? chip('Overdue', 'red') : null, ' ', chip(w.statusLabel, STATUS_COLOUR[w.status]))),
-    h('div', { class: 'muted' }, [w.subject, w.teacher, `due ${w.due}`].filter(Boolean).join(' · ')),
-    h('div', { class: 'pre', style: 'margin-top:8px' }, w.instructions),
-    w.submissions.map(submissionView),
-    w.feedback.map(feedbackView),
-    actions ? [
-      noteBox, answerBox,
-      h('div', { class: 'actions' },
-        w.status === 'assigned' ? button('Got it ✅', async () => done((await act('acknowledge')).ok ? 'Noted' : 'Already noted')) : null,
-        w.status !== 'submitted' ? button('Working on it', async () => done((await act('progress')).ok ? 'Good going' : CLOSED), 'ghost') : null,
-        w.status !== 'submitted' ? button("I'm stuck", async () => {
-          if (noteBox.hidden) { noteBox.hidden = false; noteBox.focus(); return toast('Say what is confusing, then tap again.'); }
-          return done((await act('block', noteBox.value.trim())).ok ? 'Your teacher has been told' : CLOSED);
-        }, 'ghost') : null,
-        button(w.status === 'submitted' ? 'Add more' : 'Type answer', async () => {
-          if (answerBox.hidden) { answerBox.hidden = false; answerBox.focus(); return; }
-          if (!answerBox.value.trim()) return toast('Type your answer first.');
-          const { result } = await api(`/student/work/${w.workId}/submit`, { method: 'POST', body: { text: answerBox.value, requestId } });
-          return done(result === 'closed' ? CLOSED : result === 'duplicate' ? 'You already sent that' : 'Submitted ✅');
-        }, 'ghost')),
-    ] : null);
+  const due = dueIn(w.dueAt);
+  const next = w.status === 'assigned' ? 'ack' : w.status === 'acknowledged' ? 'work' : 'answer';
+  return h('details', { class: `card work ${feature ? 'feature' : ''}`, style: `--h:${look.hue}`, open: expanded || feature },
+    h('summary', null,
+      h('span', { class: 'badge', 'aria-hidden': 'true' }, look.emoji),
+      h('div', { class: 'grow' }, h('h3', null, w.title), h('div', { class: 'muted' }, [w.subject, w.teacher].filter(Boolean).join(' · '))),
+      ['completed', 'cancelled', 'excused', 'submitted'].includes(w.status) ? chip(w.statusLabel, STATUS_COLOUR[w.status]) : chip(due.text, due.tone),
+      h('span', { class: 'chev', 'aria-hidden': 'true' }, '⌄')),
+    h('div', { class: 'body' },
+      h('div', { class: 'muted' }, `Due ${w.due}`),
+      h('div', { class: 'pre', style: 'margin-top:8px' }, w.instructions),
+      stepper(w.status),
+      w.submissions.map(submissionView),
+      w.feedback.map(feedbackView),
+      actions ? [
+        noteBox, answerBox,
+        h('div', { class: 'actions' },
+          w.status === 'assigned' ? button('Got it ✅', async () => done((await act('acknowledge')).ok ? 'Noted' : 'Already noted'), next === 'ack' ? '' : 'ghost') : null,
+          !['submitted', 'in_progress'].includes(w.status) ? button('Working on it ✍️', async () => done((await act('progress')).ok ? 'Good going' : CLOSED), next === 'work' ? '' : 'ghost') : null,
+          w.status !== 'submitted' ? button("I'm stuck 🙋", async () => {
+            if (noteBox.hidden) { noteBox.hidden = false; noteBox.focus(); return toast('Say what is confusing, then tap again.'); }
+            return done((await act('block', noteBox.value.trim())).ok ? 'Your teacher has been told' : CLOSED);
+          }, 'ghost') : null,
+          button(w.status === 'submitted' ? 'Add more' : 'Hand in an answer', async () => {
+            if (answerBox.hidden) { answerBox.hidden = false; answerBox.focus(); return; }
+            if (!answerBox.value.trim()) return toast('Type your answer first.');
+            const { result } = await api(`/student/work/${w.workId}/submit`, { method: 'POST', body: { text: answerBox.value, requestId } });
+            return done(result === 'closed' ? CLOSED : result === 'duplicate' ? 'You already sent that' : 'Handed in ✅');
+          }, next === 'answer' ? '' : 'ghost')),
+      ] : null));
 }
+
+/** One phone, several children: a big friendly picker, not a menu. */
+const kidPicker = () => (state.me.students.length > 1
+  ? [h('div', { class: 'kids-label' }, "Who's studying?"), h('div', { class: 'kids' }, state.me.students.map((s) =>
+    h('button', { type: 'button', class: `kid ${s.studentId === hatId() ? 'on' : ''}`, onclick: () => { state.hat = `student:${s.studentId}`; show(); } },
+      avatar(s.name), h('div', null, h('b', null, s.name.split(' ')[0]), h('span', null, s.className ?? 'no class')))))]
+  : null);
 
 VIEWS['student.todo'] = async () => {
   const { todo, done } = await api(`/student/${hatId()}/work`);
+  const me = state.me.students.find((s) => s.studentId === hatId());
+  const first = me?.name.split(' ')[0] ?? '';
   const waiting = done.filter((w) => w.status === 'submitted');
+  // The last week: what is still to do, and what was handed in.
+  const weekAgo = Date.now() - 7 * 86400000;
+  const recent = done.filter((w) => !['cancelled', 'excused'].includes(w.status) && new Date(w.dueAt).getTime() >= weekAgo);
+  const handedIn = recent.filter((w) => ['submitted', 'completed'].includes(w.status)).length;
+  const total = todo.length + recent.length;
+  const pct = total ? Math.round((100 * handedIn) / total) : 0;
+  const soonest = todo[0] ? dueIn(todo[0].dueAt) : null;
+
   return [
-    todo.length ? todo.map((w) => workCard(w, true)) : empty('Nothing due. 🎉'),
-    waiting.length ? [h('h2', null, 'Sent, waiting for your teacher'), waiting.map((w) => workCard(w, true))] : null,
-    todo.length ? h('div', { class: 'card muted' }, 'To send a photo, file or voice note, go back to the chat and send it there. ',
-      tg?.close ? button('Go to chat', async () => tg.close(), 'ghost') : null) : null,
+    h('section', { class: 'hero' }, h('div', { class: 'hero-row' },
+      h('div', null,
+        h('h2', null, `${greeting()}, ${first} 👋`),
+        h('p', null, todo.length ? `${plural(todo.length, 'thing')} to do.${soonest ? ` Next one is ${soonest.text}.` : ''}` : 'Nothing due. Nice work! 🎉'),
+        h('div', { class: 'chips' }, me?.className ? chip(`Class ${me.className}`) : null, waiting.length ? chip(`${waiting.length} waiting for your teacher`) : null)),
+      total ? h('div', { class: 'ring', style: `--p:${pct}`, role: 'img', 'aria-label': `${handedIn} of ${total} handed in this week` }, h('b', null, h('div', null, `${handedIn}/${total}`, h('small', null, 'handed in')))) : null)),
+    kidPicker(),
+    todo.length ? [sectionTitle('⭐ Up next'), workCard(todo[0], true, { feature: true })] : h('div', { class: 'card', style: 'margin-top:14px' }, emptyState('🎉', 'Nothing due right now. Enjoy your free time!')),
+    todo.length > 1 ? [sectionTitle('Coming up', todo.length - 1), h('div', { class: 'stack' }, todo.slice(1).map((w) => workCard(w, true)))] : null,
+    waiting.length ? [sectionTitle('📨 Sent, waiting for your teacher', waiting.length), h('div', { class: 'stack' }, waiting.map((w) => workCard(w, true)))] : null,
+    todo.length ? h('div', { class: 'card muted', style: 'margin-top:14px' }, `To send a photo, file or voice note, use the Telegram chat${tg?.close ? '. ' : '.'}`,
+      tg?.close ? button('Go to chat', async () => tg.close(), 'ghost sm') : null) : null,
   ];
 };
 
 VIEWS['student.done'] = async () => {
   const { done } = await api(`/student/${hatId()}/work`);
   const finished = done.filter((w) => w.status !== 'submitted');
-  return finished.length ? finished.map((w) => workCard(w, false)) : empty('Finished work and feedback will show here.');
+  return [
+    kidPicker(),
+    finished.length ? [sectionTitle('✅ Done & feedback', finished.length), h('div', { class: 'stack' }, finished.map((w, i) => workCard(w, false, { expanded: i === 0 || (w.feedback.length > 0 && i < 3) })))]
+      : emptyState('🌟', 'Finished work and your teacher’s feedback will show here.'),
+  ];
 };
 
 // ----------------------------------------------------------- coordinator ---
+const miniStats = (pairs) => h('div', { class: 'mini-stats' }, pairs.map(([n, l]) => h('div', null, h('b', null, n), h('span', null, l))));
+
 VIEWS['coordinator.classes'] = async () => {
   const data = await api(`/coordinator/schools/${hatId()}`);
   const name = h('input', { placeholder: 'e.g. 8C', maxLength: 20 });
+  const students = data.classes.reduce((n, c) => n + c.students, 0);
+  const joined = data.classes.reduce((n, c) => n + c.linked, 0);
+  const behind = data.classes.filter((c) => c.fallingBehind);
+  const stuck = data.classes.reduce((n, c) => n + c.stuck, 0);
   return [
-    h('h2', null, data.school.name),
-    data.classes.map((c) => h('div', { class: 'card' },
-      h('div', { class: 'row' }, h('h3', null, c.name), c.fallingBehind ? chip('Falling behind', 'red') : c.stuck ? chip(`${c.stuck} stuck`, 'amber') : null),
-      c.teachers || !c.invited ? h('div', { class: 'muted' }, c.teachers ?? 'No teacher yet') : null,
+    h('section', { class: 'hero' },
+      h('h2', null, `${greeting()} 👋`),
+      h('p', null, !data.classes.length ? 'No classes yet. Create the first one below.'
+        : behind.length ? `${plural(behind.length, 'class', 'classes')} falling behind: ${behind.map((c) => c.name).join(', ')}.` : 'Every class is keeping up.'),
+      h('div', { class: 'chips' }, chip(data.school.name), chip(`${joined} of ${students} students joined`), stuck ? chip(`${stuck} stuck right now`) : null)),
+    h('div', { class: 'cards', style: 'margin-top:14px' }, data.classes.map((c) => h('div', { class: 'card' },
+      h('div', { class: 'row' }, h('h3', null, `Class ${c.name}`), c.fallingBehind ? chip('Falling behind', 'red') : c.stuck ? chip(`${c.stuck} stuck`, 'amber') : chip('On track', 'green')),
+      c.teachers || !c.invited ? h('div', { class: 'muted', style: 'margin-top:4px' }, c.teachers ?? 'No teacher yet') : null,
       c.invited ? h('div', { class: 'muted' }, `Invited, not joined: ${c.invited}`) : null,
-      h('div', { class: 'stats' },
-        [[`${c.linked}/${c.students}`, 'joined'], [c.openTasks, 'open tasks'], [c.completionRate == null ? '—' : `${c.completionRate}%`, 'handed in*'],
-          [c.overdue, 'overdue'], [c.stuck, 'stuck'], [c.silent, 'no reply']].map(([n, l]) => h('div', { class: 'stat' }, h('b', null, n), h('span', null, l)))),
-      h('div', { class: 'actions' }, button('Students & teachers', () => open({ type: 'class', schoolId: hatId(), classId: c.classId, name: c.name, classes: data.classes }), 'ghost')))),
-    data.classes.length ? h('p', { class: 'muted' }, '* Share of work that fell due in the last 7 days and was handed in. “—” means nothing fell due.') : null,
-    h('div', { class: 'card' }, h('label', null, 'New class'), name, h('div', { class: 'actions' }, button('Create class', async () => {
+      c.students ? h('div', { style: 'margin-top:12px' }, bar([[c.linked, 'green', 'joined'], [c.students - c.linked, 'grey', 'not joined']], c.students)) : null,
+      miniStats([[`${c.linked}/${c.students}`, 'joined'], [c.openTasks, 'open tasks'], [c.completionRate == null ? '—' : `${c.completionRate}%`, 'handed in*'],
+        [c.overdue, 'overdue'], [c.stuck, 'stuck'], [c.silent, 'no reply']]),
+      h('div', { class: 'actions' }, button('Students & teachers', () => open({ type: 'class', schoolId: hatId(), classId: c.classId, name: c.name, classes: data.classes }), 'ghost'))))),
+    data.classes.length ? h('p', { class: 'muted small', style: 'margin-top:10px' }, '* Share of work that fell due in the last 7 days and was handed in. “—” means nothing fell due.') : null,
+    h('div', { class: 'card', style: 'margin-top:14px' }, h('h3', null, 'New class'), h('label', null, 'Name'), name, h('div', { class: 'actions' }, button('Create class', async () => {
       await api(`/coordinator/schools/${hatId()}/classes`, { method: 'POST', body: { name: name.value } });
       return show();
     }))),
@@ -495,7 +734,7 @@ DETAIL.class = async ({ classId, name, classes }) => {
   const mover = (s) => {
     const others = classes.filter((c) => c.classId !== classId);
     if (!others.length) return null;
-    const select = h('select', { style: 'width:auto' }, h('option', { value: '' }, 'Move to…'), others.map((c) => h('option', { value: c.classId }, c.name)));
+    const select = h('select', { class: 'field slim' }, h('option', { value: '' }, 'Move to…'), others.map((c) => h('option', { value: c.classId }, c.name)));
     select.addEventListener('change', async () => {
       if (!select.value) return;
       try { await api(`/coordinator/students/${s.studentId}/move`, { method: 'POST', body: { classId: Number(select.value) } }); toast(`${s.name} moved`); await show(); }
@@ -503,9 +742,12 @@ DETAIL.class = async ({ classId, name, classes }) => {
     });
     return select;
   };
+  const joined = students.filter((s) => s.linked).length;
   return [
     backLink(),
-    h('div', { class: 'card' }, h('h3', null, `${name} · students`), students.map((s) => rosterCard(s, mover(s))), addStudentsForm(classId)),
+    h('div', { class: 'card' },
+      h('div', { class: 'row' }, h('h3', null, `Class ${name}`), chip(`${joined} of ${students.length} joined`, joined === students.length && joined ? 'green' : 'blue')),
+      students.map((s) => rosterCard(s, mover(s))), addStudentsForm(classId)),
     h('div', { class: 'card' }, h('h3', null, 'Invite a teacher'), h('label', null, 'Name'), teacherName, h('label', null, 'Subject'), subject,
       h('div', { class: 'actions' }, button('Create invite', async () => {
         const r = await api(`/coordinator/classes/${classId}/teachers`, { method: 'POST', body: { name: teacherName.value, subject: subject.value } });
@@ -520,12 +762,13 @@ VIEWS['coordinator.people'] = async () => {
   const start = h('input', { type: 'time', value: data.school.quietStart });
   const end = h('input', { type: 'time', value: data.school.quietEnd });
   return [
-    h('h2', null, 'Staff invites not used yet'),
-    data.staffInvites.length ? data.staffInvites.map((i) => h('div', { class: 'card' },
+    sectionTitle('🔑 Staff invites not used yet', data.staffInvites.length || null),
+    data.staffInvites.length ? h('div', { class: 'cards' }, data.staffInvites.map((i) => h('div', { class: 'card' },
       h('div', { class: 'row' }, h('h3', null, i.name), chip(i.kind)),
       h('div', { class: 'muted' }, [i.className, i.subject, i.code].filter(Boolean).join(' · ')),
-      h('div', { class: 'actions' }, button('Copy invite link', () => copy(i.link), 'ghost')))) : empty('None.'),
-    h('h2', null, 'Quiet hours'),
+      h('div', { class: 'actions' }, button('Copy invite link', () => copy(i.link), 'ghost sm')))))
+      : h('div', { class: 'card' }, emptyState('✅', 'Every invite has been used.')),
+    sectionTitle('🌙 Quiet hours'),
     h('div', { class: 'card' }, h('div', { class: 'muted' }, 'No bot-initiated messages in this window. Same start and end turns it off.'),
       h('label', null, 'From'), start, h('label', null, 'Until'), end,
       h('div', { class: 'actions' }, button('Save', async () => {
@@ -538,10 +781,11 @@ VIEWS['coordinator.people'] = async () => {
 VIEWS['coordinator.health'] = async () => {
   const { health } = await api(`/coordinator/schools/${hatId()}`);
   return [
-    h('div', { class: 'stats' },
-      [[health.pendingMessages, 'messages waiting'], [health.failedMessages, 'failed (7d)'], [health.modelFailures24h, 'AI failures (24h)']]
-        .map(([n, l]) => h('div', { class: 'stat card' }, h('b', null, n), h('span', null, l)))),
-    h('p', { class: 'muted center' }, `Background job last ran: ${health.lastJobRun ?? 'not yet'}`),
+    h('div', { class: 'tiles' },
+      tile(health.pendingMessages, 'messages waiting', '📨', 'blue', false),
+      tile(health.failedMessages, 'failed (7 days)', '⚠️', 'red', health.failedMessages > 0),
+      tile(health.modelFailures24h, 'AI failures (24 h)', '🤖', 'amber', health.modelFailures24h > 0)),
+    h('p', { class: 'muted center', style: 'margin-top:12px' }, `Background job last ran: ${health.lastJobRun ?? 'not yet'}`),
     state.me.demo ? languageCheckCard() : null,
   ];
 };
@@ -568,16 +812,25 @@ function languageCheckCard() {
 }
 
 // ----------------------------------------------------------------- start ---
+/** A dashboard link from Telegram carries a one-time code after the "#". Trade it for a cookie, and take it out of the address bar. */
+async function signInFromLink() {
+  const link = new URLSearchParams(location.hash.slice(1)).get('link');
+  if (!link) return;
+  history.replaceState(null, '', `${location.pathname}${location.search}`);
+  await api('/session', { method: 'POST', body: { link } });
+}
+
 async function start() {
   try {
+    if (!inTelegram) await signInFromLink();
     state.me = await api('/me');
   } catch (err) {
-    $('view').replaceChildren(empty(err.message));
+    $('view').replaceChildren(err.status === 401 ? signInCard(err.message) : h('div', null, emptyState('⚠️', err.message), h('div', { class: 'center' }, button('Retry', start))));
     return;
   }
   const list = hats(state.me);
   if (!list.length) {
-    $('view').replaceChildren(empty('You are not linked to a school yet. Send your invite code to the bot first.'));
+    $('view').replaceChildren(emptyState('🔗', 'You are not linked to a school yet. Send your invite code to the bot first.'));
     return;
   }
   // Start on whoever the chat is set to (/switch), else the first choice.
