@@ -39,6 +39,16 @@ describe('classes named together', () => {
     expect(await w.rows('SELECT id FROM assignments')).toHaveLength(0);
   });
 
+  it('says which listed class is not theirs, and drafts only for their own', async () => {
+    const w = await new World().setup();
+    await w.join('anita'); // teaches 8B only
+    // What the live model did: it quietly kept 8B.
+    w.model = () => ({ intent: 'create_assignment', confidence: 0.95, class_name: '8B', subject: null, title: 'Poem', instructions: 'Learn the poem', deadline: { type: 'relative', days: 2 }, student_names: [], assignment_number: null });
+    const [card] = await w.say('anita', '8A and 8B: learn the poem');
+    expect(card.text).toContain('Draft for 8B');
+    expect(card.text).toContain('You don’t teach 8A, so there is no draft for it.');
+  });
+
   it('asks, rather than refuses, when the classes come at the end', async () => {
     const { w, say } = await twoSections();
     const reply = await say('learn the poem - 8A and 8B', '8A and 8B');

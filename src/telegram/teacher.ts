@@ -125,27 +125,30 @@ const SEPARATOR = String.raw`\s*(?:\band\b|&|,|\+|\/)\s*`;
 const BOTH = new RegExp(String.raw`${ADDRESSING}(?:both|all)\s+(?:my\s+|the\s+)?(?:sections|classes)\b(?!\s+(?:of|in|from)\b)`, 'i');
 const CLASS_LIST = new RegExp(String.raw`${ADDRESSING}(\d{1,2}\s?[a-z](?:${SEPARATOR}(?:\d{1,2}\s?)?[a-z]\b)+)`, 'i');
 
-/** "8A and 8B: ..." or "both sections", read from the teacher's own words, not from the model. */
-function classesNamedTogether(message: string, classes: TeachingGrant[]): TeachingGrant[] {
-  if (classes.length < 2) return [];
-  if (BOTH.test(message)) return classes;
+/** The classes listed where the teacher addresses a class: "8A and B: …" gives 8A and 8B. */
+function classesListed(message: string): string[] {
   const list = CLASS_LIST.exec(message)?.[1];
   if (!list) return [];
-  let grade = ''; // "8A and B" means 8A and 8B.
-  const listed = list.split(new RegExp(SEPARATOR, 'i')).map((part) => {
+  let grade = '';
+  return list.split(new RegExp(SEPARATOR, 'i')).map((part) => {
     const [, number, letter] = /^(\d{1,2})?\s?([a-z])$/i.exec(part.trim()) ?? [];
     grade = number ?? grade;
     return `${grade}${letter}`.toUpperCase();
   });
-  return classes.filter((c) => listed.includes(classKey(c.className)));
 }
 
 /** `classId` 0 is the "Both" button: every class this teacher has. */
 export async function createFromIntent(ctx: Ctx, intent: TeacherIntent, original: string, key: string, classId?: number) {
   const classes = uniqueClasses(ctx);
-  const several = classId === 0 ? classes : classId || intent.student_names.length ? [] : classesNamedTogether(original, classes);
+  // Which classes are addressed is read from the teacher's own words, not from the model.
+  const listed = classesListed(original);
+  const mine = BOTH.test(original) ? classes : classes.filter((c) => listed.includes(classKey(c.className)));
+  const notMine = listed.filter((key) => !classes.some((c) => classKey(c.className) === key));
+  const several = classId === 0 ? classes : classId || intent.student_names.length || mine.length < 2 ? [] : mine;
   // With several classes the questions below are asked once, then each class gets its own card.
-  let grant = classId ? classes.find((c) => c.classId === classId) : several.length > 1 ? several[0] : undefined;
+  let grant = classId ? classes.find((c) => c.classId === classId)
+    : several.length > 1 ? several[0]
+    : notMine.length && mine.length === 1 ? mine[0] : undefined;
 
   // "8A and 8B" somewhere we did not read it as an address: ask which, rather than refuse.
   const unclearList = !grant && classes.length > 1 && /\band\b|&|,|\+|\/|\bboth\b|\ball\b/i.test(intent.class_name ?? '');
@@ -201,6 +204,7 @@ export async function createFromIntent(ctx: Ctx, intent: TeacherIntent, original
     targetIds = ids;
   }
 
+  let warning = notMine.length ? `⚠️ You don’t teach ${notMine.join(' or ')}, so there is no draft for it.` : undefined;
   for (const g of several.length > 1 ? several : [grant]) {
     // A task is filed under a subject this teacher actually teaches there, whatever the model guessed.
     const theirs = ctx.p.teaching.filter((t) => t.classId === g.classId && t.subject).map((t) => t.subject!);
@@ -216,11 +220,12 @@ export async function createFromIntent(ctx: Ctx, intent: TeacherIntent, original
       targetIds,
       sourceKey: several.length > 1 ? `${key}:${g.classId}` : key,
     });
-    await showDraft(ctx, assignment.id, !!intent.deadline?.said_next);
+    await showDraft(ctx, assignment.id, !!intent.deadline?.said_next, warning);
+    warning = undefined; // said once
   }
 }
 
-export async function showDraft(ctx: Ctx, assignmentId: number, saidNext = false) {
+export async function showDraft(ctx: Ctx, assignmentId: number, saidNext = false, warning?: string) {
   const a = await getAssignment(ctx.db, assignmentId);
   if (!a || a.status !== 'draft') return say(ctx, 'That draft is no longer open.');
   const grant = ctx.p.teaching.find((t) => t.classId === a.class_id)!;
@@ -245,6 +250,7 @@ export async function showDraft(ctx: Ctx, assignmentId: number, saidNext = false
   if (clash.length) {
     lines.push(`⚠️ ${grant.className} already has ${clash.length} other task${clash.length > 1 ? 's' : ''} due that day: ${clash.map((c) => `${c.title}${c.teacher ? ` (${c.teacher})` : ''}`).join(', ')}`);
   }
+  if (warning) lines.push(warning);
   const edit = appUrl(ctx, `assignment=${a.id}`);
   const buttons: Button[][] = [
     [{ text: '✅ Send to students', data: `pub:${a.id}` }, { text: '✖ Discard', data: `disc:${a.id}` }],

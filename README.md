@@ -233,7 +233,7 @@ others were not.
 
 | Step | Model | Code |
 |---|---|---|
-| Teacher message | Intent, title, instructions, what was *said* about the deadline, names, which open task | Picks the class (only theirs; each one when the teacher addresses both, as in "8A and 8B: …"), calculates the date, matches names to the roster, shows a draft to confirm |
+| Teacher message | Intent, title, instructions, what was *said* about the deadline, names, which open task | Picks the class (only theirs; each one when the teacher addresses both, as in "8A and 8B: …", and says if a listed class is not theirs), calculates the date, matches names to the roster, shows a draft to confirm |
 | Student message | One of eleven intents, which task, a short note | Acts only at confidence 0.6 or more; otherwise offers buttons. Applies state rules |
 | Reminder | One line of wording with `{name}` | Decides who and when. Rejects wording with dates or times; falls back to a fixed line |
 | Morning briefing | A short introduction | Builds the list. Rejects an introduction that names someone not on it |
