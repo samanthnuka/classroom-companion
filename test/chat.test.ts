@@ -216,6 +216,20 @@ describe('messages the live model reads wrongly', () => {
     expect(await w.rows('SELECT id FROM work WHERE flag IS NOT NULL')).toHaveLength(0);
     expect(await w.rows("SELECT id FROM work w WHERE status = 'acknowledged' AND student_id IN (SELECT id FROM students WHERE name = 'Aarav Sharma')")).toHaveLength(1);
   });
+
+  it('passes a request for more time to the teacher without reading the task back', async () => {
+    const w = await twoTasks();
+    let item: number | null = 2;
+    w.model = (system, user) => (system.startsWith('You classify one message')
+      ? { intent: 'unclear', item, note: 'asks to hand it in on Tuesday', confidence: 0.3 } : fakeModel(system, user));
+    const passed = /I've passed that to Anita Rao\. "Lab report" is still due/;
+    expect(text(await w.say('aarav', 'sorry mam I was sick, can I submit on Tuesday?'))).toMatch(passed);
+    expect(await w.rows("SELECT id FROM work WHERE flag = 'question'")).toHaveLength(1);
+
+    item = null; // it cannot tell which task, so the student taps one
+    expect(text(await w.say('aarav', 'can you extend the deadline please'))).toBe('Which task is this about?');
+    expect(text(await w.press('aarav', 'Lab report'))).toMatch(passed);
+  });
 });
 
 describe('a teacher who also coordinates', () => {

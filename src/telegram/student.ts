@@ -12,7 +12,7 @@ import { CONFIDENCE_FLOOR, interpretStudent, type StudentIntent } from '../llm/u
 import { transcribe } from '../llm/client';
 import { studentButtons, openApp } from '../messaging/render';
 import { downloadFile, type Button } from './api';
-import { asksForList, asksOnlyWhenDue } from './phrases';
+import { asksForList, asksForTime, asksOnlyWhenDue } from './phrases';
 import { clearState, peekState, say, setState, sourceKey, takeState, type Ctx, type Incoming, type IncomingFile } from './context';
 
 export interface OpenWork {
@@ -131,12 +131,15 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
 
   const res = await readMessage(ctx, student, open, text);
   const read = res.ok ? res.data : null;
-  if (asked && (!read || read.confidence < CONFIDENCE_FLOOR || read.intent === 'unclear' || read.intent === 'answer')) {
+  // Asking for more time is the teacher's call, whatever the model reads into the message.
+  const forTime = asksForTime(text);
+  const meant: StudentIntent['intent'] = forTime ? 'question' : read?.intent ?? 'unclear';
+  if (asked && !forTime && (!read || read.confidence < CONFIDENCE_FLOOR || meant === 'unclear' || meant === 'answer')) {
     return submit(ctx, target!, m.file, text, sourceKey(ctx, m.messageId));
   }
   const named = read?.item ? open[read.item - 1] : undefined;
   if (!replied && named) target = named;
-  const vague = !read || read.confidence < CONFIDENCE_FLOOR || read.intent === 'unclear';
+  const vague = !forTime && (!read || read.confidence < CONFIDENCE_FLOOR || meant === 'unclear');
 
   // Photos are waiting for a task, and this is typed or said instead of tapping one.
   const held = state?.state === 'pending' && state.data.studentId === student.studentId && !state.data.workId
@@ -144,15 +147,15 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
   if (held) {
     // "chapter 3 one" answers "which task?", even when the model reads it as a question.
     const justTheName = text.split(/\s+/).length <= 6 && !ASKS.test(text);
-    if (named && (justTheName || vague || read.intent === 'answer' || read.intent === 'says_done')) {
+    if (named && (justTheName || vague || meant === 'answer' || meant === 'says_done')) {
       if (await takeState(ctx, 'pending')) return submitAll(ctx, named, held);
     }
-    if (vague || (!named && ['answer', 'says_done', 'acknowledge', 'progress', 'cannot_upload'].includes(read.intent))) {
+    if (vague || (!named && ['answer', 'says_done', 'acknowledge', 'progress', 'cannot_upload'].includes(meant))) {
       return say(ctx, 'Which task are your files for? Tap one.', pickButtons(open));
     }
   }
   // Photos sent a moment ago go with "I'm stuck" or a question about them.
-  const pages = held && (read?.intent === 'blocked' || read?.intent === 'question') ? held : undefined;
+  const pages = held && (meant === 'blocked' || meant === 'question') ? held : undefined;
   const shown = pages?.[pages.length - 1];
   const file = shown?.file ?? m.file;
 
@@ -162,25 +165,25 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
     await hold('pending', pending);
     return say(ctx, res.ok ? "I'm not sure I got that. What do you mean?" : "I can't read messages properly right now, but I've kept it. What is it about?", intentButtons);
   }
-  if (read.intent === 'chitchat') {
+  if (meant === 'chitchat') {
     const left = open.filter((w) => w.status !== 'submitted').length;
     return say(ctx, left ? `👋 You have ${left} open task(s). Tell me if you're stuck, or send your work here.` : NOTHING_PENDING, [openApp(ctx.publicUrl)]);
   }
-  if (read.intent === 'my_work') return studentToday(ctx, student);
-  if (read.intent === 'not_received') return resend(ctx, student, open);
+  if (meant === 'my_work') return studentToday(ctx, student);
+  if (meant === 'not_received') return resend(ctx, student, open);
   // "Half done" or "done sir" is about work still to be handed in, not what is already with the teacher.
   const todo = open.filter((w) => w.status !== 'submitted');
   let choices = open;
-  if (!target && ABOUT_TODO.includes(read.intent)) {
-    if (!todo.length && read.intent !== 'blocked') return say(ctx, NOTHING_PENDING, [openApp(ctx.publicUrl)]);
+  if (!target && ABOUT_TODO.includes(meant)) {
+    if (!todo.length && meant !== 'blocked') return say(ctx, NOTHING_PENDING, [openApp(ctx.publicUrl)]);
     if (todo.length === 1) target = todo[0];
     else if (todo.length) choices = todo;
   }
   if (!target) {
-    await hold('pending', { ...pending, intent: read.intent });
+    await hold('pending', { ...pending, intent: meant });
     return say(ctx, 'Which task is this about?', pickButtons(choices));
   }
-  return applyIntent(ctx, student, target, read.intent, read.note ?? text.slice(0, 160), text, file, pending.key, !!asked, pages);
+  return applyIntent(ctx, student, target, meant, read?.note ?? text.slice(0, 160), text, file, pending.key, !!asked, pages);
 }
 
 // Words that say nothing about which task is meant.
@@ -271,6 +274,7 @@ async function applyIntent(
     }
     case 'question':
       await raiseFlag(ctx.db, w.id, 'question', note, me);
+      if (asksForTime(text)) return say(ctx, `I've passed that to ${teacher(w)}. "${w.title}" is still due ${due} unless they change it.`, more);
       return say(ctx, `Here is what was set for "${w.title}":\n\n${w.instructions}\n\n⏰ Due ${due}\n\nI've also passed your question to ${teacher(w)}.`, more);
     case 'says_done':
       await reportProgress(ctx.db, w.id, me, note);

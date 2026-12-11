@@ -33,3 +33,9 @@ const ALSO_ASKS = /\b(which|how|why|where|pages?|lines?|questions?|q\s?\d+|late|
 
 /** "When do we submit?": the due date answers it, so the teacher is not asked. */
 export const asksOnlyWhenDue = (text: string): boolean => WHEN_DUE.test(text) && !ALSO_ASKS.test(text);
+
+const MORE_TIME = /\b(?:extension|extend|more\s+time|(?:submit|give|send|hand(?:\s+it)?\s+in)\b[^.?!]*\b(?:later|late|tomorrow|next\s+week|after|monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b/i;
+const REQUEST = /\?\s*$|^\s*(?:(?:sorry|please|pls|mam|ma['’]?am|sir|miss)\b[\s,.]*)*(?:can|may|could|shall)\b|\b(?:please|pls)\b/i;
+
+/** "Can I submit on Tuesday?": a request for the teacher. Saying "I will submit tomorrow" is not. */
+export const asksForTime = (text: string): boolean => MORE_TIME.test(text) && REQUEST.test(text);
