@@ -246,6 +246,8 @@ moving the date later cannot leave the instructions saying otherwise.
   the model over HTTP, so it needs `LLM_API_KEY`; it does not go through the `AI` binding.
 - In the running app (with `DEMO_MODE` on), coordinator → Health → **Check language understanding**
   runs the same 30 messages against whatever model is live, including Cloudflare's built-in one.
+  On `gpt-oss-120b` (11 December 2026) it scored 26 of 30, then 28 and 30 after the misses were
+  fixed. Model output varies, so a later run can differ.
 - As the product grows: add every real misread (with consent, names removed) to the golden set, and
   run it on every prompt or model change.
 
@@ -381,8 +383,8 @@ feed the Activity tab. Names and message text stay in the database and are not p
   deployment needs paging per school or a queue.
 - Morning briefings go out two a minute between 7 and 10 am, so about 360 teachers fit.
 - No schema migrations: tables are created if missing, never altered.
-- The golden set is small and written for this project, not collected from the school. It has not
-  yet been run against a real model.
+- The golden set is small and written for this project, not collected from the school. Fixes were
+  tuned against it, so its score overstates how well new messages will be read.
 - The setup page is protected only by a long secret, with no rate limit.
 - A Telegram update is marked as seen before it is handled, so if the Worker dies part-way it is not
   replayed; the person sends it again.
