@@ -73,7 +73,8 @@ export async function runCase(env: Env, c: GoldenCase, who: { actorUserId: numbe
     ? await interpretTeacher(env, {
         message: c.message,
         classes: c.classes ?? ['8B (Maths)'],
-        nowLocal: formatWhen(NOW, TZ),
+        now: NOW,
+        tz: TZ,
         open: c.open === false ? [] : golden.open_assignments,
         ...who,
       })

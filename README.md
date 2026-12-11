@@ -232,7 +232,9 @@ How bad output is contained:
 anything else is sent as a download and cannot run in it.
 
 **Defaults the code applies:** a day with no time means 8:00 pm; "evening" is 6:00 pm; "Friday"
-said on a Friday means next week; "next Friday" offers a one-tap "I meant a week later".
+said on a Friday means next week; "next Friday" offers a one-tap "I meant a week later". The live
+model has missed typed words, so code reads three of them from the message itself: "next", a part of
+the day ("tomorrow evening"), and today's own day name ("due Monday", said on a Monday, is next week).
 
 ### Testing the language understanding
 

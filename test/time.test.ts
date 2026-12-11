@@ -1,6 +1,7 @@
 // Relative deadlines are worked out by code, in the school's timezone.
 import { describe, expect, it } from 'vitest';
 import { formatWhen, inQuietHours, quietEndsAt, resolveDeadline, type DeadlineSpec } from '../src/lib/time';
+import { groundDeadline } from '../src/llm/understand';
 
 const at = (iso: string) => new Date(`${iso}+05:30`);
 const due = (spec: DeadlineSpec, now: string) => {
@@ -24,6 +25,31 @@ describe('resolveDeadline', () => {
     ['no day given', { type: 'none' }, MON, 'missing'],
   ] as [string, DeadlineSpec, string, string][])('%s', (_name, spec, now, expected) => {
     expect(due(spec, now)).toBe(expected);
+  });
+});
+
+// Misreadings seen from the live model, with the words that were typed.
+describe('what the teacher typed beats the model', () => {
+  const read = (message: string, spec: DeadlineSpec) => {
+    const out = groundDeadline(message, spec as any, at(MON), 'Asia/Kolkata')!;
+    const r = resolveDeadline(out as DeadlineSpec, at(MON), 'Asia/Kolkata');
+    return { due: r.ok ? formatWhen(r.dueAt, 'Asia/Kolkata') : r.reason, saidNext: !!out.said_next };
+  };
+
+  it('does not read "Monday", said on a Monday, as today', () => {
+    const change = 'Change of plan, lab report is due Monday not Friday.';
+    expect(read(change, { type: 'relative', days: 0 }).due).toBe('Mon 21 Dec, 8:00 pm');
+    expect(read('lab report due mon', { type: 'date', day: 14, month: 12 }).due).toBe('Mon 21 Dec, 8:00 pm');
+  });
+
+  it('keeps "today" as today, even with the day named', () => {
+    expect(read('submit today, Monday test', { type: 'relative', days: 0 }).due).toBe('Mon 14 Dec, 8:00 pm');
+    expect(read('finish it before you leave', { type: 'relative', days: 0 }).due).toBe('Mon 14 Dec, 8:00 pm');
+  });
+
+  it('keeps "evening" and "next"', () => {
+    expect(read('revise chapter 3 for a test tomorrow evening', { type: 'relative', days: 1 }).due).toBe('Tue 15 Dec, 6:00 pm');
+    expect(read('lab report due next Friday', { type: 'weekday', weekday: 'fri' })).toEqual({ due: 'Fri 18 Dec, 8:00 pm', saidNext: true });
   });
 });
 

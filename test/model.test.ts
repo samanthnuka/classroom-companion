@@ -103,6 +103,13 @@ describe('bad model output', () => {
     expect(w.modelCalls[0].user).not.toContain('Sharma');
   });
 
+  it('drafts for next Monday when the model reads "Monday", said on a Monday, as today', async () => {
+    const w = await classroom();
+    w.model = () => ({ intent: 'create_assignment', confidence: 0.95, title: 'Lab report', instructions: 'Write it up.', deadline: { type: 'relative', days: 0 } });
+    const reply = await w.say('anita', '8B: lab report due Monday');
+    expect(reply[0].text).toContain('Due Mon 21 Dec, 8:00 pm');
+  });
+
   it('refuses to post to a class the teacher does not teach, whatever the model says', async () => {
     const w = await classroom();
     w.model = () => ({

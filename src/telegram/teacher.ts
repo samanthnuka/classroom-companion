@@ -87,7 +87,8 @@ export async function handleTeacher(ctx: Ctx, m: Incoming) {
   const res = await interpretTeacher(ctx.env, {
     message: original,
     classes: ctx.p.teaching.map((t) => `${t.className}${t.subject ? ` (${t.subject})` : ''}`),
-    nowLocal: formatWhen(ctx.now, tz),
+    now: ctx.now,
+    tz,
     open: open.map((a, i) => ({ n: i + 1, className: a.class_name, title: a.title, due: formatWhen(a.due_at, tz), instructions: a.instructions })),
     actorUserId: ctx.p.user.id,
     schoolId: classes[0].schoolId,
