@@ -263,12 +263,12 @@ moving the date later cannot leave the instructions saying otherwise.
 ### Testing the language understanding
 
 - `npm test` uses a scripted model, including broken, hostile and low-confidence replies.
-- `npm run eval` scores the **real** model on [evals/cases.json](evals/cases.json) (30 messages in
+- `npm run eval` scores the **real** model on [evals/cases.json](evals/cases.json) (35 messages in
   English and mixed Hindi/Telugu, including the pilot pack's examples) and fails below 85%. It calls
   the model over HTTP, so it needs `LLM_API_KEY`; it does not go through the `AI` binding.
 - In the running app (with `DEMO_MODE` on), coordinator → Health → **Check language understanding**
-  runs the same 30 messages against whatever model is live, including Cloudflare's built-in one.
-  On `gpt-oss-120b` (11 December 2026) it scored 26 of 30, then 28 and 30 after the misses were
+  runs the same 35 messages against whatever model is live, including Cloudflare's built-in one.
+  On `gpt-oss-120b` (11 December 2026) it scored 26 of the first 30, then 28 and 30 after the misses were
   fixed. Model output varies, so a later run can differ.
 - As the product grows: add every real misread (with consent, names removed) to the golden set, and
   run it on every prompt or model change.
