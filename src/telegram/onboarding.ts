@@ -95,8 +95,19 @@ export async function help(ctx: Ctx) {
 /** One Telegram account can be a teacher AND a coordinator, or hold two siblings. */
 export async function showSwitch(ctx: Ctx) {
   const current = persona(ctx.p);
+  const all = await loadPrincipal(ctx.db, ctx.p.user); // not narrowed to the teacher chosen now
   const options: Button[][] = [];
-  if (isStaff(ctx.p)) options.push([{ text: `${current.type === 'staff' ? '● ' : ''}Teacher / coordinator`, data: 'sw:staff' }]);
+  const staffNow = current.type === 'staff';
+  if (isStaff(all)) options.push([{ text: `${staffNow && !ctx.p.only ? '● ' : ''}Teacher / coordinator`, data: 'sw:staff' }]);
+  const teachers = [...new Set(all.teaching.map((t) => t.displayName))];
+  if (teachers.length > 1) {
+    for (const name of teachers) {
+      const theirs = all.teaching.filter((t) => t.displayName === name);
+      const what = [...new Set(theirs.map((t) => t.subject).filter(Boolean))].join(', ');
+      const where = theirs.map((t) => t.className).join(' + ');
+      options.push([{ text: `${staffNow && ctx.p.only === name ? '● ' : ''}Only ${name} (${[what, where].filter(Boolean).join(' · ')})`, data: `sw:@${name}`.slice(0, 64) }]);
+    }
+  }
   for (const s of ctx.p.students) {
     const on = current.type === 'student' && current.student.studentId === s.studentId;
     options.push([{ text: `${on ? '● ' : ''}Student: ${s.name} (${s.className ?? 'no class'})`, data: `sw:${s.studentId}` }]);
@@ -106,12 +117,15 @@ export async function showSwitch(ctx: Ctx) {
 }
 
 export async function switchTo(ctx: Ctx, target: string) {
-  const value = target === 'staff' && isStaff(ctx.p) ? 'staff'
-    : ctx.p.students.some((s) => String(s.studentId) === target) ? `student:${target}`
+  const all = await loadPrincipal(ctx.db, ctx.p.user);
+  const teacher = target.startsWith('@') ? all.teaching.find((t) => `@${t.displayName}`.slice(0, 61) === target)?.displayName : undefined;
+  const value = teacher ? `teacher:${teacher}`
+    : target === 'staff' && isStaff(all) ? 'staff'
+    : all.students.some((s) => String(s.studentId) === target) ? `student:${target}`
     : null;
   if (!value) return say(ctx, 'That role is not on this account.');
   await run(ctx.db, `UPDATE users SET acting_as = ? WHERE id = ?`, value, ctx.p.user.id);
   const user = (await one<any>(ctx.db, 'SELECT * FROM users WHERE id = ?', ctx.p.user.id))!;
   const next = persona(await loadPrincipal(ctx.db, user));
-  return say(ctx, next.type === 'student' ? `Now chatting as ${next.student.name}.` : 'Now chatting as teacher / coordinator.');
+  return say(ctx, next.type === 'student' ? `Now chatting as ${next.student.name}.` : teacher ? `Now chatting as ${teacher} only.` : 'Now chatting as teacher / coordinator.');
 }

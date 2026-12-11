@@ -10,6 +10,8 @@ export interface Ctx {
   chatId: number;
   publicUrl: string | null;
   now: Date;
+  /** The message whose button was tapped. */
+  tapped?: number;
 }
 
 export interface IncomingFile {

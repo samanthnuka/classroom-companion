@@ -3,7 +3,7 @@
 import type { Env } from '../env';
 import { getSetting, nowIso, one, run } from '../lib/db';
 import { log, record } from '../lib/log';
-import { AccessDenied, loadPrincipal, ownsStudent, persona, requireTeacherWork, type UserRow } from '../domain/access';
+import { AccessDenied, asChosen, loadPrincipal, ownsStudent, persona, requireTeacherWork, type UserRow } from '../domain/access';
 import { normaliseCode } from '../domain/onboarding';
 import { flushOutbox } from '../messaging/outbox';
 import { openApp } from '../messaging/render';
@@ -82,7 +82,7 @@ export async function handleUpdate(env: Env, update: TgUpdate, now: Date = new D
   }
 
   const user = await upsertUser(db, from, chat.id);
-  const ctx: Ctx = { env, db, p: await loadPrincipal(db, user), chatId: chat.id, publicUrl: await getSetting(db, 'public_url'), now };
+  const ctx: Ctx = { env, db, p: asChosen(await loadPrincipal(db, user)), chatId: chat.id, publicUrl: await getSetting(db, 'public_url'), now, tapped: callback?.message?.message_id };
 
   try {
     if (callback) {

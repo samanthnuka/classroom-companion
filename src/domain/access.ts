@@ -46,6 +46,15 @@ export interface Principal {
   coordinatorOf: CoordinatorGrant[];
   teaching: TeachingGrant[];
   students: StudentProfile[];
+  /** Set while an account holding several teachers is chatting as one of them. */
+  only?: string;
+}
+
+/** `/switch` can narrow the chat to one of the teachers on this account. */
+export function asChosen(p: Principal): Principal {
+  const name = p.user.acting_as?.startsWith('teacher:') ? p.user.acting_as.slice(8) : null;
+  const teaching = name ? p.teaching.filter((t) => t.displayName === name) : [];
+  return teaching.length ? { ...p, teaching, coordinatorOf: [], only: name! } : p;
 }
 
 export async function loadPrincipal(db: D1Database, user: UserRow): Promise<Principal> {
@@ -163,15 +172,16 @@ export async function requireCoordinator(db: D1Database, p: Principal, schoolId:
  */
 export const manages = (p: Principal, a: { class_id: number; teacher_id: number; subject: string | null }) =>
   p.teaching.some((t) => t.classId === a.class_id &&
-    (a.teacher_id === p.user.id || (!!t.subject && !!a.subject && t.subject.toLowerCase() === a.subject.toLowerCase())));
+    // While chatting as one teacher, "set by this account" is not enough: it set the others' too.
+    ((a.teacher_id === p.user.id && (!p.only || !a.subject)) || (!!t.subject && !!a.subject && t.subject.toLowerCase() === a.subject.toLowerCase())));
 
 /** The same rule as a SQL condition on an `assignments a` join, for lists. */
 export function managedFilter(p: Principal): { sql: string; params: unknown[] } {
   const ids = teachingClassIds(p);
   return {
-    sql: `(a.class_id IN (${marks(ids.length)}) AND (a.teacher_id = ? OR EXISTS (SELECT 1 FROM staff g
-            WHERE g.user_id = ? AND g.class_id = a.class_id AND g.role = 'teacher' AND lower(g.subject) = lower(a.subject))))`,
-    params: [...ids, p.user.id, p.user.id],
+    sql: `(a.class_id IN (${marks(ids.length)}) AND ((a.teacher_id = ?${p.only ? ' AND a.subject IS NULL' : ''}) OR EXISTS (SELECT 1 FROM staff g
+            WHERE g.user_id = ? AND g.class_id = a.class_id AND g.role = 'teacher' AND lower(g.subject) = lower(a.subject)${p.only ? ' AND g.display_name = ?' : ''})))`,
+    params: [...ids, p.user.id, p.user.id, ...(p.only ? [p.only] : [])],
   };
 }
 

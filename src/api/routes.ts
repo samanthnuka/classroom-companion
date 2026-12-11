@@ -8,7 +8,7 @@ import { getSetting, many, marks, nowIso, one, run } from '../lib/db';
 import { log, record } from '../lib/log';
 import { formatWhen, fromLocalInput, inQuietHours, toLocalInput } from '../lib/time';
 import {
-  AccessDenied, deny, loadPrincipal, ownsStudent, requireClassManager, requireCoordinator, requireOwnWork,
+  AccessDenied, asChosen, deny, loadPrincipal, ownsStudent, requireClassManager, requireCoordinator, requireOwnWork,
   requireTeacherAssignment, requireTeacherClass, requireTeacherWork, managedFilter, manages, teachingClassIds, coordinates,
   type Principal, type UserRow,
 } from '../domain/access';
@@ -39,7 +39,7 @@ api.use('*', async (c, next) => {
   await run(c.env.DB, `INSERT OR IGNORE INTO users (tg_id, chat_id, tg_name, tg_username, created_at) VALUES (?,?,?,?,?)`,
     tgUser.id, tgUser.id, name, tgUser.username ?? null, nowIso());
   const user = (await one<UserRow>(c.env.DB, 'SELECT * FROM users WHERE tg_id = ?', tgUser.id))!;
-  c.set('p', await loadPrincipal(c.env.DB, user));
+  c.set('p', asChosen(await loadPrincipal(c.env.DB, user)));
   await next();
   if (c.req.method !== 'GET') await flushOutbox(c.env);
 });
