@@ -202,9 +202,14 @@ async function submit(ctx: Ctx, w: OpenWork, file: IncomingFile | undefined, tex
 
 /** "My son says he never got it. Please send again." */
 export async function resend(ctx: Ctx, student: StudentProfile, open: OpenWork[]) {
-  const todo = open.filter((w) => w.status !== 'submitted').slice(0, 5);
+  const pending = open.filter((w) => w.status !== 'submitted');
+  const todo = pending.slice(0, 5);
   if (!todo.length) return say(ctx, 'Nothing is pending — you have submitted everything. 🎉');
-  await say(ctx, `Here ${todo.length === 1 ? 'it is' : 'they are'} again:`);
+  if (pending.length > todo.length) {
+    await say(ctx, `Here are the ${todo.length} due soonest. ${pending.length - todo.length} more ${pending.length - todo.length === 1 ? 'is' : 'are'} in the app.`, [openApp(ctx.publicUrl, 'See all')]);
+  } else {
+    await say(ctx, `Here ${todo.length === 1 ? 'it is' : 'they are'} again:`);
+  }
   for (const w of todo) {
     // Stays visible in the teacher's list until the student responds to the resend.
     await raiseFlag(ctx.db, w.id, 'not_received', 'Asked to be sent it again (resent)', ctx.p.user.id);

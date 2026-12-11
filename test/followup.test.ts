@@ -152,3 +152,13 @@ describe('quiet hours', () => {
     expect(morning[0]).toContain('new Maths homework');
   });
 });
+
+describe('"I never got it"', () => {
+  it('sends the soonest five again and says how many more there are', async () => {
+    const w = await classroom(); // one task already
+    for (let i = 2; i <= 7; i++) { await w.say('anita', TASK); await w.press('anita', 'Send to students'); }
+    const reply = await w.say('aarav', 'My son says he never got the assignment. Please send again.');
+    expect(reply[0].text).toContain('5 due soonest. 2 more are in the app');
+    expect(reply).toHaveLength(6);
+  });
+});
