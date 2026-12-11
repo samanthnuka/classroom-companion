@@ -477,9 +477,9 @@ function taskMeant<T extends { class_name: string; title: string }>(ctx: Ctx, me
   const classes = classesSaid(ctx, message).map((c) => c.className);
   let choices = mentioned.length ? mentioned : open;
   if (classes.length === 1) choices = choices.filter((a) => a.class_name === classes[0]);
-  if (new Set(choices.map((a) => a.class_name)).size > 1) return { target: undefined, choices };
-  const best = Math.max(0, ...choices.map(score));
-  const top = choices.filter((a) => score(a) === best);
+  // The closest matches of each section, so "the poem" does not also offer every "read" task.
+  const top = choices.filter((a) => score(a) === Math.max(...choices.filter((b) => b.class_name === a.class_name).map(score)));
+  if (new Set(top.map((a) => a.class_name)).size > 1) return { target: undefined, choices: top };
   const target = top.length === 1 ? top[0] : guess && top.includes(guess) ? guess : undefined;
   return { target, choices: top };
 }

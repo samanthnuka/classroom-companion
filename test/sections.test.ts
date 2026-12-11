@@ -114,8 +114,12 @@ describe('a teacher of both sections', () => {
     );
     expect(other).toEqual([]); // nobody holds the other section's task
 
+    // A task that shares only one word is not offered beside the closer matches.
+    await w.say('staff', '8B: learn new words');
+    await w.press('staff', 'Send to students');
+
     // No section said: the model's guess is not enough.
-    const [ask] = await w.say('staff', 'move the poem to Sunday');
+    const [ask] = await w.say('staff', 'move the learn poem task to Sunday');
     expect(ask.text).toBe('Which task do you mean?');
     expect(labels(ask)).toEqual(['8A: Learn the poem', '8B: Learn the poem']);
 
