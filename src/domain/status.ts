@@ -48,7 +48,7 @@ export const TRANSITIONS: Record<Action, { from: readonly WorkStatus[]; to: Work
   submit: { from: [...OPEN_STATUSES, 'submitted'], to: 'submitted' },
   request_revision: { from: ['submitted', 'completed'], to: 'needs_revision' },
   complete: { from: [...OPEN_STATUSES, 'submitted'], to: 'completed' },
-  // The student left the class, or the school paused them: work still owed is no longer owed.
+  // The student left the class, was made inactive or was transferred: work still owed is no longer owed.
   excuse: { from: OPEN_STATUSES, to: 'excused' },
   // Back in the class while it is still open: the work is theirs again, from the start.
   restore: { from: ['excused'], to: 'assigned' },

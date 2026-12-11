@@ -53,8 +53,9 @@ export async function transition(db: D1Database, workId: number, action: Action,
 }
 
 /**
- * A student who leaves a class or is paused no longer owes what is still open (`excuse` in the
- * state model): one bulk, compare-and-set change, so it is the same for a class of 3 and of 60.
+ * A student who leaves a class, is made inactive or is transferred no longer owes what is still
+ * open (`excuse` in the state model): one bulk, compare-and-set change, so it is the same for a
+ * class of 3 and of 60.
  * Messages about that work still waiting to go out are dropped. `classId` limits it to one class.
  */
 export async function excuseOpenWork(db: D1Database, studentId: number, classId?: number): Promise<number> {
@@ -80,18 +81,31 @@ export async function excuseOpenWork(db: D1Database, studentId: number, classId?
 
 /**
  * Back in a class (made active again, or moved back): work that was excused while they were away and
- * is still open there is theirs again. Work that fell due meanwhile stays excused.
+ * is still open there is theirs again, and the new-task message that was dropped for it goes out
+ * after all. Work that fell due meanwhile stays excused.
  */
 export async function restoreExcusedWork(db: D1Database, studentId: number): Promise<number> {
   const t = TRANSITIONS.restore;
   const now = nowIso();
-  return run(
+  const back = await many<{ id: number; assignment_id: number; school_id: number; class_id: number }>(
     db,
-    `UPDATE work SET status = ?, updated_at = ? WHERE student_id = ? AND status IN (${marks(t.from.length)})
-        AND assignment_id IN (SELECT a.id FROM assignments a JOIN enrolments e ON e.class_id = a.class_id AND e.active = 1 AND e.student_id = ?
-                               WHERE a.status = 'published' AND a.due_at > ?)`,
-    t.to, now, studentId, ...t.from, studentId, now,
+    `SELECT w.id, a.id AS assignment_id, a.school_id, a.class_id FROM work w
+       JOIN assignments a ON a.id = w.assignment_id
+       JOIN enrolments e ON e.class_id = a.class_id AND e.active = 1 AND e.student_id = w.student_id
+      WHERE w.student_id = ? AND w.status IN (${marks(t.from.length)}) AND a.status = 'published' AND a.due_at > ?`,
+    studentId, ...t.from, now,
   );
+  if (!back.length) return 0;
+  const ids = back.map((w) => w.id);
+  await db.batch([
+    db.prepare(`UPDATE work SET status = ?, updated_at = ? WHERE id IN (${marks(ids.length)}) AND status IN (${marks(t.from.length)})`)
+      .bind(t.to, now, ...ids, ...t.from),
+    // Only the new-task message comes back. A stale alert or reminder about it would be wrong.
+    db.prepare(`UPDATE outbox SET status = 'pending', last_error = NULL, attempts = 0 WHERE work_id IN (${marks(ids.length)}) AND kind = 'assignment' AND status = 'skipped' AND last_error = 'work excused'`)
+      .bind(...ids),
+    ...back.map((w) => eventStatement(db, { type: 'work_restored', schoolId: w.school_id, classId: w.class_id, assignmentId: w.assignment_id, studentId, detail: null })),
+  ]);
+  return back.length;
 }
 
 /** Any interaction from the student is our only honest evidence that they saw it. */

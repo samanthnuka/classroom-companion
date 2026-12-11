@@ -149,11 +149,37 @@ family phone can hold two siblings, and one adult can be a teacher and a coordin
 | Another subject's task in a shared class | | title and teacher only, in the same-day warning | |
 | Class roster and invite codes | | own classes | own school |
 | Student work and submitted files | own | tasks they manage | never |
-| Class counts, teachers, moves, quiet hours | | | own school |
+| Class counts, teachers, quiet hours | | | own school |
+| Add, move, make inactive, transfer or delete students; add, replace, make inactive or delete teachers; approve cover | | | own school |
 
 All of this is enforced in [src/domain/access.ts](src/domain/access.ts), on the server, for both
 the API and every bot button. "Not yours" and "does not exist" return the same answer, and each
 refusal is logged as `access_denied`.
+
+### What the coordinator can change
+
+Meera does this under **People** in the app. There is no "pause": a student is active, inactive or
+transferred, and a teacher is active or inactive.
+
+| Who | Action | What happens |
+|---|---|---|
+| Student | **Add** | She chooses the section (8A or 8B) while making the code. |
+| Student | **Move** | To the other section. Work still owed in the old one is closed; they get the new section's work. |
+| Student | **Make inactive**, **Make active** | Owes no work and gets no messages, and the bot says the account is not active. Nothing is deleted. Making them active again re-opens what is still due and brings in what they missed. |
+| Student | **Transferred** | A transfer certificate (TC) was given: a date and an optional TC number or note. Like inactive, and the invite code stops working. The record stays. **Re-admit** brings them back with a fresh code. |
+| Student | **Delete** | Erases the student and all their work, answers and messages. For a record made by mistake. Needs a second tap. |
+| Teacher | **Add** | Name, subject and sections. One invite code per section. |
+| Teacher | **Replace** | The old teacher loses access at once. The new name gets a code per section and takes over the tasks. |
+| Teacher | **Make inactive**, **Make active** | Loses access without being deleted. Tasks and history stay. |
+| Teacher | **Delete** | Removes the teacher. What they set stays with the subject. |
+
+**A subject with no teacher.** A student's question or "I'm stuck" goes to whoever teaches that
+subject in that section now. If nobody does, it is not sent to anyone. It waits (up to 3 days), and
+Meera gets one short notice a day with no student names. She can **approve a teacher of the same
+subject from the other section to cover**, or add a new teacher. Nothing goes to a covering teacher
+until she approves. Waiting alerts then go out, and the cover ends by itself when a teacher of that
+subject joins or comes back. A covering teacher then teaches the subject in both sections, so the
+Both button appears for them.
 
 ## Identity model
 
@@ -212,7 +238,7 @@ stateDiagram-v2
   needs_revision --> submitted: sends again
   assigned --> completed: received in class
   assigned --> cancelled: task cancelled
-  assigned --> excused: moved class
+  assigned --> excused: moved, made inactive or transferred
 ```
 
 The diagram shows the usual paths; the exact rules are the table in
@@ -220,7 +246,8 @@ The diagram shows the usual paths; the exact rules are the table in
 
 - **Overdue is not stored.** It is "still open and past the due time", so it can never be stale.
 - **Draft and cancelled belong to the assignment**; a cancellation then closes the open work.
-- **`excused` was added** for a student who changes class before finishing.
+- **`excused` was added** for a student who changes class, is made inactive or is transferred before
+  finishing. Making them active again puts work that is still due back to `assigned`.
 - **Flags** (asked a question, cannot send it, asked for it again) sit beside the status, because
   they do not change how far the work has got.
 
@@ -361,7 +388,7 @@ To put it online see [docs/DEPLOY.md](docs/DEPLOY.md).
 | Back up | `npx wrangler d1 export classroom-companion --remote --output=backup.sql` |
 | Bot does not answer | `/setup` → Reconnect the bot |
 | Messages not understood | Look for `model_failure` (daily AI allowance used up, or a wrong key). `/setup` → Reconnect also tests the model. Buttons and the form keep working |
-| Nothing arrives at night | Quiet hours: coordinator → Invites & settings |
+| Nothing arrives at night | Quiet hours: coordinator → People → Settings |
 | Rotate the bot token | `/revoke` in BotFather, update the secret, `/setup` → Reconnect |
 
 ## Test accounts
@@ -444,8 +471,11 @@ feed the Activity tab. Names and message text stay in the database and are not p
 - A Telegram update is marked as seen before it is handled, so if the Worker dies part-way it is not
   replayed; the person sends it again.
 - A photo or file with no caption is taken as the finished work when only one task is open.
-- No data retention or deletion policy yet. For real students (13 to 14) that needs parental
-  consent and a decision on what the model provider may receive.
+- No automatic retention rule. The coordinator can delete a student for good, but nothing is deleted
+  on a schedule. For real students (13 to 14) that needs parental consent and a decision on what
+  the model provider may receive.
+- A subject with no teacher holds its alerts until the coordinator approves a cover or a teacher
+  joins. It never picks a covering teacher by itself.
 
 **Production next:** a queue for sending, migrations, per-school settings and onboarding import,
 names replaced before model calls, alerting on `model_failure` and `send_failed`, retention rules.

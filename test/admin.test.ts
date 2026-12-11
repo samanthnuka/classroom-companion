@@ -233,6 +233,22 @@ describe('making a student inactive, and active again', () => {
     expect(w.inbox('diya').filter((m) => m.text.includes('Fractions'))).toEqual([]);
   });
 
+  it('sends the task message they missed once they are active again', async () => {
+    const w = await school();
+    await w.join('diya');
+    vi.setSystemTime(new Date('2026-12-14T23:00:00+05:30')); // quiet hours: the new-task message is held
+    await task(w, 'anita', '8B', 'Fractions');
+    const sid = await studentId(w, 'Diya Reddy');
+    await post(w, 'meera', `/coordinator/students/${sid}/inactivate`);
+    await post(w, 'meera', `/coordinator/students/${sid}/activate`, { classId: await classId(w, '8B') });
+    expect((await w.rows(`SELECT status FROM work WHERE student_id = ?`, sid)).map((r) => r.status)).toEqual(['assigned']);
+    expect((await w.rows(`SELECT status FROM outbox WHERE student_id = ? AND kind = 'assignment'`, sid)).map((r) => r.status)).toEqual(['pending']);
+    vi.setSystemTime(new Date('2026-12-15T08:00:00+05:30'));
+    await w.tick();
+    expect(w.inbox('diya').filter((m) => m.text.includes('Fractions'))).toHaveLength(1);
+    expect(w.problems()).toEqual([]);
+  });
+
   it('refuses a section from another school, and a missing one', async () => {
     const w = await school();
     const sid = await studentId(w, 'Aarav Sharma');

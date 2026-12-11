@@ -129,6 +129,9 @@ const EVENT_LABEL = {
   teacher_replied: 'Teacher replied', student_linked: 'Joined', teacher_linked: 'Teacher joined', send_failed: 'Message failed', student_moved: 'Moved class',
   students_added: 'Students added', student_reinvited: 'New invite code', teacher_invited: 'Teacher invited', class_created: 'Class created',
   invite_declined: 'Invite refused (“not me”)',
+  student_inactivated: 'Made inactive', student_activated: 'Made active', student_transferred: 'Transferred (TC)', student_deleted: 'Student deleted',
+  teacher_replaced: 'Teacher replaced', teacher_inactivated: 'Teacher made inactive', teacher_activated: 'Teacher made active', teacher_deleted: 'Teacher deleted',
+  cover_approved: 'Cover approved', cover_ended: 'Cover ended', invite_revoked: 'Invite cancelled', work_restored: 'Work back on their list',
 };
 function eventDetail(e) {
   if (e.type === 'students_added') return `${e.detail} student${e.detail === '1' ? '' : 's'}`;
@@ -659,6 +662,12 @@ VIEWS['student.todo'] = async () => {
   const { todo, done } = await api(`/student/${hatId()}/work`);
   const me = state.me.students.find((s) => s.studentId === hatId());
   const first = me?.name.split(' ')[0] ?? '';
+  // Made inactive or transferred: no section, nothing owed, and nothing to show but why.
+  if (me?.inactive) return [
+    h('section', { class: 'hero' }, h('h2', null, `Hi ${first} 👋`), h('p', null, 'Your account is not active at school right now.')),
+    kidPicker(),
+    h('div', { class: 'card', style: 'margin-top:14px' }, emptyState('🏫', 'You have no work to do for now. If this looks wrong, please ask the school coordinator.')),
+  ];
   const waiting = done.filter((w) => w.status === 'submitted');
   // The last week: what is still to do, and what was handed in.
   const weekAgo = Date.now() - 7 * 86400000;
@@ -757,26 +766,321 @@ DETAIL.class = async ({ classId, name, classes }) => {
   ];
 };
 
+// ---------------------------------------------------------------- people ---
+// Meera's controls. Students: add (the section is chosen while making the code), move, make inactive,
+// transferred (TC given), delete. Teachers: add, replace, make inactive, delete, and approving a
+// teacher from another section to cover a subject nobody teaches. There is no "pause".
+const peopleUi = { sub: 'students', filter: 'all', q: '', open: null, act: null, notice: null, shown: 15 };
+const todayLocal = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const shortDay = (day) => new Date(`${String(day).slice(0, 10)}T12:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+const firstName = (name) => String(name).split(' ')[0];
+const when = (grant) => `${grant.subject ?? 'All subjects'} · ${grant.className}`;
+
+/** A button that asks for a second tap before it does something that cannot be undone. */
+function confirmButton(label, armedLabel, run, cls = 'danger') {
+  let armed = false;
+  const b = h('button', { class: `btn ${cls}`, type: 'button' }, label);
+  b.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    if (!armed) {
+      armed = true;
+      b.textContent = armedLabel;
+      setTimeout(() => { armed = false; b.textContent = label; }, 6000);
+      return;
+    }
+    b.disabled = true;
+    try { await run(); } catch (err) { toast(err.message); } finally { b.disabled = false; armed = false; b.textContent = label; }
+  });
+  return b;
+}
+
+/** Section chips with nothing chosen yet: the coordinator always decides, there is no default. */
+function sectionChoice(classes, exclude = null) {
+  let picked = null;
+  const box = h('div', { class: 'seg' });
+  const draw = () => box.replaceChildren(...classes.filter((c) => c.classId !== exclude).map((c) =>
+    h('button', { type: 'button', class: picked === c.classId ? 'on' : '', onclick: () => { picked = c.classId; draw(); } }, c.name)));
+  draw();
+  return { node: box, get value() { return picked; } };
+}
+
+/** Codes and links to hand over, kept at the top until she taps Done. */
+function noticeCard() {
+  const n = peopleUi.notice;
+  if (!n) return null;
+  return h('div', { class: 'card notice' },
+    h('div', { class: 'row' }, h('h3', null, n.title), button('Done', () => { peopleUi.notice = null; return show(); }, 'ghost sm')),
+    n.lines.map((l) => h('div', { class: 'rosterrow' },
+      h('div', { class: 'grow' }, h('div', { style: 'font-weight:700' }, l.label), h('div', { class: 'muted pre small' }, l.code)),
+      button('Copy invite link', () => copy(l.link), 'ghost sm'))),
+    h('p', { class: 'muted small' }, 'Send each code or link to that person. It works once.'));
+}
+
+const peopleTabs = (data) => h('div', { class: 'seg', style: 'margin-bottom:14px' },
+  [['students', 'Students'], ['teachers', 'Teachers'], ['settings', 'Settings']].map(([key, label]) =>
+    h('button', { type: 'button', class: peopleUi.sub === key ? 'on' : '', onclick: () => { peopleUi.sub = key; peopleUi.open = null; peopleUi.act = null; show(); } }, label)));
+
 VIEWS['coordinator.people'] = async () => {
+  const data = await api(`/coordinator/schools/${hatId()}/people`);
+  if (peopleUi.sub === 'teachers') return [peopleTabs(data), noticeCard(), ...teachersTab(data)];
+  if (peopleUi.sub === 'settings') return [peopleTabs(data), noticeCard(), await settingsTab()];
+  return [peopleTabs(data), noticeCard(), ...studentsTab(data)];
+};
+
+// -- students --
+function studentsTab(data) {
+  const { classes, students } = data;
+  const states = { inactive: students.filter((s) => s.state === 'inactive').length, transferred: students.filter((s) => s.state === 'transferred').length };
+  if ((peopleUi.filter === 'inactive' && !states.inactive) || (peopleUi.filter === 'transferred' && !states.transferred)) peopleUi.filter = 'all';
+
+  const name = h('input', { placeholder: 'Student’s full name', maxLength: 80, autocomplete: 'off' });
+  const where = sectionChoice(classes);
+  const add = h('div', { class: 'card' }, h('h3', null, 'Add a student'),
+    h('label', null, 'Name'), name,
+    h('label', null, 'Section: you choose'), where.node,
+    h('div', { class: 'actions' }, button('Add and create code', async () => {
+      if (!name.value.trim()) throw new Error('Write the student’s name first.');
+      if (where.value == null) throw new Error('Choose the section first.');
+      const r = await api(`/classes/${where.value}/students`, { method: 'POST', body: { names: [name.value] } });
+      const section = classes.find((c) => c.classId === where.value).name;
+      if (!r.added.length) throw new Error(`${name.value.trim()} is already in ${section}.`);
+      peopleUi.notice = { title: `${r.added[0].name} is in ${section}`, lines: [{ label: r.added[0].name, code: r.added[0].code, link: r.added[0].link }] };
+      peopleUi.filter = 'all';
+      peopleUi.q = '';
+      return show();
+    })));
+
+  const list = h('div');
+  const search = h('input', { type: 'search', placeholder: 'Find a student', value: peopleUi.q, autocomplete: 'off' });
+  const filters = h('div', { class: 'seg', style: 'margin:10px 0 4px' });
+
+  const shown = () => students.filter((s) => {
+    if (peopleUi.q && !s.name.toLowerCase().includes(peopleUi.q.toLowerCase())) return false;
+    if (peopleUi.filter === 'all') return true;
+    if (peopleUi.filter === 'inactive' || peopleUi.filter === 'transferred') return s.state === peopleUi.filter;
+    return s.state === 'active' && String(s.classId) === peopleUi.filter;
+  });
+  const drawList = () => {
+    const rows = shown();
+    const open = rows.find((s) => s.studentId === peopleUi.open);
+    // Only the first screenful is drawn; the one being managed always stays on screen.
+    const visible = rows.slice(0, peopleUi.shown);
+    if (open && !visible.includes(open)) visible.push(open);
+    list.replaceChildren(...(rows.length ? visible.map((s) => studentRow(s)) : [h('p', { class: 'muted' }, 'No one matches.')]),
+      rows.length > visible.length ? h('div', { class: 'actions' }, button(`Show more (${rows.length - visible.length} left)`, () => { peopleUi.shown += 20; drawList(); }, 'ghost sm')) : null);
+    filters.replaceChildren(...[
+      ['all', `All ${students.length}`],
+      ...classes.map((c) => [String(c.classId), `${c.name} ${c.students}`]),
+      ...(states.inactive ? [['inactive', `Inactive ${states.inactive}`]] : []),
+      ...(states.transferred ? [['transferred', `Transferred ${states.transferred}`]] : []),
+    ].map(([key, label]) => h('button', { type: 'button', class: peopleUi.filter === key ? 'on' : '', onclick: () => { peopleUi.filter = key; peopleUi.shown = 15; drawList(); } }, label)));
+  };
+  search.addEventListener('input', () => { peopleUi.q = search.value.trim(); peopleUi.shown = 15; drawList(); });
+
+  function studentRow(s) {
+    const isOpen = peopleUi.open === s.studentId;
+    const where = s.state === 'transferred'
+      ? [s.transfer.className ? `Was in ${s.transfer.className}, left ${shortDay(s.transfer.on)}` : `Left ${shortDay(s.transfer.on)}`, s.transfer.note].filter(Boolean).join(' · ')
+      : s.state === 'inactive' ? 'Not in a section' : s.className;
+    const status = s.state === 'active' ? (s.linked ? chip('Joined', 'green') : chip('Not joined', 'grey')) : s.state === 'inactive' ? chip('Inactive', 'amber') : chip('Transferred', 'blue');
+    return h('div', { class: 'prow' },
+      h('div', { class: 'rosterrow' },
+        avatar(s.name, 'sm'),
+        h('div', { class: 'grow' },
+          h('div', { style: 'font-weight:700' }, s.name),
+          h('div', { class: 'muted small' }, where),
+          h('div', { class: 'quick', style: 'margin-top:4px' }, status, s.state === 'active' && !s.linked && s.code ? h('span', { class: 'muted pre small' }, s.code) : null)),
+        button(isOpen ? 'Close' : 'Manage', () => { peopleUi.open = isOpen ? null : s.studentId; peopleUi.act = null; drawList(); }, 'ghost sm')),
+      isOpen ? panel(s) : null);
+  }
+
+  function panel(s) {
+    const first = firstName(s.name);
+    const act = peopleUi.act;
+    const choose = (key, label, cls = 'ghost sm') => button(label, () => { peopleUi.act = act === key ? null : key; drawList(); }, `${cls}${act === key ? ' on' : ''}`);
+    const done = async (path, body, message) => {
+      await api(path, { method: 'POST', body });
+      toast(message);
+      peopleUi.open = null;
+      peopleUi.act = null;
+      return show();
+    };
+    const choices = s.state === 'active' ? [choose('move', 'Move'), choose('inactive', 'Make inactive'), choose('transfer', 'Transferred'), choose('delete', 'Delete', 'danger sm')]
+      : s.state === 'inactive' ? [choose('activate', 'Make active'), choose('transfer', 'Transferred'), choose('delete', 'Delete', 'danger sm')]
+      : [choose('activate', 'Re-admit'), choose('delete', 'Delete', 'danger sm')];
+
+    let form = null;
+    if (act === 'move') {
+      const to = sectionChoice(classes, s.classId);
+      form = [h('label', null, `Move ${first} to`), to.node, h('p', { class: 'muted small' }, 'What they still owe in the old section is closed. They get the new section’s work.'),
+        h('div', { class: 'actions' }, button(`Move ${first}`, async () => {
+          if (to.value == null) throw new Error('Choose the section first.');
+          return done(`/coordinator/students/${s.studentId}/move`, { classId: to.value }, `${first} moved`);
+        }))];
+    } else if (act === 'inactive') {
+      form = [h('p', { class: 'muted' }, `${first} will not owe any work or get any messages. Nothing is deleted, and you can make them active again.`),
+        h('div', { class: 'actions' }, button('Make inactive', () => done(`/coordinator/students/${s.studentId}/inactivate`, {}, `${first} is inactive`)))];
+    } else if (act === 'activate') {
+      const to = sectionChoice(classes);
+      form = [h('label', null, `Put ${first} in`), to.node,
+        h('div', { class: 'actions' }, button(s.state === 'transferred' ? 'Re-admit' : 'Make active', async () => {
+          if (to.value == null) throw new Error('Choose the section first.');
+          const r = await api(`/coordinator/students/${s.studentId}/activate`, { method: 'POST', body: { classId: to.value } });
+          peopleUi.open = null;
+          peopleUi.act = null;
+          if (r.code) peopleUi.notice = { title: `${s.name} is back`, lines: [{ label: s.name, code: r.code, link: r.link }] };
+          toast(`${first} is active`);
+          return show();
+        }))];
+    } else if (act === 'transfer') {
+      const on = h('input', { type: 'date', value: todayLocal() });
+      const note = h('input', { placeholder: 'TC number or a note (optional)', maxLength: 120 });
+      form = [h('label', null, 'Date of transfer'), on, h('label', null, 'TC number or note'), note,
+        h('p', { class: 'muted small' }, `${first} stops owing work and getting messages, and their invite code stops working. The record stays.`),
+        h('div', { class: 'actions' }, button('Mark transferred', () => done(`/coordinator/students/${s.studentId}/transfer`, { on: on.value || undefined, note: note.value }, `${first} is marked transferred`)))];
+    } else if (act === 'delete') {
+      form = [h('p', { class: 'warn' }, `This erases ${s.name} and all their work, answers and messages for good. It cannot be undone. If they left the school, use Transferred instead.`),
+        h('div', { class: 'actions' }, confirmButton('Delete', 'Tap again to delete for good', () => done(`/coordinator/students/${s.studentId}/delete`, { confirm: true }, `${first} was deleted`)))];
+    }
+    return h('div', { class: 'panel' }, h('div', { class: 'actions', style: 'margin-top:0' }, choices), form);
+  }
+
+  drawList();
+  return [add, h('div', { class: 'card', style: 'margin-top:14px' }, search, filters, list)];
+}
+
+// -- teachers --
+function teachersTab(data) {
+  const { classes } = data;
+  const sections = (t) => t.grants.map((g) => chip(`${when(g)}${g.cover ? ' · covering' : ''}`, g.cover ? 'amber' : 'blue'));
+  const handOver = (title, invites) => {
+    peopleUi.notice = { title, lines: invites.map((i) => ({ label: `${i.subject ?? ''} ${i.className}`.trim(), code: i.code, link: i.link })) };
+    peopleUi.open = null;
+    peopleUi.act = null;
+    return show();
+  };
+
+  const gapCards = data.gaps.length ? [
+    sectionTitle('⚠️ Needs a teacher', data.gaps.length),
+    h('div', { class: 'cards' }, data.gaps.map((g) => h('div', { class: 'card' },
+      h('h3', null, `${g.subject} in ${g.className} has no teacher`),
+      h('div', { class: 'muted' }, `${plural(g.tasks, 'task')} open${g.waiting ? `, ${plural(g.waiting, 'alert')} waiting` : ''}. Alerts from its students wait until you approve a ${g.subject} teacher from another section to cover it, or a new teacher joins.`),
+      g.candidates.length
+        ? h('div', { class: 'actions' }, g.candidates.map((c) => confirmButton(`Approve ${c.name} (${g.subject} ${c.className})`, `Tap again: ${firstName(c.name)} covers ${g.className}`, async () => {
+          await api(`/coordinator/schools/${hatId()}/covers`, { method: 'POST', body: { classId: g.classId, subject: g.subject, teacherId: c.staffId } });
+          toast(`${firstName(c.name)} covers ${g.subject} in ${g.className}`);
+          return show();
+        }, 'good')))
+        : h('p', { class: 'muted small' }, `No other section has a ${g.subject} teacher. Add one below.`)))),
+  ] : [];
+
+  const card = (t) => {
+    const key = `t${t.id}`;
+    const isOpen = peopleUi.open === key;
+    const act = peopleUi.act;
+    const first = firstName(t.name);
+    const choose = (k, label, cls = 'ghost sm') => button(label, () => { peopleUi.act = act === k ? null : k; show(); }, `${cls}${act === k ? ' on' : ''}`);
+    const own = t.grants.filter((g) => !g.cover);
+    const covers = t.grants.filter((g) => g.cover);
+    let form = null;
+    if (act === 'replace') {
+      const name = h('input', { placeholder: 'New teacher’s full name', maxLength: 80 });
+      form = [h('label', null, `Who takes over from ${first}?`), name,
+        h('p', { class: 'muted small' }, `${first} loses access now. The new teacher joins with a code for each section and takes over the tasks. Until then, what students ask waits.`),
+        h('div', { class: 'actions' }, confirmButton('Replace', `Tap again to replace ${first}`, async () => {
+          if (!name.value.trim()) throw new Error('Write the new teacher’s name first.');
+          const r = await api(`/coordinator/teachers/${t.id}/replace`, { method: 'POST', body: { name: name.value, confirm: true } });
+          toast(`${first} replaced`);
+          return handOver(`${name.value.trim()} takes over from ${first}`, r.invites);
+        }, 'danger'))];
+    } else if (act === 'inactive') {
+      form = [h('p', { class: 'muted' }, `${first} stops getting alerts and cannot open their classes. Their tasks and history stay, and you can make them active again.`),
+        h('div', { class: 'actions' }, button('Make inactive', async () => { await api(`/coordinator/teachers/${t.id}/inactivate`, { method: 'POST', body: {} }); toast(`${first} is inactive`); peopleUi.open = null; peopleUi.act = null; return show(); }))];
+    } else if (act === 'delete') {
+      form = [h('p', { class: 'warn' }, `${t.name} is removed from the school. What they set for students stays and goes to whoever teaches the subject next.`),
+        h('div', { class: 'actions' }, confirmButton('Delete', 'Tap again to delete', async () => { await api(`/coordinator/teachers/${t.id}/delete`, { method: 'POST', body: { confirm: true } }); toast(`${first} was deleted`); peopleUi.open = null; peopleUi.act = null; return show(); }))];
+    }
+    return h('div', { class: 'card' },
+      h('div', { class: 'row' }, h('div', { class: 'person' }, avatar(t.name), h('div', null, h('div', { class: 'who' }, t.name), h('div', { class: 'muted small' }, [...new Set(t.grants.map((g) => g.subject).filter(Boolean))].join(', ') || 'Teacher'))),
+        button(isOpen ? 'Close' : 'Manage', () => { peopleUi.open = isOpen ? null : key; peopleUi.act = null; show(); }, 'ghost sm')),
+      h('div', { class: 'quick' }, sections(t)),
+      covers.map((g) => h('div', { class: 'row', style: 'margin-top:10px' }, h('div', { class: 'muted small' }, `Covering ${g.subject} in ${g.className} until a teacher joins`),
+        confirmButton('End cover', 'Tap again to end', async () => { await api('/coordinator/covers/end', { method: 'POST', body: { teacherId: g.staffId } }); toast('Cover ended'); return show(); }, 'ghost sm'))),
+      isOpen ? h('div', { class: 'panel' }, h('div', { class: 'actions', style: 'margin-top:0' },
+        own.length ? [choose('replace', 'Replace'), choose('inactive', 'Make inactive'), choose('delete', 'Delete', 'danger sm')] : h('span', { class: 'muted small' }, 'Only covers another section.')), form) : null);
+  };
+
+  const inactiveCard = (t) => {
+    const key = `i${t.key}`;
+    const isOpen = peopleUi.open === key;
+    const act = isOpen ? peopleUi.act : null;
+    const first = firstName(t.name);
+    const choose = (k, label, cls = 'ghost sm') => button(label, () => { peopleUi.open = key; peopleUi.act = act === k ? null : k; show(); }, `${cls}${act === k ? ' on' : ''}`);
+    let form = null;
+    if (act === 'replace') {
+      const name = h('input', { placeholder: 'New teacher’s full name', maxLength: 80 });
+      form = [h('label', null, `Who takes over from ${first}?`), name,
+        h('div', { class: 'actions' }, confirmButton('Replace', `Tap again to replace ${first}`, async () => {
+          if (!name.value.trim()) throw new Error('Write the new teacher’s name first.');
+          const r = await api(`/coordinator/inactive-teachers/${t.key}/replace`, { method: 'POST', body: { name: name.value, confirm: true } });
+          return handOver(`${name.value.trim()} takes over from ${first}`, r.invites);
+        }, 'danger'))];
+    } else if (act === 'delete') {
+      form = [h('p', { class: 'warn' }, `${t.name} is removed from the school for good. What they set for students stays.`),
+        h('div', { class: 'actions' }, confirmButton('Delete', 'Tap again to delete', async () => { await api(`/coordinator/inactive-teachers/${t.key}/delete`, { method: 'POST', body: { confirm: true } }); toast(`${first} was deleted`); peopleUi.open = null; peopleUi.act = null; return show(); }))];
+    }
+    return h('div', { class: 'card' },
+      h('div', { class: 'row' }, h('div', { class: 'person' }, avatar(t.name), h('div', null, h('div', { class: 'who' }, t.name), h('div', { class: 'muted small' }, `Inactive since ${shortDay(t.since)}`))), chip('Inactive', 'amber')),
+      h('div', { class: 'quick' }, t.grants.map((g) => chip(when(g), 'grey'))),
+      h('div', { class: 'actions' },
+        button('Make active', async () => { await api(`/coordinator/inactive-teachers/${t.key}/activate`, { method: 'POST', body: {} }); toast(`${first} is active`); return show(); }, 'good sm'),
+        choose('replace', 'Replace'), choose('delete', 'Delete', 'danger sm')),
+      form ? h('div', { class: 'panel' }, form) : null);
+  };
+
+  // A new teacher: one code per section, redeemed in the bot like any other invite.
+  const name = h('input', { placeholder: 'Teacher’s full name', maxLength: 80 });
+  const subject = h('input', { placeholder: 'Subject, e.g. Maths', maxLength: 40 });
+  const picked = new Set();
+  const boxes = classes.map((c) => h('label', null, h('input', { type: 'checkbox', onchange: (e) => { if (e.target.checked) picked.add(c.classId); else picked.delete(c.classId); } }), ` ${c.name}`));
+  const addCard = h('div', { class: 'card' }, h('h3', null, 'Add a teacher'),
+    h('label', null, 'Name'), name, h('label', null, 'Subject'), subject,
+    h('label', null, 'Sections'), h('div', { class: 'checks' }, boxes),
+    h('div', { class: 'actions' }, button('Create codes', async () => {
+      if (!name.value.trim() || !subject.value.trim()) throw new Error('Write the name and the subject.');
+      if (!picked.size) throw new Error('Choose at least one section.');
+      const r = await api(`/coordinator/schools/${hatId()}/teachers`, { method: 'POST', body: { name: name.value, subject: subject.value, classIds: [...picked] } });
+      return handOver(`${name.value.trim()} · ${subject.value.trim()}`, r.invites);
+    })));
+
+  return [
+    ...gapCards,
+    sectionTitle('Teachers', data.teachers.length || null),
+    data.teachers.length ? h('div', { class: 'cards' }, data.teachers.map(card)) : h('div', { class: 'card' }, emptyState('🧑‍🏫', 'No teacher has joined yet.')),
+    data.inactiveTeachers.length ? [sectionTitle('Inactive teachers', data.inactiveTeachers.length), h('div', { class: 'cards' }, data.inactiveTeachers.map(inactiveCard))] : null,
+    data.teacherInvites.length ? [sectionTitle('🔑 Invites not used yet', data.teacherInvites.length), h('div', { class: 'card' }, data.teacherInvites.map((i) => h('div', { class: 'prow', style: 'padding:10px 0' },
+      h('div', { style: 'font-weight:700' }, i.name),
+      h('div', { class: 'muted small' }, [i.subject, i.className, i.code].filter(Boolean).join(' · ')),
+      h('div', { class: 'quick' }, button('Copy invite link', () => copy(i.link), 'ghost sm'),
+        confirmButton('Cancel', 'Tap again to cancel', async () => { await api(`/coordinator/invites/${i.code}/revoke`, { method: 'POST', body: {} }); toast('Invite cancelled'); return show(); }, 'ghost sm')))))] : null,
+    h('div', { style: 'margin-top:14px' }, addCard),
+  ];
+}
+
+// -- settings --
+async function settingsTab() {
   const data = await api(`/coordinator/schools/${hatId()}`);
   const start = h('input', { type: 'time', value: data.school.quietStart });
   const end = h('input', { type: 'time', value: data.school.quietEnd });
-  return [
-    sectionTitle('🔑 Staff invites not used yet', data.staffInvites.length || null),
-    data.staffInvites.length ? h('div', { class: 'cards' }, data.staffInvites.map((i) => h('div', { class: 'card' },
-      h('div', { class: 'row' }, h('h3', null, i.name), chip(i.kind)),
-      h('div', { class: 'muted' }, [i.className, i.subject, i.code].filter(Boolean).join(' · ')),
-      h('div', { class: 'actions' }, button('Copy invite link', () => copy(i.link), 'ghost sm')))))
-      : h('div', { class: 'card' }, emptyState('✅', 'Every invite has been used.')),
+  return h('div', null,
     sectionTitle('🌙 Quiet hours'),
     h('div', { class: 'card' }, h('div', { class: 'muted' }, 'No bot-initiated messages in this window. Same start and end turns it off.'),
       h('label', null, 'From'), start, h('label', null, 'Until'), end,
       h('div', { class: 'actions' }, button('Save', async () => {
         await api(`/coordinator/schools/${hatId()}/settings`, { method: 'POST', body: { quietStart: start.value, quietEnd: end.value } });
         toast('Saved');
-      }))),
-  ];
-};
+      }))));
+}
 
 VIEWS['coordinator.health'] = async () => {
   const { health } = await api(`/coordinator/schools/${hatId()}`);
@@ -842,6 +1146,7 @@ async function start() {
   const assignment = Number(params.get('assignment'));
   if (role() === 'teacher' && assignment) state.detail = { type: 'assignment', id: assignment };
   else if (role() === 'teacher' && params.get('new')) state.detail = { type: 'form' };
+  else if (role() === 'coordinator' && params.get('people')) { state.tab = 'people'; peopleUi.sub = 'teachers'; }
   await show();
 }
 start();
