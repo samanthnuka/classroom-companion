@@ -62,10 +62,9 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
   const state = await peekState(ctx);
   const waiting = state && ['awaiting_answer', 'blocked_note'].includes(state.state) ? open.find((w) => w.id === state.data.workId) : undefined;
 
-  if (state?.state === 'awaiting_answer' && waiting && (m.file || m.text)) {
-    await clearState(ctx);
-    return submit(ctx, waiting, m.file, m.text, sourceKey(ctx, m.messageId));
-  }
+  // We asked for their work. What comes next is taken as that, unless it plainly says otherwise.
+  const asked = state?.state === 'awaiting_answer' && (m.file || m.text) ? waiting : undefined;
+  if (asked) await clearState(ctx);
   if (state?.state === 'blocked_note' && waiting && !m.file && m.text) {
     await clearState(ctx);
     await reportBlocked(ctx.db, waiting.id, ctx.p.user.id, m.text.slice(0, 200));
@@ -76,7 +75,7 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
     return say(ctx, `You have no open work right now, ${student.name.split(' ')[0]} 🎉`, [openApp(ctx.publicUrl, 'See past work')]);
   }
 
-  let target = replied ?? (open.length === 1 ? open[0] : undefined);
+  let target = replied ?? asked ?? (open.length === 1 ? open[0] : undefined);
 
   if (m.file && m.file.kind !== 'voice') {
     // The caption can say this is not finished work: a photo of the question they are stuck on.
@@ -110,6 +109,9 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
 
   const res = await readMessage(ctx, student, open, text);
   const read = res.ok ? res.data : null;
+  if (asked && (!read || read.confidence < CONFIDENCE_FLOOR || read.intent === 'unclear' || read.intent === 'answer')) {
+    return submit(ctx, target!, m.file, text, sourceKey(ctx, m.messageId));
+  }
   if (!replied && read?.item && open[read.item - 1]) target = open[read.item - 1];
 
   const pending: Pending = { text, file: m.file, note: read?.note, workId: target?.id, key: sourceKey(ctx, m.messageId) };
@@ -126,7 +128,7 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
     await hold('pending', { ...pending, intent: read.intent });
     return say(ctx, 'Which task is this about?', pickButtons(open));
   }
-  return applyIntent(ctx, student, target, read.intent, read.note ?? text.slice(0, 160), text, m.file, pending.key);
+  return applyIntent(ctx, student, target, read.intent, read.note ?? text.slice(0, 160), text, m.file, pending.key, !!asked);
 }
 
 const readMessage = (ctx: Ctx, student: StudentProfile, open: OpenWork[], message: string) =>
@@ -158,7 +160,7 @@ export async function resumePending(ctx: Ctx, student: StudentProfile, choice: {
 
 async function applyIntent(
   ctx: Ctx, student: StudentProfile, w: OpenWork, intent: StudentIntent['intent'],
-  note: string, text: string, file: IncomingFile | undefined, key: string,
+  note: string, text: string, file: IncomingFile | undefined, key: string, wasAsked = false,
 ) {
   const due = formatWhen(w.due_at, student.timezone);
   const me = ctx.p.user.id;
@@ -171,18 +173,23 @@ async function applyIntent(
       workId: w.id, kind: file.kind, text: text || null, fileId: file.fileId, fileUniqueId: file.fileUniqueId,
       fileName: file.fileName, mime: file.mime, sourceKey: key,
     });
-    await setState(ctx, 'pending', { text, file, intent: 'answer', workId: w.id, studentId: student.studentId, key } satisfies Pending);
-    finished.push([{ text: 'That was my finished work 📤', data: `pick:${w.id}` }]);
     note = `${note} (file attached)`.slice(0, 200);
   }
+  // Read as something else, but it may have been the work after all: one tap still hands it in.
+  // ("says_done" and "answer" are left out: the one asks for the work again, the other submits it.)
+  if (shows || (wasAsked && intent !== 'says_done' && intent !== 'answer')) {
+    await setState(ctx, 'pending', { text, file, intent: 'answer', workId: w.id, studentId: student.studentId, key } satisfies Pending);
+    finished.push([{ text: shows ? 'That was my finished work 📤' : 'That was my answer 📤', data: `pick:${w.id}` }]);
+  }
+  const more = finished.length ? finished : undefined;
 
   switch (intent) {
     case 'acknowledge':
       await acknowledge(ctx.db, w.id, me);
-      return say(ctx, `👍 Noted. "${w.title}" is due ${due}.`);
+      return say(ctx, `👍 Noted. "${w.title}" is due ${due}.`, more);
     case 'progress':
       await reportProgress(ctx.db, w.id, me, note);
-      return say(ctx, `Good going ✍️ "${w.title}" is due ${due}.`);
+      return say(ctx, `Good going ✍️ "${w.title}" is due ${due}.`, more);
     case 'blocked': {
       const ok = await reportBlocked(ctx.db, w.id, me, note);
       if (!ok) return say(ctx, `"${w.title}" is already submitted. Your teacher will review it.`);
@@ -190,14 +197,14 @@ async function applyIntent(
     }
     case 'question':
       await raiseFlag(ctx.db, w.id, 'question', note, me);
-      return say(ctx, `Here is what was set for "${w.title}":\n\n${w.instructions}\n\n⏰ Due ${due}\n\nI've also passed your question to ${teacher(w)}.`, finished.length ? finished : undefined);
+      return say(ctx, `Here is what was set for "${w.title}":\n\n${w.instructions}\n\n⏰ Due ${due}\n\nI've also passed your question to ${teacher(w)}.`, more);
     case 'says_done':
       await reportProgress(ctx.db, w.id, me, note);
       await setState(ctx, 'awaiting_answer', { workId: w.id, studentId: student.studentId });
       return say(ctx, `Nice! Send a photo or file of "${w.title}" here, or type your answer.`, [[{ text: "I'll show it in class 📒", data: `inclass:${w.id}` }]]);
     case 'cannot_upload':
       await raiseFlag(ctx.db, w.id, 'cant_upload', note, me);
-      return say(ctx, `No problem. Bring it to class — I've told ${teacher(w)} it could not be sent. You can also type your answers here.`);
+      return say(ctx, `No problem. Bring it to class — I've told ${teacher(w)} it could not be sent. You can also type your answers here.`, more);
     case 'answer':
       return submit(ctx, w, file, text, key);
     default:

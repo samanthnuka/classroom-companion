@@ -253,6 +253,8 @@ said on a Friday means next week; "next Friday" offers a one-tap "I meant a week
 | Telegram retries an update | `update_id` is claimed once |
 | Double tap | Publishing, linking and status changes only work once |
 | Same photo or file twice | Stored once; the student is told |
+| Student says "done", then asks something or writes "ok" | Not filed as the work. One tap still hands it in if that was the answer |
+| Student adds detail after "I'm stuck", or asks again | The teacher gets the new words; a double tap is one alert |
 | Student asks for a task again | The five due soonest are sent again, with how many more are in the app |
 | Telegram API fails while sending | Retried with backoff, up to 5 attempts |
 | Student blocked the bot | Marked unreachable and shown on the teacher's list |

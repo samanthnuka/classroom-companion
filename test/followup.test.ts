@@ -73,6 +73,40 @@ describe('alerts within the same hour', () => {
   });
 });
 
+describe('after asking a student for their work', () => {
+  const submitted = async (w: World) => (await w.rows<{ text: string | null }>('SELECT text FROM submissions')).map((s) => s.text);
+  const asked = async () => {
+    const w = await classroom();
+    const reply = await w.say('aarav', 'done');
+    expect(reply[0].text).toContain('Send a photo or file');
+    return w;
+  };
+
+  it('does not file a question as the homework', async () => {
+    const w = await asked();
+    const reply = await w.say('aarav', 'which page was it?');
+    expect(reply[0].text).toContain("I've also passed your question to Anita Rao");
+    expect(await submitted(w)).toEqual([]);
+    // One tap still hands it in, in case that really was the answer.
+    await w.press('aarav', 'That was my answer');
+    expect(await submitted(w)).toEqual(['which page was it?']);
+  });
+
+  it('does not file "ok mam" as the homework, and still takes the answer after it', async () => {
+    const w = await asked();
+    await w.say('aarav', 'ok mam');
+    expect(await submitted(w)).toEqual([]);
+    await w.say('aarav', '1) x = 7  2) x = 9');
+    expect(await submitted(w)).toEqual(['1) x = 7  2) x = 9']);
+  });
+
+  it('takes anything it cannot classify as the work', async () => {
+    const w = await asked();
+    await w.say('aarav', 'x is seven and y is nine');
+    expect(await submitted(w)).toEqual(['x is seven and y is nine']);
+  });
+});
+
 describe('replying to an alert by swiping', () => {
   it('passes the reply to the student who is stuck, not to the task writer', async () => {
     const w = await classroom();
