@@ -384,6 +384,10 @@ api.post('/student/work/:id/submit', async (c) => {
   return c.json({ result });
 });
 
+// The student chose the file, so its declared type is not trusted. Plain images and audio are shown
+// in the app; anything else is a download, because a web page or an SVG opened there could run script.
+const SHOWN_IN_APP = /^(image\/(jpeg|png|gif|webp)|audio\/[a-z0-9.+-]+)$/i;
+
 /** Files are proxied so the bot token (part of Telegram's file URL) never reaches a client. */
 api.get('/submissions/:id/file', async (c) => {
   const p = c.get('p');
@@ -396,9 +400,11 @@ api.get('/submissions/:id/file', async (c) => {
   const file = s.file_id ? await downloadFile(c.env, s.file_id) : null;
   // Telegram only lets a bot download files up to 20 MB.
   if (!file) return c.json({ error: 'Telegram would not hand over the file (bots can fetch up to 20 MB). Ask for a smaller photo or file.' }, 404);
+  const shown = !!s.mime && SHOWN_IN_APP.test(s.mime);
   return new Response(file.bytes, {
     headers: {
-      'content-type': s.mime ?? 'application/octet-stream',
+      'content-type': shown ? s.mime! : 'application/octet-stream',
+      'content-disposition': shown ? 'inline' : 'attachment',
       'cache-control': 'private, max-age=300',
       'x-content-type-options': 'nosniff',
       'content-security-policy': "default-src 'none'",

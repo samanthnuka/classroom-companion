@@ -1,6 +1,7 @@
 // What happens after the teacher answers: no false escalation, replies by swiping, recent
 // activity in the briefing, and teachers who have been invited but not joined.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { app } from '../src/index';
 import { MONDAY_10AM, workId, World } from './helpers/harness';
 
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(MONDAY_10AM); });
@@ -114,5 +115,20 @@ describe('server logs', () => {
     expect(w.events()).toEqual(expect.arrayContaining(['student_linked', 'flag_question', 'model_failure']));
     const feed = (await w.api('anita', '/teacher/activity')).body.events;
     expect(feed.find((e: any) => e.type === 'flag_question').detail).toBe('Asks which page it was');
+  });
+});
+
+describe('submitted files', () => {
+  it('shows a photo in the app but only lets a web page be downloaded', async () => {
+    const w = await classroom();
+    await w.photo('aarav', 'p1');
+    await w.say('aarav', '', { document: { file_id: 'f2', file_unique_id: 'u2', file_name: 'answers.html', mime_type: 'text/html' } });
+    const ids = (await w.rows<{ id: number }>('SELECT id FROM submissions ORDER BY id')).map((r) => r.id);
+    const served = async (id: number) => {
+      const res = await app.request(`/api/submissions/${id}/file`, { headers: { authorization: `tma ${w.initData('anita')}` } }, w.env);
+      return [res.status, res.headers.get('content-type'), res.headers.get('content-disposition')];
+    };
+    expect(await served(ids[0])).toEqual([200, 'image/jpeg', 'inline']);
+    expect(await served(ids[1])).toEqual([200, 'application/octet-stream', 'attachment']);
   });
 });

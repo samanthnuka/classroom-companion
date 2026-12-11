@@ -209,9 +209,10 @@ function submissionView(s) {
     actions.append(button(s.kind === 'photo' ? 'Preview photo' : 'Load file', async () => {
       const res = await fetch(`/api/submissions/${s.id}/file`, { headers: { authorization: `tma ${tg?.initData ?? ''}` } });
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? 'Could not load the file');
-      const url = URL.createObjectURL(await res.blob());
-      if (s.kind === 'photo' || s.mime?.startsWith('image/')) holder.append(h('img', { class: 'preview', src: url, alt: 'Submitted photo' }));
-      else if (s.mime?.startsWith('audio/')) holder.append(h('audio', { controls: true, src: url, style: 'width:100%' }));
+      const file = await res.blob(); // the server labels only plain images and audio as such
+      const url = URL.createObjectURL(file);
+      if (file.type.startsWith('image/')) holder.append(h('img', { class: 'preview', src: url, alt: 'Submitted photo' }));
+      else if (file.type.startsWith('audio/')) holder.append(h('audio', { controls: true, src: url, style: 'width:100%' }));
       else holder.append(h('a', { href: url, download: s.fileName ?? 'submission' }, 'Download file'));
       actions.remove();
     }, 'ghost'));
