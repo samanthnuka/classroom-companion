@@ -66,7 +66,7 @@ async function copy(value) {
 }
 
 const STATUS_COLOUR = { assigned: 'grey', acknowledged: 'blue', in_progress: 'blue', blocked: 'red', submitted: 'amber', needs_revision: 'amber', completed: 'green', cancelled: 'grey', excused: 'grey' };
-const REASON_COLOUR = { stuck: 'red', question: 'amber', not_received: 'amber', not_linked: 'grey', unreachable: 'grey', overdue: 'red', overdue_silent: 'red', overdue_unseen: 'red', not_seen: 'amber', seen_silent: 'amber', cant_upload: 'blue', redo: 'blue' };
+const REASON_COLOUR = { stuck: 'red', stuck_answered: 'blue', question: 'amber', not_received: 'amber', not_linked: 'grey', unreachable: 'grey', overdue: 'red', overdue_silent: 'red', overdue_unseen: 'red', not_seen: 'amber', seen_silent: 'amber', cant_upload: 'blue', redo: 'blue' };
 const EVENT_LABEL = {
   assignment_created: 'Task drafted', assignment_published: 'Task sent', assignment_updated: 'Task changed', assignment_cancelled: 'Task cancelled',
   work_acknowledged: 'Saw it', work_in_progress: 'Working', work_blocked: 'Stuck', work_submitted: 'Submitted', work_needs_revision: 'Redo requested',
@@ -163,7 +163,7 @@ VIEWS['teacher.today'] = async () => {
       h('div', { class: 'actions' },
         button('Open', () => open({ type: 'assignment', id: i.assignmentId, focus: i.workId }), 'ghost'),
         ['not_linked', 'unreachable'].includes(i.code) ? button('Get invite link', () => { state.tab = 'class'; return show(); }, 'ghost') : null,
-        ['not_seen', 'seen_silent', 'overdue', 'overdue_silent', 'overdue_unseen', 'stuck', 'redo'].includes(i.code)
+        ['not_seen', 'seen_silent', 'overdue', 'overdue_silent', 'overdue_unseen', 'stuck', 'stuck_answered', 'redo'].includes(i.code)
           ? button('Nudge', async () => toast((await api(`/teacher/work/${i.workId}/nudge`, { method: 'POST' })).message), 'ghost') : null,
         i.code === 'cant_upload' ? button('Received in class', async () => { await api(`/teacher/work/${i.workId}/received`, { method: 'POST' }); toast('Marked'); return show(); }) : null,
       ))));

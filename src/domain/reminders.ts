@@ -66,15 +66,17 @@ export function decide(c: Candidate, now: Date): Decision {
   if (!c.delivered_at) return { skip: 'the assignment message has not been delivered yet' };
   if (since(c.delivered_at) < POLICY.graceAfterDeliveryHours) return { skip: 'only just received it' };
 
-  if (hoursLeft <= 0) {
-    if (-hoursLeft > POLICY.overdueGiveUpHours) return { skip: 'long overdue: teacher follow-up, no more nudges' };
-    return { send: 'overdue' };
-  }
+  // Before the deadline checks: a stuck student is never nagged about the deadline, even a missed one.
   if (c.status === 'blocked') {
-    // A stuck student is never nagged about the deadline.
+    if (!c.blocked_at) return { skip: 'stuck: the teacher has replied' };
+    if (-hoursLeft > POLICY.overdueGiveUpHours) return { skip: 'long overdue: teacher follow-up, no more nudges' };
     return since(c.blocked_at) >= POLICY.blockedCheckInAfterHours
       ? { send: 'blocked_checkin' }
       : { skip: 'stuck: giving the teacher time to reply' };
+  }
+  if (hoursLeft <= 0) {
+    if (-hoursLeft > POLICY.overdueGiveUpHours) return { skip: 'long overdue: teacher follow-up, no more nudges' };
+    return { send: 'overdue' };
   }
   if (c.status === 'needs_revision') {
     return since(c.reviewed_at) >= POLICY.revisionNudgeAfterHours ? { send: 'revision' } : { skip: 'redo was only just requested' };

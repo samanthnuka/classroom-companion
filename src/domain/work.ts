@@ -196,7 +196,15 @@ export async function receivedInClass(db: D1Database, workId: number, teacherId:
 export async function sendTeacherNote(db: D1Database, w: WorkRow, text: string, teacherId: number, sourceKey: string) {
   // Answering clears the flag. They did reply, so they must not go back to counting as silent.
   if (w.flag === 'question' || w.flag === 'cant_upload') await transition(db, w.id, 'acknowledge', teacherId);
-  await run(db, `UPDATE work SET flag = NULL, updated_at = ? WHERE id = ?`, nowIso(), w.id);
+  // An empty blocked_at means "stuck, and the teacher has answered": no check-in or escalation follows.
+  await run(db, `UPDATE work SET flag = NULL, blocked_at = NULL, updated_at = ? WHERE id = ?`, nowIso(), w.id);
+  // If they say they are still stuck, the teacher must hear it, even within the same hour.
+  await run(
+    db,
+    `UPDATE outbox SET dedupe_key = dedupe_key || ':answered:' || id
+      WHERE work_id = ? AND kind = 'teacher_alert' AND dedupe_key LIKE 'alert:blocked:%' AND dedupe_key NOT LIKE '%:answered:%'`,
+    w.id,
+  );
   await enqueue(db, {
     schoolId: w.school_id, kind: 'teacher_note', studentId: w.student_id, workId: w.id, assignmentId: w.assignment_id,
     payload: { text: text.slice(0, 1500) }, dedupeKey: `note:${sourceKey}`,

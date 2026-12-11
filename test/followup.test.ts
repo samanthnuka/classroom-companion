@@ -1,0 +1,48 @@
+// What happens after the teacher answers: no false escalation, replies by swiping, recent
+// activity in the briefing, and teachers who have been invited but not joined.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MONDAY_10AM, workId, World } from './helpers/harness';
+
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(MONDAY_10AM); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+const TASK = '8B maths: do exercise 4.2 q1 to q8, bring it day after.';
+const classroom = async () => {
+  const w = await new World().setup();
+  await w.join('anita');
+  await w.join('aarav');
+  await w.say('anita', TASK);
+  await w.press('anita', 'Send to students');
+  return w;
+};
+const alerts = (w: World) => w.inbox('anita').filter((m) => m.text.includes('is stuck') || m.text.includes('is still stuck'));
+const sentKinds = async (w: World) => (await w.rows<{ kind: string }>('SELECT kind FROM reminders')).map((r) => r.kind);
+
+describe('after the teacher answers a stuck student', () => {
+  it('does not say the teacher has not replied, and hears "still stuck" again straight away', async () => {
+    const w = await classroom();
+    await w.say('aarav', 'stuck on question 5, not understanding the formula');
+    await w.press('anita', 'Reply to student');
+    await w.say('anita', 'Look at example 3 on page 52');
+    expect(w.inbox('aarav').at(-1)!.text).toContain('Look at example 3');
+
+    await w.api('anita', '/demo/remind', { hours: 5 });
+    expect(await sentKinds(w)).toEqual([]);
+    expect(alerts(w)).toHaveLength(1);
+    const triage = (await w.api('anita', '/teacher/today')).body;
+    expect(triage.needsYou[0].items[0]).toMatchObject({ code: 'stuck_answered' });
+
+    await w.press('aarav', 'Still stuck');
+    expect(alerts(w)).toHaveLength(2); // same hour as the first one
+    expect((await w.api('anita', '/teacher/today')).body.needsYou[0].items[0].code).toBe('stuck');
+    await w.api('anita', '/demo/remind', { hours: 5 });
+    expect(await sentKinds(w)).toEqual(['blocked_checkin']);
+  });
+
+  it('checks in on a stuck student after the deadline instead of nagging about it', async () => {
+    const w = await classroom();
+    await w.say('aarav', 'stuck on question 5');
+    await w.api('anita', '/demo/remind', { hours: 72 }); // due in 58 hours
+    expect(await sentKinds(w)).toEqual(['blocked_checkin']);
+  });
+});

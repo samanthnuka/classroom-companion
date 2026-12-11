@@ -28,7 +28,8 @@ export interface Triage { needsYou: TriagePerson[]; toReview: ReviewItem[]; noRe
 
 interface Row {
   work_id: number; status: WorkStatus; flag: string | null; note: string | null; delivered_at: string | null; seen_at: string | null;
-  submitted_at: string | null; assignment_id: number; title: string; due_at: string; student_id: number; student_name: string;
+  submitted_at: string | null; blocked_at: string | null; flag_at: string | null;
+  assignment_id: number; title: string; due_at: string; student_id: number; student_name: string;
   user_id: number | null; reachable: number | null; class_name: string; timezone: string;
 }
 
@@ -41,7 +42,11 @@ export function reasonFor(r: Row, now: Date): { code: string; label: string; sco
   const hoursLeft = (new Date(r.due_at).getTime() - now.getTime()) / HOUR;
   const overdue = open && hoursLeft < 0;
 
-  if (r.status === 'blocked') return { code: 'stuck', label: r.note ? `Stuck: ${r.note}` : 'Stuck', score: 100 };
+  if (r.status === 'blocked') {
+    return r.blocked_at
+      ? { code: 'stuck', label: r.note ? `Stuck: ${r.note}` : 'Stuck', score: 100 }
+      : { code: 'stuck_answered', label: 'Stuck: you replied, waiting to hear back', score: 50 };
+  }
   if (r.flag === 'question') return { code: 'question', label: r.note ? `❓ ${r.note}` : 'Asked a question', score: 92 };
   if (r.flag === 'not_received') return { code: 'not_received', label: 'Said they never got it, so it was re-sent', score: 86 };
   if (!open) return null;
@@ -68,7 +73,7 @@ export async function buildTriage(db: D1Database, p: Principal, now: Date = new 
   const mine = managedFilter(p);
   const rows = await many<Row>(
     db,
-    `SELECT w.id AS work_id, w.status, w.flag, w.note, w.delivered_at, w.seen_at, w.submitted_at,
+    `SELECT w.id AS work_id, w.status, w.flag, w.note, w.delivered_at, w.seen_at, w.submitted_at, w.blocked_at, w.flag_at,
             a.id AS assignment_id, a.title, a.due_at, s.id AS student_id, s.name AS student_name, s.user_id, u.reachable,
             c.name AS class_name, sc.timezone
        FROM work w
