@@ -34,6 +34,9 @@ stuck · asked a question · never got it · cannot receive it (not joined, or b
 done but cannot send it · overdue, saw it and never replied · overdue, no sign they saw it ·
 due soon and silent · redo not sent
 
+Anyone else who has not replied is named on a separate "No reply yet" line and is never counted as
+on track.
+
 The list is computed by rules from stored facts ([src/domain/triage.ts](src/domain/triage.ts)).
 The model only writes a one-or-two-line introduction, which is dropped if it names a student who
 is not on the list.

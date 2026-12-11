@@ -26,6 +26,10 @@ export function digestList(t: Triage): string {
     lines.push('Nobody needs chasing right now. 🎉');
   }
   lines.push('', `📥 To review: ${t.toReview.length}   ✅ On track: ${t.onTrack}`);
+  if (t.noReply.length) {
+    const more = t.noReply.length > TOP ? ` and ${t.noReply.length - TOP} more` : '';
+    lines.push(`⏳ No reply yet, nothing due soon: ${t.noReply.slice(0, TOP).join(', ')}${more}`);
+  }
   return lines.join('\n');
 }
 

@@ -171,6 +171,7 @@ VIEWS['teacher.today'] = async () => {
     h('div', { class: 'stats' },
       [[t.needsYou.length, 'to talk to'], [t.toReview.length, 'to review'], [t.onTrack, 'on track']]
         .map(([n, l]) => h('div', { class: 'stat card' }, h('b', null, n), h('span', null, l)))),
+    t.noReply.length ? h('p', { class: 'muted' }, `No reply yet, nothing due soon: ${t.noReply.join(', ')}`) : null,
     h('h2', null, 'Talk to, most urgent first'),
     t.needsYou.length ? t.needsYou.map(person) : empty(t.total ? 'Nobody needs chasing right now 🎉' : 'No active tasks yet. Tap “+ New task”.'),
     t.toReview.length ? [h('h2', null, 'Waiting for your review'), t.toReview.map((r) =>

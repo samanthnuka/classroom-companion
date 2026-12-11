@@ -164,6 +164,16 @@ describe('Telegram failures', () => {
     expect(assigned(w, 'aarav')).toHaveLength(1);
   });
 
+  it('does not count a student who has never replied as on track', async () => {
+    const w = await classroom();
+    await w.say('anita', TASK); // due in two days, so nothing is urgent yet
+    await w.press('anita', 'Send to students');
+    await w.say('aarav', 'got it');
+    const triage = (await w.api('anita', '/teacher/today')).body;
+    expect(triage).toMatchObject({ needsYou: [], noReply: ['Diya Reddy'], onTrack: 1 });
+    expect((await w.say('anita', '/today'))[0].text).toContain('No reply yet, nothing due soon: Diya Reddy');
+  });
+
   it('tells the teacher when a student has blocked the bot', async () => {
     const w = await classroom();
     w.failSend = (chat) => (chat === PEOPLE.diya.id ? 403 : null);

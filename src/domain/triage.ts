@@ -24,7 +24,7 @@ export interface TriagePerson {
   items: TriageItem[];
 }
 export interface ReviewItem { workId: number; assignmentId: number; name: string; className: string; title: string; submittedAt: string | null }
-export interface Triage { needsYou: TriagePerson[]; toReview: ReviewItem[]; onTrack: number; total: number }
+export interface Triage { needsYou: TriagePerson[]; toReview: ReviewItem[]; noReply: string[]; onTrack: number; total: number }
 
 interface Row {
   work_id: number; status: WorkStatus; flag: string | null; note: string | null; delivered_at: string | null; seen_at: string | null;
@@ -64,7 +64,7 @@ export function reasonFor(r: Row, now: Date): { code: string; label: string; sco
 }
 
 export async function buildTriage(db: D1Database, p: Principal, now: Date = new Date()): Promise<Triage> {
-  if (!p.teaching.length) return { needsYou: [], toReview: [], onTrack: 0, total: 0 };
+  if (!p.teaching.length) return { needsYou: [], toReview: [], noReply: [], onTrack: 0, total: 0 };
   const mine = managedFilter(p);
   const rows = await many<Row>(
     db,
@@ -86,6 +86,7 @@ export async function buildTriage(db: D1Database, p: Principal, now: Date = new 
 
   const people = new Map<number, TriagePerson>();
   const toReview: ReviewItem[] = [];
+  const quiet = new Map<number, string>();
   let onTrack = 0;
   for (const r of rows) {
     if (r.status === 'submitted') {
@@ -93,7 +94,12 @@ export async function buildTriage(db: D1Database, p: Principal, now: Date = new 
       continue;
     }
     const reason = reasonFor(r, now);
-    if (!reason) { onTrack++; continue; }
+    if (!reason) {
+      // Not urgent yet, but silence is not progress: never count it as on track.
+      if (r.status === 'assigned' && r.delivered_at) quiet.set(r.student_id, r.student_name);
+      else onTrack++;
+      continue;
+    }
     let p = people.get(r.student_id);
     if (!p) people.set(r.student_id, (p = { studentId: r.student_id, name: r.student_name, className: r.class_name, score: 0, items: [] }));
     p.score = Math.max(p.score, reason.score);
@@ -104,5 +110,6 @@ export async function buildTriage(db: D1Database, p: Principal, now: Date = new 
   }
   const needsYou = [...people.values()].sort((a, b) => b.score - a.score || b.items.length - a.items.length || a.name.localeCompare(b.name));
   toReview.sort((a, b) => (a.submittedAt ?? '').localeCompare(b.submittedAt ?? ''));
-  return { needsYou, toReview, onTrack, total: rows.length };
+  const noReply = [...quiet].filter(([id]) => !people.has(id)).map(([, name]) => name).sort();
+  return { needsYou, toReview, noReply, onTrack, total: rows.length };
 }
