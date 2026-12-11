@@ -24,7 +24,9 @@ export interface TriagePerson {
   items: TriageItem[];
 }
 export interface ReviewItem { workId: number; assignmentId: number; name: string; className: string; title: string; submittedAt: string | null }
-export interface Triage { needsYou: TriagePerson[]; toReview: ReviewItem[]; noReply: string[]; notJoined: string[]; onTrack: number; total: number }
+/** What students did in the last 24 hours. */
+export interface Recent { handedIn: number; stuck: number; asked: number }
+export interface Triage { needsYou: TriagePerson[]; toReview: ReviewItem[]; noReply: string[]; notJoined: string[]; onTrack: number; total: number; recent: Recent }
 
 interface Row {
   work_id: number; status: WorkStatus; flag: string | null; note: string | null; delivered_at: string | null; seen_at: string | null;
@@ -69,7 +71,8 @@ export function reasonFor(r: Row, now: Date): { code: string; label: string; sco
 }
 
 export async function buildTriage(db: D1Database, p: Principal, now: Date = new Date()): Promise<Triage> {
-  if (!p.teaching.length) return { needsYou: [], toReview: [], noReply: [], notJoined: [], onTrack: 0, total: 0 };
+  const recent: Recent = { handedIn: 0, stuck: 0, asked: 0 };
+  if (!p.teaching.length) return { needsYou: [], toReview: [], noReply: [], notJoined: [], onTrack: 0, total: 0, recent };
   const mine = managedFilter(p);
   const rows = await many<Row>(
     db,
@@ -94,7 +97,11 @@ export async function buildTriage(db: D1Database, p: Principal, now: Date = new 
   const quiet = new Map<number, string>();
   const absent = new Map<number, string>();
   let onTrack = 0;
+  const since = nowIso(new Date(now.getTime() - 24 * HOUR));
   for (const r of rows) {
+    if (r.submitted_at && r.submitted_at >= since) recent.handedIn++;
+    if (r.status === 'blocked' && r.blocked_at && r.blocked_at >= since) recent.stuck++;
+    if (r.flag === 'question' && r.flag_at && r.flag_at >= since) recent.asked++;
     if (r.status === 'submitted') {
       toReview.push({ workId: r.work_id, assignmentId: r.assignment_id, name: r.student_name, className: r.class_name, title: r.title, submittedAt: r.submitted_at });
       continue;
@@ -123,5 +130,5 @@ export async function buildTriage(db: D1Database, p: Principal, now: Date = new 
   toReview.sort((a, b) => (a.submittedAt ?? '').localeCompare(b.submittedAt ?? ''));
   const noReply = [...quiet].filter(([id]) => !people.has(id)).map(([, name]) => name).sort();
   const notJoined = [...absent.values()].sort();
-  return { needsYou, toReview, noReply, notJoined, onTrack, total: rows.length };
+  return { needsYou, toReview, noReply, notJoined, onTrack, total: rows.length, recent };
 }

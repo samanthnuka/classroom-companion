@@ -167,10 +167,13 @@ VIEWS['teacher.today'] = async () => {
           ? button('Nudge', async () => toast((await api(`/teacher/work/${i.workId}/nudge`, { method: 'POST' })).message), 'ghost') : null,
         i.code === 'cant_upload' ? button('Received in class', async () => { await api(`/teacher/work/${i.workId}/received`, { method: 'POST' }); toast('Marked'); return show(); }) : null,
       ))));
+  const { handedIn, stuck, asked } = t.recent;
+  const recent = [handedIn && `${handedIn} handed in`, stuck && `${stuck} got stuck`, asked && `${asked} asked a question`].filter(Boolean);
   return [
     h('div', { class: 'stats' },
       [[t.needsYou.length, 'to talk to'], [t.toReview.length, 'to review'], [t.onTrack, 'on track']]
         .map(([n, l]) => h('div', { class: 'stat card' }, h('b', null, n), h('span', null, l)))),
+    t.total ? h('p', { class: 'muted' }, `Last 24 h: ${recent.join(' · ') || 'nothing new from students'}`) : null,
     t.noReply.length ? h('p', { class: 'muted' }, `No reply yet, nothing due soon: ${t.noReply.join(', ')}`) : null,
     t.notJoined.length ? h('details', { class: 'muted' }, h('summary', null, `${t.notJoined.length} not joined yet`), h('p', null, t.notJoined.join(', '))) : null,
     h('h2', null, 'Talk to, most urgent first'),

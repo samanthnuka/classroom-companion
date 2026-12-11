@@ -13,6 +13,15 @@ import { buildTriage, type Triage } from './triage';
 
 const TOP = 6;
 
+export function recentLine({ handedIn, stuck, asked }: Triage['recent']): string {
+  const parts = [
+    handedIn && `${handedIn} handed in`,
+    stuck && `${stuck} got stuck`,
+    asked && `${asked} asked a question`,
+  ].filter(Boolean);
+  return `Last 24 h: ${parts.length ? parts.join(' · ') : 'nothing new from students'}`;
+}
+
 export function digestList(t: Triage): string {
   const lines: string[] = [];
   if (t.needsYou.length) {
@@ -26,7 +35,7 @@ export function digestList(t: Triage): string {
   } else {
     lines.push(t.notJoined.length ? 'Nobody who has joined needs chasing right now.' : 'Nobody needs chasing right now. 🎉');
   }
-  lines.push('', `📥 To review: ${t.toReview.length}   ✅ On track: ${t.onTrack}`);
+  lines.push('', `📥 To review: ${t.toReview.length}   ✅ On track: ${t.onTrack}`, `🕘 ${recentLine(t.recent)}`);
   if (t.noReply.length) {
     const more = t.noReply.length > TOP ? ` and ${t.noReply.length - TOP} more` : '';
     lines.push(`⏳ No reply yet, nothing due soon: ${t.noReply.slice(0, TOP).join(', ')}${more}`);

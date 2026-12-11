@@ -69,3 +69,15 @@ describe('replying to an alert by swiping', () => {
     expect(w.inbox('aarav').at(-1)!.text).toContain('Neat work');
   });
 });
+
+describe('the briefing and the views', () => {
+  it('says what students did in the last 24 hours', async () => {
+    const w = await classroom();
+    expect((await w.say('anita', '/today'))[0].text).toContain('Last 24 h: nothing new from students');
+    await w.say('aarav', 'stuck on question 5');
+    expect((await w.say('anita', '/today'))[0].text).toContain('Last 24 h: 1 got stuck');
+    await w.say('aarav', '1) x = 7');
+    expect((await w.say('anita', '/today'))[0].text).toContain('Last 24 h: 1 handed in');
+    expect((await w.api('anita', '/teacher/today')).body.recent).toEqual({ handedIn: 1, stuck: 0, asked: 0 });
+  });
+});
