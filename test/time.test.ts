@@ -1,7 +1,7 @@
 // Relative deadlines are worked out by code, in the school's timezone.
 import { describe, expect, it } from 'vitest';
 import { formatWhen, inQuietHours, quietEndsAt, resolveDeadline, type DeadlineSpec } from '../src/lib/time';
-import { groundDeadline } from '../src/llm/understand';
+import { groundDeadline, withoutDueClause } from '../src/llm/understand';
 
 const at = (iso: string) => new Date(`${iso}+05:30`);
 const due = (spec: DeadlineSpec, now: string) => {
@@ -45,6 +45,24 @@ describe('what the teacher typed beats the model', () => {
   it('keeps "today" as today, even with the day named', () => {
     expect(read('submit today, Monday test', { type: 'relative', days: 0 }).due).toBe('Mon 14 Dec, 8:00 pm');
     expect(read('finish it before you leave', { type: 'relative', days: 0 }).due).toBe('Mon 14 Dec, 8:00 pm');
+  });
+
+  it('keeps a typed clock time', () => {
+    expect(read('9A homework: read pages 20 to 25 by Thursday 6pm', { type: 'weekday', weekday: 'thu' }).due).toBe('Thu 17 Dec, 6:00 pm');
+    expect(read('bring your notebook tomorrow at 7:30 am', { type: 'relative', days: 1 }).due).toBe('Tue 15 Dec, 7:30 am');
+    expect(read('the test was at 9am; revise tonight', { type: 'relative', days: 0 }).due).toBe('Mon 14 Dec, 8:00 pm');
+  });
+
+  it('cuts the due clause from the instructions and nothing else', () => {
+    expect(withoutDueClause('Do exercise 4.2 q1 to q8, bring it day after. Those who did the extra sheet can skip q8.'))
+      .toBe('Do exercise 4.2 q1 to q8. Those who did the extra sheet can skip q8.');
+    expect(withoutDueClause('Complete questions 1 to 8 and submit your homework by Friday evening.')).toBe('Complete questions 1 to 8.');
+    expect(withoutDueClause('Read chapter 3. Due tomorrow.')).toBe('Read chapter 3.');
+    expect(withoutDueClause('Do questions 1 to 8, and bring it the day after tomorrow.')).toBe('Do questions 1 to 8.');
+    expect(withoutDueClause('Show all working. Submit by 6pm tomorrow.')).toBe('Show all working.');
+    expect(withoutDueClause('Bring your geometry box tomorrow.')).toBe('Bring your geometry box tomorrow.');
+    expect(withoutDueClause('Write about what you will do on Sunday.')).toBe('Write about what you will do on Sunday.');
+    expect(withoutDueClause('Submit it on Monday.')).toBeNull();
   });
 
   it('keeps "evening" and "next"', () => {
