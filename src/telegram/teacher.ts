@@ -317,14 +317,37 @@ export async function proposeChange(ctx: Ctx, intent: TeacherIntent, assignmentI
   const title = intent.title && intent.title !== a.title ? intent.title : null;
   if (!dueAt && !instructions && !title) return say(ctx, `What should change in “${a.title}”?`);
 
+  // "Move it to Saturday" can mean the coming one, which may be before the date students have.
+  const weekLater = !!dueAt && dueAt < a.due_at && intent.deadline?.type === 'weekday';
+  return showChange(ctx, a, { token, assignmentId: a.id, dueAt, instructions, title, weekLater, namedSome: intent.student_names.length > 0 });
+}
+
+interface Change { token: string; assignmentId: number; dueAt: string | null; instructions: string | null; title: string | null; weekLater: boolean; namedSome: boolean }
+
+async function showChange(ctx: Ctx, a: NonNullable<Awaited<ReturnType<typeof getAssignment>>>, change: Change) {
+  const grant = ctx.p.teaching.find((t) => t.classId === a.class_id)!;
+  const tz = grant.timezone;
+  const { token, dueAt, instructions, title } = change;
   const lines = [`✏️ Change “${a.title}” (${grant.className})`];
   if (dueAt) lines.push(`Due: ${formatWhen(a.due_at, tz)} → ${formatWhen(dueAt, tz)}`);
+  if (dueAt && dueAt < a.due_at) lines.push('⚠️ That is earlier than the date students have now.');
   if (title) lines.push(`Name: ${title}`);
   if (instructions) lines.push(`Instructions will read:\n${instructions}`);
   // A change is for everyone who has the task; say so when the teacher named only some.
-  if (intent.student_names.length) lines.push('⚠️ This changes it for everyone who has the task, not only the students you named.');
-  await setState(ctx, 'change', { token, assignmentId: a.id, dueAt, instructions, title });
-  return say(ctx, lines.join('\n\n'), [[{ text: '✅ Apply & tell students', data: `apply:${token}` }, { text: '✖ Leave it', data: 'nvm' }]]);
+  if (change.namedSome) lines.push('⚠️ This changes it for everyone who has the task, not only the students you named.');
+  await setState(ctx, 'change', { ...change });
+  const buttons: Button[][] = [[{ text: '✅ Apply & tell students', data: `apply:${token}` }, { text: '✖ Leave it', data: 'nvm' }]];
+  if (change.weekLater) buttons.push([{ text: '📅 I meant a week later', data: `week:${token}` }]);
+  return say(ctx, lines.join('\n\n'), buttons);
+}
+
+export async function aWeekLater(ctx: Ctx, token: string) {
+  const state = await peekState(ctx);
+  const change = state?.state === 'change' ? (state.data as unknown as Change) : null;
+  if (!change?.dueAt || change.token !== token) return say(ctx, 'That change was already applied or has expired.');
+  await requireTeacherAssignment(ctx.db, ctx.p, change.assignmentId);
+  const a = (await getAssignment(ctx.db, change.assignmentId))!;
+  return showChange(ctx, a, { ...change, dueAt: addDays(change.dueAt, 7), weekLater: false });
 }
 
 export async function applyChange(ctx: Ctx, token: string) {

@@ -100,6 +100,7 @@ export async function handleCallback(ctx: Ctx, data: string): Promise<unknown> {
       return teacher.proposeChange(ctx, pending.intent, id);
     }
     case 'apply': return teacher.applyChange(ctx, a);
+    case 'week': return teacher.aWeekLater(ctx, a);
     case 'cxl': return teacher.cancel(ctx, id);
     case 'fbk': {
       const w = await requireTeacherWork(ctx.db, ctx.p, id);

@@ -232,6 +232,24 @@ describe('messages the live model reads wrongly', () => {
   });
 });
 
+describe('moving a due date', () => {
+  it('says when the new date is earlier, and offers the week after', async () => {
+    const w = await new World().setup();
+    await w.join('anita');
+    await w.join('aarav');
+    await w.say('anita', '8B: lab report, submit day after'); // Wednesday
+    await w.press('anita', 'Send to students');
+    const card = (await w.say('anita', 'lab report moved to tuesday'))[0];
+    expect(card.text).toContain('That is earlier than the date students have now.');
+    const later = (await w.press('anita', 'a week later'))[0];
+    expect(later.text).toContain('Tue 22 Dec');
+    expect(later.text).not.toContain('earlier');
+    expect(later.buttons.map((b) => b.text)).not.toContain('📅 I meant a week later');
+    await w.press('anita', 'Apply');
+    expect((await w.rows<{ due_at: string }>('SELECT due_at FROM assignments'))[0].due_at.startsWith('2026-12-22')).toBe(true);
+  });
+});
+
 describe('"I\'ll show it in class"', () => {
   it('is not reported to the teacher as a failure to send', async () => {
     const w = await twoTasks();
