@@ -73,7 +73,9 @@ const inviteLinker = async (db: D1Database) => {
 
 api.get('/me', (c) => {
   const p = c.get('p');
-  const classes = new Map(p.teaching.map((t) => [t.classId, { classId: t.classId, className: t.className, schoolName: t.schoolName, subject: t.subject, name: t.displayName, timezone: t.timezone }]));
+  // One entry per class, naming every subject this account takes there.
+  const subjects = (classId: number) => [...new Set(p.teaching.filter((t) => t.classId === classId).map((t) => t.subject).filter(Boolean))].join(', ') || null;
+  const classes = new Map(p.teaching.map((t) => [t.classId, { classId: t.classId, className: t.className, schoolName: t.schoolName, subject: subjects(t.classId), name: t.displayName, timezone: t.timezone }]));
   return c.json({
     demo: demoMode(c.env),
     telegramName: p.user.tg_name,
