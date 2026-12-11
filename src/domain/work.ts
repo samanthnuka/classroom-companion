@@ -156,6 +156,17 @@ export async function addSubmission(db: D1Database, s: NewSubmission): Promise<S
   return alreadyWaiting ? 'added' : 'received';
 }
 
+/** A photo of where they are stuck: kept for the teacher to see, but it is not finished work. */
+export async function attachFile(db: D1Database, s: Omit<NewSubmission, 'actorUserId'>) {
+  await run(
+    db,
+    `INSERT OR IGNORE INTO submissions (work_id, kind, text, file_id, file_unique_id, file_name, mime, source_key, created_at)
+     VALUES (?,?,?,?,?,?,?,?,?)`,
+    s.workId, s.kind, s.text?.slice(0, 4000) ?? null, s.fileId ?? null, s.fileUniqueId ?? null, s.fileName ?? null,
+    s.mime ?? null, s.sourceKey, nowIso(),
+  );
+}
+
 export async function giveFeedback(
   db: D1Database,
   f: { workId: number; teacherId: number; text: string; decision: 'completed' | 'needs_revision'; sourceKey: string },

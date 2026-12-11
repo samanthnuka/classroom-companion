@@ -6,7 +6,7 @@ import { many, one } from '../lib/db';
 import { formatWhen } from '../lib/time';
 import type { StudentProfile } from '../domain/access';
 import { OPEN_STATUSES, studentStatusText, type WorkStatus } from '../domain/status';
-import { acknowledge, addSubmission, raiseFlag, reportBlocked, reportProgress } from '../domain/work';
+import { acknowledge, addSubmission, attachFile, raiseFlag, reportBlocked, reportProgress } from '../domain/work';
 import { CONFIDENCE_FLOOR, interpretStudent, type StudentIntent } from '../llm/understand';
 import { transcribe } from '../llm/client';
 import { studentButtons, openApp } from '../messaging/render';
@@ -79,6 +79,16 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
   let target = replied ?? (open.length === 1 ? open[0] : undefined);
 
   if (m.file && m.file.kind !== 'voice') {
+    // The caption can say this is not finished work: a photo of the question they are stuck on.
+    const said = m.text ? await readMessage(ctx, student, open, m.text) : null;
+    if (said?.ok && said.data.confidence >= CONFIDENCE_FLOOR && (said.data.intent === 'blocked' || said.data.intent === 'question')) {
+      if (!replied && said.data.item && open[said.data.item - 1]) target = open[said.data.item - 1];
+      const key = sourceKey(ctx, m.messageId);
+      const note = said.data.note ?? m.text.slice(0, 160);
+      if (target) return applyIntent(ctx, student, target, said.data.intent, note, m.text, m.file, key);
+      await hold('pending', { text: m.text, file: m.file, intent: said.data.intent, note, key } satisfies Pending);
+      return say(ctx, 'Which task is this about?', pickButtons(open));
+    }
     if (target) return submit(ctx, target, m.file, m.text, sourceKey(ctx, m.messageId));
     await hold('pending', { text: m.text, file: m.file, intent: 'answer', key: sourceKey(ctx, m.messageId) } satisfies Pending);
     return say(ctx, 'Got the file. Which task is it for?', pickButtons(open));
@@ -98,12 +108,7 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
   }
   if (!text) return say(ctx, 'Send me a message, photo, file or voice note about your homework.');
 
-  const res = await interpretStudent(ctx.env, {
-    message: text,
-    open: open.map((w, i) => ({ n: i + 1, subject: w.subject, title: w.title, due: formatWhen(w.due_at, student.timezone), status: studentStatusText(w.status) })),
-    actorUserId: ctx.p.user.id,
-    schoolId: student.schoolId,
-  });
+  const res = await readMessage(ctx, student, open, text);
   const read = res.ok ? res.data : null;
   if (!replied && read?.item && open[read.item - 1]) target = open[read.item - 1];
 
@@ -123,6 +128,14 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
   }
   return applyIntent(ctx, student, target, read.intent, read.note ?? text.slice(0, 160), text, m.file, pending.key);
 }
+
+const readMessage = (ctx: Ctx, student: StudentProfile, open: OpenWork[], message: string) =>
+  interpretStudent(ctx.env, {
+    message,
+    open: open.map((w, i) => ({ n: i + 1, subject: w.subject, title: w.title, due: formatWhen(w.due_at, student.timezone), status: studentStatusText(w.status) })),
+    actorUserId: ctx.p.user.id,
+    schoolId: student.schoolId,
+  });
 
 /** Finish a message that needed the student to tap a task or a meaning. */
 export async function resumePending(ctx: Ctx, student: StudentProfile, choice: { workId?: number; intent?: StudentIntent['intent'] }) {
@@ -150,6 +163,19 @@ async function applyIntent(
   const due = formatWhen(w.due_at, student.timezone);
   const me = ctx.p.user.id;
 
+  // A file sent with a question or "I'm stuck" is shown to the teacher; one tap turns it into the submission.
+  const shows = file && file.kind !== 'voice' && (intent === 'blocked' || intent === 'question');
+  const finished: Button[][] = [];
+  if (shows) {
+    await attachFile(ctx.db, {
+      workId: w.id, kind: file.kind, text: text || null, fileId: file.fileId, fileUniqueId: file.fileUniqueId,
+      fileName: file.fileName, mime: file.mime, sourceKey: key,
+    });
+    await setState(ctx, 'pending', { text, file, intent: 'answer', workId: w.id, studentId: student.studentId, key } satisfies Pending);
+    finished.push([{ text: 'That was my finished work 📤', data: `pick:${w.id}` }]);
+    note = `${note} (file attached)`.slice(0, 200);
+  }
+
   switch (intent) {
     case 'acknowledge':
       await acknowledge(ctx.db, w.id, me);
@@ -160,11 +186,11 @@ async function applyIntent(
     case 'blocked': {
       const ok = await reportBlocked(ctx.db, w.id, me, note);
       if (!ok) return say(ctx, `"${w.title}" is already submitted. Your teacher will review it.`);
-      return say(ctx, `Thanks for saying. I've told ${teacher(w)} you're stuck on "${w.title}": “${note}”`, [[{ text: 'Add more detail', data: `stuck:${w.id}` }]]);
+      return say(ctx, `Thanks for saying. I've told ${teacher(w)} you're stuck on "${w.title}": “${note}”`, [[{ text: 'Add more detail', data: `stuck:${w.id}` }], ...finished]);
     }
     case 'question':
       await raiseFlag(ctx.db, w.id, 'question', note, me);
-      return say(ctx, `Here is what was set for "${w.title}":\n\n${w.instructions}\n\n⏰ Due ${due}\n\nI've also passed your question to ${teacher(w)}.`);
+      return say(ctx, `Here is what was set for "${w.title}":\n\n${w.instructions}\n\n⏰ Due ${due}\n\nI've also passed your question to ${teacher(w)}.`, finished.length ? finished : undefined);
     case 'says_done':
       await reportProgress(ctx.db, w.id, me, note);
       await setState(ctx, 'awaiting_answer', { workId: w.id, studentId: student.studentId });

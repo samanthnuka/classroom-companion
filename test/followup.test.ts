@@ -162,3 +162,27 @@ describe('"I never got it"', () => {
     expect(reply).toHaveLength(6);
   });
 });
+
+describe('a photo with a caption', () => {
+  it('is not counted as finished work when the caption says they are stuck', async () => {
+    const w = await classroom();
+    const reply = await w.photo('aarav', 'p9', 'mam stuck on this one');
+    expect(reply[0].text).toContain("you're stuck");
+    expect((await w.rows<{ status: string }>('SELECT status FROM work WHERE student_id IN (SELECT id FROM students WHERE name = ?)', 'Aarav Sharma'))[0].status).toBe('blocked');
+    expect(alerts(w)).toHaveLength(1);
+    const [{ id }] = await w.rows<{ id: number }>('SELECT id FROM assignments');
+    const mine = (await w.api('anita', `/teacher/assignments/${id}`)).body.work.find((x: any) => x.name === 'Aarav Sharma');
+    expect(mine.submissions).toMatchObject([{ kind: 'photo', hasFile: true }]);
+
+    const done = await w.press('aarav', 'That was my finished work');
+    expect(done[0].text).toContain('Received for');
+    expect((await w.rows<{ status: string }>("SELECT status FROM work WHERE status = 'submitted'"))).toHaveLength(1);
+    expect((await w.rows('SELECT id FROM submissions'))).toHaveLength(1);
+  });
+
+  it('is the submission when the caption does not ask for help', async () => {
+    const w = await classroom();
+    const reply = await w.photo('aarav', 'p10', 'here is my work');
+    expect(reply[0].text).toContain('Received for');
+  });
+});
