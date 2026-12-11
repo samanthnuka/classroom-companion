@@ -71,6 +71,8 @@ export async function tick(env: Env, now: Date = new Date()) {
     if (now.getUTCMinutes() === 0) {
       await run(env.DB, `DELETE FROM updates_seen WHERE received_at < ?`, nowIso(new Date(now.getTime() - 3 * 86400_000)));
       await run(env.DB, `DELETE FROM chat_state WHERE expires_at < ?`, nowIso(now));
+      // A dashboard link is dead after ten minutes; its used-up mark is only kept a day.
+      await run(env.DB, `DELETE FROM settings WHERE key LIKE 'link:%' AND value < ?`, nowIso(new Date(now.getTime() - 86400_000)));
     }
   });
 }

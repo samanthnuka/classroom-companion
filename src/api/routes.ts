@@ -2,13 +2,14 @@
 // that this person may touch the class, student or piece of work named in the request.
 
 import { Hono } from 'hono';
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { z } from 'zod';
 import { demoMode, type Env } from '../env';
 import { getSetting, many, marks, nowIso, one, run } from '../lib/db';
 import { log, record } from '../lib/log';
 import { formatWhen, fromLocalInput, inQuietHours, toLocalInput } from '../lib/time';
 import {
-  AccessDenied, asChosen, asTeacher, deny, loadPrincipal, ownsStudent, requireClassManager, requireCoordinator, requireOwnWork,
+  AccessDenied, asChosen, asTeacher, bothSections, deny, loadPrincipal, ownsStudent, requireClassManager, requireCoordinator, requireOwnWork,
   requireTeacherAssignment, requireTeacherClass, requireTeacherWork, managedFilter, manages, teachingClassIds, coordinates,
   type Principal, type UserRow,
 } from '../domain/access';
@@ -25,28 +26,74 @@ import { ASAP, enqueue, flushOutbox } from '../messaging/outbox';
 import { downloadFile } from '../telegram/api';
 import { DEMO_JUMPS, describeRun } from '../telegram/demo';
 import { validateInitData } from './auth';
+import { dashboardLink, issue, SESSION_COOKIE, SESSION_SECONDS, verify } from './session';
 
-type App = { Bindings: Env; Variables: { p: Principal; full: Principal } };
+type App = { Bindings: Env; Variables: { p: Principal; full: Principal; via: 'telegram' | 'browser' } };
 export const api = new Hono<App>();
+
+/** The address the bot was set up with, the same one its own buttons use. */
+const originOf = async (c: { env: Env; req: { url: string } }) =>
+  c.env.PUBLIC_URL?.replace(/\/+$/, '') || (await getSetting(c.env.DB, 'public_url')) || new URL(c.req.url).origin;
+
+// The two ways into a browser tab. They come before the sign-in check because they are how a browser gets signed in.
+api.post('/session', async (c) => {
+  const { link } = await body(c, z.object({ link: z.string().max(600) }));
+  const retry = 'Open the app in Telegram, or send /dashboard to the bot, for a new link.';
+  const claims = await verify(c.env.TELEGRAM_BOT_TOKEN, link, 'link');
+  if (!claims) return c.json({ error: `This link has expired. ${retry}` }, 401);
+  const user = await one<UserRow>(c.env.DB, 'SELECT * FROM users WHERE tg_id = ?', claims.u);
+  if (!user) return c.json({ error: `This link is not valid. ${retry}` }, 401);
+  // A link works once: the first person to trade it wins, and nobody can trade it again.
+  if (!(await run(c.env.DB, `INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)`, `link:${claims.n}`, nowIso()))) {
+    return c.json({ error: `This link was already used. ${retry}` }, 401);
+  }
+  const { token } = await issue(c.env.TELEGRAM_BOT_TOKEN, 'session', claims.u, SESSION_SECONDS);
+  setCookie(c, SESSION_COOKIE, token, { httpOnly: true, secure: true, sameSite: 'Strict', path: '/api', maxAge: SESSION_SECONDS });
+  log('browser_session_started', { userId: user.id });
+  return c.json({ ok: true });
+});
+api.post('/session/end', (c) => {
+  deleteCookie(c, SESSION_COOKIE, { path: '/api', secure: true });
+  return c.json({ ok: true });
+});
 
 api.use('*', async (c, next) => {
   const header = c.req.header('authorization') ?? '';
   const tgUser = await validateInitData(header.startsWith('tma ') ? header.slice(4) : '', c.env.TELEGRAM_BOT_TOKEN);
-  if (!tgUser) return c.json({ error: 'Please open this from inside Telegram. (Sign-in missing or expired.)' }, 401);
+  let user: UserRow | null = null;
+  let via: 'telegram' | 'browser' = 'telegram';
+  if (tgUser) {
+    const name = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ') || null;
+    // In a private chat the chat id equals the user id.
+    await run(c.env.DB, `INSERT OR IGNORE INTO users (tg_id, chat_id, tg_name, tg_username, created_at) VALUES (?,?,?,?,?)`,
+      tgUser.id, tgUser.id, name, tgUser.username ?? null, nowIso());
+    user = await one<UserRow>(c.env.DB, 'SELECT * FROM users WHERE tg_id = ?', tgUser.id);
+  } else {
+    const session = await verify(c.env.TELEGRAM_BOT_TOKEN, getCookie(c, SESSION_COOKIE), 'session');
+    if (session) {
+      // A cookie goes along with any request a web page makes, so a change must carry a header only our own page can add.
+      if (c.req.method !== 'GET' && c.req.header('x-requested-with') !== 'classroom-companion') return c.json({ error: 'Not allowed.' }, 403);
+      user = await one<UserRow>(c.env.DB, 'SELECT * FROM users WHERE tg_id = ?', session.u);
+      via = 'browser';
+    }
+  }
+  if (!user) return c.json({ error: 'Please open this from inside Telegram, or send /dashboard to the bot. (Sign-in missing or expired.)' }, 401);
 
-  const name = [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ') || null;
-  // In a private chat the chat id equals the user id.
-  await run(c.env.DB, `INSERT OR IGNORE INTO users (tg_id, chat_id, tg_name, tg_username, created_at) VALUES (?,?,?,?,?)`,
-    tgUser.id, tgUser.id, name, tgUser.username ?? null, nowIso());
-  const user = (await one<UserRow>(c.env.DB, 'SELECT * FROM users WHERE tg_id = ?', tgUser.id))!;
   const full = await loadPrincipal(c.env.DB, user);
   // The app says which teacher it is showing ("*" is all of them, whatever the chat is set to).
   // Without it, the chat's /switch decides. A name only narrows what this person already has.
   const shown = c.req.header('x-teacher');
   c.set('full', full);
+  c.set('via', via);
   c.set('p', shown == null ? asChosen(full) : shown === '*' ? full : asTeacher(full, decodeName(shown)));
   await next();
   if (c.req.method !== 'GET') await flushOutbox(c.env);
+});
+
+/** From inside Telegram only: a link that opens the dashboard, already signed in, in the browser. */
+api.post('/browser-link', async (c) => {
+  if (c.get('via') !== 'telegram') return c.json({ error: 'Ask for this from inside Telegram.' }, 403);
+  return c.json({ url: await dashboardLink(c.env.TELEGRAM_BOT_TOKEN, await originOf(c), c.get('p').user.tg_id) });
 });
 
 /** A name from a header, which carries only plain characters: the app sends it URL-encoded. */
@@ -91,14 +138,18 @@ api.get('/me', (c) => {
   const names = [...new Set(p.teaching.map((t) => t.displayName))].sort((a, b) => a.localeCompare(b));
   const teachers = names.map((name) => {
     const own = p.teaching.filter((t) => t.displayName === name);
+    // Both: this teacher takes one subject in two sections, so one message may make a task for each.
+    const both = bothSections(asTeacher(p, name), null);
     return {
       name,
       subjects: [...new Set(own.map((t) => t.subject).filter(Boolean))].join(', ') || null,
       classes: [...new Map(own.map((t) => [t.classId, { classId: t.classId, className: t.className }])).values()].sort((x, y) => x.className.localeCompare(y.className)),
+      both: both ? { subject: both.subject, classIds: both.sections.map((s) => s.classId) } : null,
     };
   });
   return c.json({
     demo: demoMode(c.env),
+    via: c.get('via'),
     telegramName: p.user.tg_name,
     coordinator: p.coordinatorOf.map(({ schoolId, schoolName }) => ({ schoolId, schoolName })),
     teacher: [...classes.values()],

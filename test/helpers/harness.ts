@@ -77,7 +77,7 @@ export class World {
         const code = this.failSend(body.chat_id);
         if (code) return Response.json({ ok: false, error_code: code, description: code === 403 ? 'Forbidden: bot was blocked by the user' : 'Internal Server Error' });
         const messageId = ++this.messageId;
-        const buttons = (body.reply_markup?.inline_keyboard ?? []).flat().map((b: any) => ({ text: b.text, data: b.callback_data, url: b.web_app?.url }));
+        const buttons = (body.reply_markup?.inline_keyboard ?? []).flat().map((b: any) => ({ text: b.text, data: b.callback_data, url: b.web_app?.url ?? b.url }));
         this.sent.push({ chatId: body.chat_id, messageId, text: body.text, buttons });
         return Response.json({ ok: true, result: { message_id: messageId } });
       }
@@ -85,7 +85,7 @@ export class World {
         const old = this.sent.find((s) => s.chatId === body.chat_id && s.messageId === body.message_id);
         if (!old) return Response.json({ ok: false, error_code: 400, description: 'Bad Request: message to edit not found' });
         old.text = body.text;
-        old.buttons = (body.reply_markup?.inline_keyboard ?? []).flat().map((b: any) => ({ text: b.text, data: b.callback_data, url: b.web_app?.url }));
+        old.buttons = (body.reply_markup?.inline_keyboard ?? []).flat().map((b: any) => ({ text: b.text, data: b.callback_data, url: b.web_app?.url ?? b.url }));
         return Response.json({ ok: true, result: { message_id: old.messageId } });
       }
       if (method === 'sendPhoto' || method === 'sendDocument' || method === 'sendVoice') {

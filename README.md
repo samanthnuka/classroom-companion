@@ -177,6 +177,12 @@ refusal is logged as `access_denied`.
   subject in the school roster, so it follows whoever teaches that way, not two fixed names.
 - Lost phone or wrong person: reset the link in the Mini App; the old link stops working.
 - The Mini App sends Telegram's signed `initData`; the server checks the HMAC and age (24 hours).
+- **Dashboard in a browser** (`/dashboard`, or *Open full dashboard* in the app): a browser has no `initData`, so
+  the bot or the app makes a link that works **once, for 10 minutes**, signed with the bot token and carried in the
+  URL fragment (no server or log sees it). The page trades it for an `HttpOnly`, `Secure`, `SameSite=Strict`
+  cookie that lasts 8 hours and goes only to `/api`; changes made with it must carry a header only the app's own
+  page can add. A cookie cannot make further links, and everything after sign-in is the same permission check.
+  Used links are remembered for a day (`settings`, no schema change) and then forgotten.
 
 ## State model
 

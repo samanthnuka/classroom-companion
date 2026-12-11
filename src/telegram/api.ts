@@ -27,14 +27,14 @@ export async function tg<T = unknown>(env: Env, method: string, params: Record<s
   return body.result as T;
 }
 
-export type Button = { text: string; data: string } | { text: string; webApp: string };
+export type Button = { text: string; data: string } | { text: string; webApp: string } | { text: string; url: string };
 
 export function keyboard(buttons?: Button[][]) {
   const rows = (buttons ?? []).filter((r) => r.length);
   if (!rows.length) return undefined;
   return {
     inline_keyboard: rows.map((row) =>
-      row.map((b) => ('data' in b ? { text: b.text, callback_data: b.data } : { text: b.text, web_app: { url: b.webApp } })),
+      row.map((b) => ('data' in b ? { text: b.text, callback_data: b.data } : 'url' in b ? { text: b.text, url: b.url } : { text: b.text, web_app: { url: b.webApp } })),
     ),
   };
 }

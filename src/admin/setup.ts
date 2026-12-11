@@ -23,6 +23,7 @@ export async function connectBot(env: Env, origin: string) {
     commands: [
       { command: 'today', description: 'Teachers: who to talk to. Students: what is due' },
       { command: 'app', description: 'Open the app' },
+      { command: 'dashboard', description: 'Open the dashboard in your browser' },
       { command: 'switch', description: 'Change role (teacher / student)' },
       { command: 'help', description: 'What can I say?' },
     ],

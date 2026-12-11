@@ -3,6 +3,7 @@
 import { many, one, run } from '../lib/db';
 import { record } from '../lib/log';
 import { isStaff, loadPrincipal, persona } from '../domain/access';
+import { dashboardLink } from '../api/session';
 import { findInvite, redeemInvite, tooManyBadCodes } from '../domain/onboarding';
 import { enqueue } from '../messaging/outbox';
 import { openApp } from '../messaging/render';
@@ -89,7 +90,14 @@ export async function help(ctx: Ctx) {
   const teacherLines = ctx.p.teaching.length
     ? `Type a task, a change, or a question:\n• ${teacherExample(ctx.p.teaching[0].className)}\n• “Who is at risk this week?”\n\n/today – who to talk to\n`
     : '/today – how each class is doing\n';
-  return say(ctx, `${teacherLines}/app – open the app\n/switch – change role`, [openApp(ctx.publicUrl)]);
+  return say(ctx, `${teacherLines}/app – open the app\n/dashboard – open it in the browser\n/switch – change role`, [openApp(ctx.publicUrl)]);
+}
+
+/** A link that opens the dashboard in the phone's browser, already signed in. It works once. */
+export async function dashboard(ctx: Ctx) {
+  if (!ctx.publicUrl?.startsWith('https://')) return say(ctx, 'The browser dashboard needs this bot\'s https address, which is not set yet. Run /setup → Reconnect.');
+  const url = await dashboardLink(ctx.env.TELEGRAM_BOT_TOKEN, ctx.publicUrl, ctx.p.user.tg_id);
+  return say(ctx, 'Your dashboard, in the browser 🖥️\n\nThe link is for you only: it works once and stops in 10 minutes. If it opens inside Telegram, use ⋮ → Open in Chrome. Send /dashboard again for a new one.', [[{ text: 'Open dashboard', url }]]);
 }
 
 /** One Telegram account can be a teacher AND a coordinator, or hold two siblings. */

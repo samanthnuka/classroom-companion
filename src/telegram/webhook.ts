@@ -11,7 +11,7 @@ import { sendMessage, tg } from './api';
 import { handleCallback } from './callbacks';
 import { clearState, peekState, say, setState, type Ctx, type Incoming, type IncomingFile } from './context';
 import { remindMenu } from './demo';
-import { handleCode, help, NOT_LINKED, showSwitch, welcome } from './onboarding';
+import { dashboard, handleCode, help, NOT_LINKED, showSwitch, welcome } from './onboarding';
 import { handleStudent, studentToday } from './student';
 import * as teacher from './teacher';
 
@@ -129,6 +129,7 @@ async function handleMessage(ctx: Ctx, message: TgMessage) {
     if (command === '/help') return help(ctx);
     if (who.type === 'unknown') return say(ctx, NOT_LINKED);
     if (command === '/app') return say(ctx, 'Open Classroom Companion:', [openApp(ctx.publicUrl)]);
+    if (command === '/dashboard') return dashboard(ctx);
     if (command === '/switch') return showSwitch(ctx);
     if (command === '/today' || command === '/risk') {
       if (who.type === 'student') return studentToday(ctx, who.student);
