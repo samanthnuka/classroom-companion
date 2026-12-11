@@ -2,6 +2,7 @@
 // in one place: quiet hours, retries, "do not send twice", and survival across restarts.
 // (Direct replies to something a person just typed are sent immediately.)
 
+import { currentTeacherSql, teacherNameSql } from '../domain/access';
 import type { Env } from '../env';
 import { getSetting, many, marks, nowIso, run } from '../lib/db';
 import { eventStatement } from '../lib/log';
@@ -20,7 +21,7 @@ export const ASAP = '';
 
 interface Row {
   id: number; school_id: number; user_id: number | null; student_id: number | null; work_id: number | null;
-  assignment_id: number | null; kind: OutboxKind; payload: string; attempts: number;
+  assignment_id: number | null; kind: OutboxKind; payload: string; attempts: number; created_at: string;
 }
 
 export interface NewMessage {
@@ -55,6 +56,20 @@ export async function enqueueMany(db: D1Database, messages: NewMessage[]) {
   if (messages.length) await db.batch(messages.map((m) => enqueueStatement(db, m)));
 }
 
+/** How long an alert for a subject nobody teaches is kept, and how often it is looked at again. */
+export const VACANT_DAYS = 3;
+export const VACANT_RECHECK_MINUTES = 30;
+
+/** Tells each coordinator of the school, at most once a day per subject and class. Nothing a student said is in it. */
+export function vacancyNotice(db: D1Database, schoolId: number, classId: number, className: string, subject: string | null, day: string): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT OR IGNORE INTO outbox (school_id, user_id, kind, payload, dedupe_key, not_before, created_at)
+       SELECT ?1, g.user_id, 'vacancy', ?2, 'vacancy:' || ?3 || ':' || g.user_id, ?4, ?5 FROM staff g WHERE g.school_id = ?1 AND g.role = 'coordinator'`,
+    )
+    .bind(schoolId, JSON.stringify({ className, subject }), `${classId}:${(subject ?? '').toLowerCase()}:${day}`, ASAP, nowIso());
+}
+
 export interface FlushResult { sent: number; held: number; failed: number; skipped: number }
 
 export async function flushOutbox(env: Env, now: Date = new Date()): Promise<FlushResult> {
@@ -70,27 +85,35 @@ export async function flushOutbox(env: Env, now: Date = new Date()): Promise<Flu
     db,
     `UPDATE outbox SET status = 'sending', claimed_at = ?
       WHERE id IN (SELECT id FROM outbox WHERE status = 'pending' AND not_before <= ? ORDER BY id LIMIT ?)
-      RETURNING id, school_id, user_id, student_id, work_id, assignment_id, kind, payload, attempts`,
+      RETURNING id, school_id, user_id, student_id, work_id, assignment_id, kind, payload, attempts, created_at`,
     stamp, stamp, SEND_BATCH,
   );
   if (!claimed.length) return result;
   claimed.sort((a, b) => a.id - b.id);
 
   const publicUrl = await getSetting(db, 'public_url');
+  // A teacher's alert goes to whoever has the task today, not to whoever set it: a teacher who left (or
+  // was made inactive) stops hearing about the class, and the person who takes over starts. When the
+  // subject has no teacher at the moment the alert waits (see `vacant` below).
+  const owner = currentTeacherSql('a');
   const context = await many<any>(
     db,
     `SELECT o.id, sc.timezone, sc.quiet_start, sc.quiet_end,
             st.name AS student_name, u.id AS recipient_id, u.chat_id, u.reachable,
             w.status AS work_status, a.status AS assignment_status, a.title, a.subject, a.instructions, a.due_at,
-            c.name AS class_name,
-            (SELECT display_name FROM staff WHERE user_id = a.teacher_id AND class_id = a.class_id ORDER BY lower(subject) = lower(a.subject) DESC LIMIT 1) AS teacher_name
+            c.name AS class_name, a.class_id,
+            ${teacherNameSql('a')} AS teacher_name,
+            (o.kind = 'teacher_alert' AND a.id IS NOT NULL AND ${owner} IS NULL) AS vacant
        FROM outbox o
        JOIN schools sc ON sc.id = o.school_id
        LEFT JOIN students st ON st.id = o.student_id
-       LEFT JOIN users u ON u.id = CASE WHEN o.user_id IS NOT NULL THEN o.user_id ELSE st.user_id END
        LEFT JOIN work w ON w.id = o.work_id
        LEFT JOIN assignments a ON a.id = o.assignment_id
        LEFT JOIN classes c ON c.id = a.class_id
+       LEFT JOIN users u ON u.id = CASE
+              WHEN o.kind = 'teacher_alert' AND a.id IS NOT NULL THEN ${owner}
+              WHEN o.user_id IS NOT NULL THEN o.user_id
+              ELSE st.user_id END
       WHERE o.id IN (${marks(claimed.length)})`,
     ...claimed.map((r) => r.id),
   );
@@ -103,6 +126,21 @@ export async function flushOutbox(env: Env, now: Date = new Date()): Promise<Flu
 
   for (const row of claimed) {
     const c = byId.get(row.id);
+
+    // Nobody teaches this subject in this class (the teacher left, and the coordinator has not yet approved
+    // a cover or added someone). The alert is kept, not sent to anyone, and the coordinator is told, once a day.
+    if (c?.vacant) {
+      if (Date.parse(row.created_at) < now.getTime() - VACANT_DAYS * 86_400_000) {
+        later.push(mark(row.id, 'skipped', 'no teacher took this subject in time'));
+        result.skipped++;
+      } else {
+        later.push(db.prepare(`UPDATE outbox SET status = 'pending', not_before = ? WHERE id = ?`)
+          .bind(nowIso(new Date(now.getTime() + VACANT_RECHECK_MINUTES * 60_000)), row.id));
+        later.push(vacancyNotice(db, row.school_id, c.class_id, c.class_name, c.subject, stamp.slice(0, 10)));
+        result.held++;
+      }
+      continue;
+    }
 
     if (!c || c.chat_id == null) {
       later.push(mark(row.id, 'skipped', 'recipient not linked'));

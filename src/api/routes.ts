@@ -7,12 +7,18 @@ import { z } from 'zod';
 import { demoMode, type Env } from '../env';
 import { getSetting, many, marks, nowIso, one, run } from '../lib/db';
 import { log, record } from '../lib/log';
-import { formatWhen, fromLocalInput, inQuietHours, toLocalInput } from '../lib/time';
+import { formatWhen, fromLocalInput, inQuietHours, localDayKey, toLocalInput } from '../lib/time';
 import {
-  AccessDenied, asChosen, asTeacher, bothSections, deny, loadPrincipal, ownsStudent, requireClassManager, requireCoordinator, requireOwnWork,
-  requireTeacherAssignment, requireTeacherClass, requireTeacherWork, managedFilter, manages, teachingClassIds, coordinates,
-  type Principal, type UserRow,
+  AccessDenied, asChosen, asTeacher, bothSections, deny, loadPrincipal, ownsStudent, requireClassManager, requireCoordinatedClass,
+  requireCoordinatedInvite, requireCoordinatedRecord, requireCoordinatedStudent, requireCoordinatedTeacher, requireCoordinator,
+  requireOwnWork, requireTeacherAssignment, requireTeacherClass, requireTeacherWork, managedFilter, manages, teachingClassIds, coordinates,
+  teacherNameSql, type Principal, type UserRow,
 } from '../domain/access';
+import {
+  activateStudent, activateTeacher, addTeacher, cancelInvite, deleteStudent, deleteTeacher, inactivateStudent, inactivateTeacher,
+  INACTIVE_PREFIX, loadInactiveTeacher, loadTeacher, peopleOverview, replaceTeacher, transferStudent, type InactiveRecord,
+} from '../domain/admin';
+import { approveCover, endCover } from '../domain/covers';
 import { cancelAssignment, createDraft, getAssignment, publishAssignment, sameDayWorkload, updateAssignment } from '../domain/assignments';
 import { addStudents, createClass, createInvite, moveStudent, reinviteStudent } from '../domain/onboarding';
 import { runReminders } from '../domain/reminders';
@@ -154,7 +160,8 @@ api.get('/me', (c) => {
     coordinator: p.coordinatorOf.map(({ schoolId, schoolName }) => ({ schoolId, schoolName })),
     teacher: [...classes.values()],
     teachers,
-    students: p.students.map(({ studentId, name, className, schoolName }) => ({ studentId, name, className, schoolName })),
+    // No section: made inactive, or transferred. They can still open the app, and are told why it is empty.
+    students: p.students.map(({ studentId, name, className, schoolName, classId }) => ({ studentId, name, className, schoolName, inactive: classId == null })),
     actingAs: p.user.acting_as,
   });
 });
@@ -440,7 +447,7 @@ api.get('/student/:studentId/work', async (c) => {
   const rows = await many<any>(
     db,
     `SELECT w.id, w.status, w.note, a.title, a.subject, a.instructions, a.due_at,
-            (SELECT display_name FROM staff WHERE user_id = a.teacher_id AND class_id = a.class_id ORDER BY lower(subject) = lower(a.subject) DESC LIMIT 1) AS teacher
+            ${teacherNameSql()} AS teacher
        FROM work w JOIN assignments a ON a.id = w.assignment_id
       WHERE w.student_id = ? AND a.status <> 'draft' ORDER BY a.due_at DESC LIMIT 40`,
     studentId,
@@ -569,15 +576,168 @@ api.post('/coordinator/classes/:classId/teachers', async (c) => {
   return c.json({ code, link: (await inviteLinker(c.env.DB))(code) });
 });
 
+// ---- people: the coordinator adds, moves, makes inactive, transfers, replaces and deletes ----
+// Each target is loaded by its id and its school is taken from that row (access.ts), so an id from
+// another school, or one that was made up, is the same 404 as anything else. Deleting asks for
+// {"confirm": true} in the request itself, so no stray call can erase anyone.
+
+const confirmed = z.object({ confirm: z.literal(true, 'Confirm to continue.') });
+const refuse = (what: string): never => { throw new BadRequest(what); };
+
+api.get('/coordinator/schools/:id/people', async (c) => {
+  const p = c.get('p');
+  const schoolId = idParam(c.req.param('id'));
+  await requireCoordinator(c.env.DB, p, schoolId);
+  return c.json(await peopleOverview(c.env.DB, schoolId, await inviteLinker(c.env.DB)));
+});
+
 api.post('/coordinator/students/:id/move', async (c) => {
   const p = c.get('p');
-  const studentId = idParam(c.req.param('id'));
-  const s = await one<{ school_id: number }>(c.env.DB, 'SELECT school_id FROM students WHERE id = ?', studentId);
-  if (!s) throw new AccessDenied('student');
-  await requireCoordinator(c.env.DB, p, s.school_id);
+  const s = await requireCoordinatedStudent(c.env.DB, p, idParam(c.req.param('id')));
   const { classId } = await body(c, z.object({ classId: z.number().int() }));
-  const moved = await moveStudent(c.env.DB, studentId, classId, p.user.id);
-  if (!moved) throw new BadRequest('Pick a different class in the same school.');
+  const target = await requireCoordinatedClass(c.env.DB, p, classId);
+  if (target.school_id !== s.school_id) await deny(c.env.DB, p, `class ${classId}`);
+  const moved = await moveStudent(c.env.DB, s.id, target.id, p.user.id);
+  if (!moved) throw new BadRequest('Pick a different section. A student who is inactive or transferred is made active instead.');
+  return c.json({ ok: true });
+});
+
+api.post('/coordinator/students/:id/inactivate', async (c) => {
+  const p = c.get('p');
+  const s = await requireCoordinatedStudent(c.env.DB, p, idParam(c.req.param('id')));
+  if ((await inactivateStudent(c.env.DB, s.id, p.user.id)) !== 'ok') refuse(`${s.name} is not in a section right now.`);
+  return c.json({ ok: true });
+});
+
+api.post('/coordinator/students/:id/activate', async (c) => {
+  const p = c.get('p');
+  const s = await requireCoordinatedStudent(c.env.DB, p, idParam(c.req.param('id')));
+  const { classId } = await body(c, z.object({ classId: z.number().int({ message: 'Pick the section.' }) }));
+  const target = await requireCoordinatedClass(c.env.DB, p, classId);
+  if (target.school_id !== s.school_id) await deny(c.env.DB, p, `class ${classId}`);
+  const r = await activateStudent(c.env.DB, s.id, target.id, p.user.id);
+  if (r.result === 'already') refuse(`${s.name} is already in a section.`);
+  if (r.result !== 'ok') await deny(c.env.DB, p, `class ${classId}`);
+  return c.json({ ok: true, code: r.code ?? null, link: r.code ? (await inviteLinker(c.env.DB))(r.code) : null });
+});
+
+api.post('/coordinator/students/:id/transfer', async (c) => {
+  const p = c.get('p');
+  const s = await requireCoordinatedStudent(c.env.DB, p, idParam(c.req.param('id')));
+  const school = (await one<{ timezone: string }>(c.env.DB, 'SELECT timezone FROM schools WHERE id = ?', s.school_id))!;
+  const input = await body(c, z.object({
+    note: z.string().trim().max(120).optional(),
+    on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a date like 2026-12-12.').optional(),
+  }));
+  const r = await transferStudent(c.env.DB, s.id, { on: input.on ?? localDayKey(new Date(), school.timezone), note: input.note }, p.user.id);
+  if (r !== 'ok') refuse(`${s.name} is already marked as transferred.`);
+  return c.json({ ok: true });
+});
+
+api.post('/coordinator/students/:id/delete', async (c) => {
+  const p = c.get('p');
+  const s = await requireCoordinatedStudent(c.env.DB, p, idParam(c.req.param('id')));
+  await body(c, confirmed);
+  await deleteStudent(c.env.DB, s.id, p.user.id);
+  return c.json({ ok: true });
+});
+
+const inviteList = async (db: D1Database, invites: { code: string; classId: number; className: string; subject: string | null }[]) => {
+  const link = await inviteLinker(db);
+  return invites.map((i) => ({ code: i.code, link: link(i.code), className: i.className, subject: i.subject }));
+};
+
+api.post('/coordinator/schools/:id/teachers', async (c) => {
+  const p = c.get('p');
+  const schoolId = idParam(c.req.param('id'));
+  await requireCoordinator(c.env.DB, p, schoolId);
+  const input = await body(c, z.object({
+    name: text(80), subject: text(40), classIds: z.array(z.number().int()).min(1, 'Pick at least one section.').max(12),
+  }));
+  for (const id of input.classIds) { if ((await requireCoordinatedClass(c.env.DB, p, id)).school_id !== schoolId) await deny(c.env.DB, p, `class ${id}`); }
+  const r = await addTeacher(c.env.DB, schoolId, input.name, input.subject, input.classIds, p.user.id);
+  if (!r.ok) refuse(r.error);
+  return c.json({ invites: await inviteList(c.env.DB, (r as { invites: any[] }).invites) });
+});
+
+/** An active teacher is named by any one of their grants. */
+async function activeTeacher(c: { env: Env; get: (k: 'p') => Principal; req: { param: (n: string) => string } }) {
+  return loadTeacher(c.env.DB, await requireCoordinatedTeacher(c.env.DB, c.get('p'), idParam(c.req.param('id'))));
+}
+const uuid = z.string().regex(/^[0-9a-f-]{36}$/i);
+/** An inactive teacher is named by the key their sections are kept under. */
+async function inactiveTeacher(c: { env: Env; get: (k: 'p') => Principal; req: { param: (n: string) => string } }) {
+  const key = `${INACTIVE_PREFIX}${uuid.parse(c.req.param('key'))}`;
+  return loadInactiveTeacher(c.env.DB, key, await requireCoordinatedRecord<InactiveRecord>(c.env.DB, c.get('p'), key));
+}
+
+api.post('/coordinator/teachers/:id/replace', async (c) => {
+  const p = c.get('p');
+  const t = await activeTeacher(c);
+  const input = await body(c, z.object({ name: text(80), confirm: z.literal(true) }));
+  const r = await replaceTeacher(c.env.DB, t, input.name, p.user.id);
+  if (!r.ok) refuse(r.error);
+  return c.json({ invites: await inviteList(c.env.DB, (r as { invites: any[] }).invites) });
+});
+api.post('/coordinator/teachers/:id/inactivate', async (c) => {
+  const t = await activeTeacher(c);
+  if ((await inactivateTeacher(c.env.DB, t, c.get('p').user.id)) !== 'ok') refuse('This teacher only covers another section. End the cover instead.');
+  return c.json({ ok: true });
+});
+api.post('/coordinator/teachers/:id/delete', async (c) => {
+  const t = await activeTeacher(c);
+  await body(c, confirmed);
+  await deleteTeacher(c.env.DB, t, c.get('p').user.id);
+  return c.json({ ok: true });
+});
+
+api.post('/coordinator/inactive-teachers/:key/activate', async (c) => {
+  const t = await inactiveTeacher(c);
+  await activateTeacher(c.env.DB, t, c.get('p').user.id);
+  return c.json({ ok: true });
+});
+api.post('/coordinator/inactive-teachers/:key/replace', async (c) => {
+  const t = await inactiveTeacher(c);
+  const input = await body(c, z.object({ name: text(80), confirm: z.literal(true) }));
+  const r = await replaceTeacher(c.env.DB, t, input.name, c.get('p').user.id);
+  if (!r.ok) refuse(r.error);
+  return c.json({ invites: await inviteList(c.env.DB, (r as { invites: any[] }).invites) });
+});
+api.post('/coordinator/inactive-teachers/:key/delete', async (c) => {
+  const t = await inactiveTeacher(c);
+  await body(c, confirmed);
+  await deleteTeacher(c.env.DB, t, c.get('p').user.id);
+  return c.json({ ok: true });
+});
+
+api.post('/coordinator/invites/:code/revoke', async (c) => {
+  const p = c.get('p');
+  const invite = await requireCoordinatedInvite(c.env.DB, p, c.req.param('code').toUpperCase());
+  // Student codes are reissued from the class roster; only a teacher's waiting invite is cancelled here.
+  if (invite.kind !== 'teacher' || invite.used_at || invite.revoked_at) refuse('There is nothing to cancel.');
+  await cancelInvite(c.env.DB, invite.code, invite.school_id, invite.display_name, p.user.id);
+  return c.json({ ok: true });
+});
+
+// A subject nobody teaches: the coordinator approves the same subject's teacher from another section.
+api.post('/coordinator/schools/:id/covers', async (c) => {
+  const p = c.get('p');
+  const schoolId = idParam(c.req.param('id'));
+  await requireCoordinator(c.env.DB, p, schoolId);
+  const input = await body(c, z.object({ classId: z.number().int(), subject: text(40), teacherId: z.number().int() }));
+  const target = await requireCoordinatedClass(c.env.DB, p, input.classId);
+  const from = await requireCoordinatedTeacher(c.env.DB, p, input.teacherId);
+  if (target.school_id !== schoolId || from.school_id !== schoolId) await deny(c.env.DB, p, `cover ${input.classId}`);
+  const r = await approveCover(c.env.DB, schoolId, target.id, input.subject, from, p.user.id);
+  if (r === 'has_teacher') refuse(`${from.subject} in ${target.name} already has a teacher.`);
+  if (r !== 'ok') refuse('A cover teaches the same subject in another section.');
+  return c.json({ ok: true });
+});
+api.post('/coordinator/covers/end', async (c) => {
+  const p = c.get('p');
+  const { teacherId } = await body(c, z.object({ teacherId: z.number().int() }));
+  const grant = await requireCoordinatedTeacher(c.env.DB, p, teacherId);
+  if (!(await endCover(c.env.DB, grant, p.user.id))) refuse('This is not a cover.');
   return c.json({ ok: true });
 });
 

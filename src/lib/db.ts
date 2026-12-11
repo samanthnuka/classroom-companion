@@ -30,3 +30,9 @@ export async function setSetting(db: D1Database, key: string, value: string) {
     value,
   );
 }
+
+/** Every setting whose key starts with `prefix`. A range on the key, so it uses the primary-key index. */
+export async function settingsWithPrefix(db: D1Database, prefix: string): Promise<{ key: string; value: string }[]> {
+  const end = prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
+  return many(db, 'SELECT key, value FROM settings WHERE key >= ? AND key < ?', prefix, end);
+}

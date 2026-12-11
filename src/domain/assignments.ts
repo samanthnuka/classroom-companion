@@ -5,7 +5,9 @@ import { many, marks, nowIso, one, run } from '../lib/db';
 import { record } from '../lib/log';
 import { localDayKey } from '../lib/time';
 import { ASAP, enqueueMany } from '../messaging/outbox';
+import { teacherNameSql } from './access';
 import { OPEN_STATUSES } from './status';
+import { restoreExcusedWork } from './work';
 
 export interface Assignment {
   id: number;
@@ -161,6 +163,7 @@ export async function cancelAssignment(db: D1Database, assignmentId: number, act
  */
 export async function backfillStudent(db: D1Database, studentId: number) {
   const now = nowIso();
+  await restoreExcusedWork(db, studentId);
   await run(
     db,
     `INSERT OR IGNORE INTO work (assignment_id, student_id, status, updated_at)
@@ -179,7 +182,7 @@ export async function sameDayWorkload(db: D1Database, classId: number, dueAt: st
   const rows = await many<{ title: string; subject: string | null; due_at: string; teacher: string | null }>(
     db,
     `SELECT a.title, a.subject, a.due_at,
-            (SELECT display_name FROM staff WHERE user_id = a.teacher_id AND class_id = a.class_id ORDER BY lower(subject) = lower(a.subject) DESC LIMIT 1) AS teacher
+            ${teacherNameSql()} AS teacher
        FROM assignments a
       WHERE a.class_id = ? AND a.status = 'published' AND a.id <> ? AND a.due_at BETWEEN ? AND ?`,
     classId, excludeId, from, to,

@@ -5,6 +5,8 @@
 import { many, nowIso, one, run } from '../lib/db';
 import { record } from '../lib/log';
 import { backfillStudent } from './assignments';
+import { endCovers, releaseAlerts } from './covers';
+import { excuseOpenWork } from './work';
 
 const ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'; // no 0/O or 1/I
 export const CODE_PATTERN = /^CC-?([A-Z2-9]{4})-?([A-Z2-9]{4})$/i;
@@ -35,12 +37,12 @@ export interface Invite {
   revoked_at: string | null;
 }
 
-type NewInvite = {
+export type NewInvite = {
   schoolId: number; kind: Invite['kind']; displayName: string;
   classId?: number | null; subject?: string | null; studentId?: number | null; days?: number;
 };
 
-function inviteStatement(db: D1Database, code: string, i: NewInvite): D1PreparedStatement {
+export function inviteStatement(db: D1Database, code: string, i: NewInvite): D1PreparedStatement {
   return db
     .prepare(`INSERT INTO invites (code, school_id, kind, class_id, subject, student_id, display_name, expires_at, created_at) VALUES (?,?,?,?,?,?,?,?,?)`)
     .bind(
@@ -98,12 +100,16 @@ export async function redeemInvite(db: D1Database, code: string, userId: number)
     await run(db, `UPDATE users SET acting_as = ? WHERE id = ?`, `student:${invite.student_id}`, userId);
     await backfillStudent(db, invite.student_id!);
   } else {
+    // A teacher of this subject joining the section ends any cover for it, before they take their place.
+    if (invite.kind === 'teacher' && invite.class_id) await endCovers(db, invite.class_id, invite.subject);
     await run(
       db,
       `INSERT OR IGNORE INTO staff (school_id, user_id, role, class_id, subject, display_name, created_at) VALUES (?,?,?,?,?,?,?)`,
       invite.school_id, userId, invite.kind, invite.class_id, invite.subject, invite.display_name, nowIso(),
     );
     await run(db, `UPDATE users SET acting_as = 'staff' WHERE id = ?`, userId);
+    // Alerts that waited for this subject have someone to go to now.
+    if (invite.kind === 'teacher' && invite.class_id && invite.subject) await releaseAlerts(db, invite.class_id, invite.subject).run();
   }
   await record(db, {
     type: `${invite.kind}_linked`, schoolId: invite.school_id, classId: invite.class_id,
@@ -181,18 +187,7 @@ export async function moveStudent(db: D1Database, studentId: number, newClassId:
   await run(db, `UPDATE enrolments SET active = 0, ended_at = ? WHERE student_id = ? AND active = 1`, nowIso(), studentId);
   await run(db, `INSERT INTO enrolments (student_id, class_id, started_at) VALUES (?,?,?)`, studentId, newClassId, nowIso());
 
-  const old = await many<{ id: number }>(
-    db,
-    `SELECT w.id FROM work w JOIN assignments a ON a.id = w.assignment_id
-      WHERE w.student_id = ? AND a.class_id = ? AND w.status NOT IN ('submitted','completed','cancelled','excused')`,
-    studentId, s.class_id,
-  );
-  if (old.length) {
-    await db.batch(old.flatMap((w) => [
-      db.prepare(`UPDATE work SET status = 'excused', updated_at = ? WHERE id = ?`).bind(nowIso(), w.id),
-      db.prepare(`UPDATE outbox SET status = 'skipped', last_error = 'student moved class' WHERE work_id = ? AND status = 'pending'`).bind(w.id),
-    ]));
-  }
+  await excuseOpenWork(db, studentId, s.class_id);
   await backfillStudent(db, studentId);
   await record(db, { type: 'student_moved', schoolId: s.school_id, classId: newClassId, studentId, actorUserId, detail: `${s.name} → ${target.name}` });
   return true;

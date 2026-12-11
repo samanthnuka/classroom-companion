@@ -1,0 +1,372 @@
+// The coordinator's people controls: who is in the school, in which section, and in what state.
+//
+// A student is Active (in a section), Inactive (out of every section for now; can come back) or
+// Transferred (a transfer certificate was given; the record stays). Nothing is "paused": inactive
+// is the one state you can undo. Deleting is for mistakes and erases the person.
+// A teacher is Active or Inactive. Both states keep what they did; inactive teachers hear nothing.
+//
+// No table changes: whether someone is transferred, or an inactive teacher's sections, live in
+// `settings` (see `transferKey` and `inactive_teacher:`), because the schema is only ever extended
+// by hand (README: "New column"). Everything here takes ids that were already checked in access.ts.
+
+import { getSetting, many, marks, nowIso, one, run, settingsWithPrefix } from '../lib/db';
+import { eventStatement, record } from '../lib/log';
+import { backfillStudent } from './assignments';
+import { coverFlagsOf, coverKey, endCovers, findGaps, releaseAlerts } from './covers';
+import { createInvite, inviteStatement, newCode } from './onboarding';
+import type { StaffRow } from './access';
+import { excuseOpenWork } from './work';
+
+const clean = (s: string, max = 80) => s.trim().replace(/\s+/g, ' ').slice(0, max);
+
+// ================================ students ================================
+
+export type StudentState = 'active' | 'inactive' | 'transferred';
+
+export interface Transfer { schoolId: number; on: string; note: string | null; className: string | null }
+export const transferKey = (studentId: number) => `transferred:${studentId}`;
+
+interface Facts { school_id: number; name: string; class_id: number | null; class_name: string | null }
+
+const factsOf = (db: D1Database, studentId: number) =>
+  one<Facts>(
+    db,
+    `SELECT s.school_id, s.name, e.class_id, c.name AS class_name FROM students s
+       LEFT JOIN enrolments e ON e.student_id = s.id AND e.active = 1 LEFT JOIN classes c ON c.id = e.class_id WHERE s.id = ?`,
+    studentId,
+  );
+
+/** Out of every section, for now. What they still owed is no longer owed; coming back restores it. */
+export async function inactivateStudent(db: D1Database, studentId: number, actorUserId: number): Promise<'ok' | 'not_active'> {
+  const s = await factsOf(db, studentId);
+  if (!s || s.class_id == null) return 'not_active';
+  await run(db, `UPDATE enrolments SET active = 0, ended_at = ? WHERE student_id = ? AND active = 1`, nowIso(), studentId);
+  await excuseOpenWork(db, studentId);
+  await record(db, { type: 'student_inactivated', schoolId: s.school_id, classId: s.class_id, studentId, actorUserId, detail: `${s.name} (${s.class_name})` });
+  return 'ok';
+}
+
+/** Back in a section the coordinator chooses, from inactive or from transferred. */
+export async function activateStudent(
+  db: D1Database, studentId: number, classId: number, actorUserId: number,
+): Promise<{ result: 'ok' | 'already' | 'invalid'; code?: string | null }> {
+  const s = await factsOf(db, studentId);
+  const target = await one<{ school_id: number; name: string }>(db, 'SELECT school_id, name FROM classes WHERE id = ?', classId);
+  if (!s || !target || target.school_id !== s.school_id) return { result: 'invalid' };
+  if (s.class_id != null) return { result: 'already' };
+
+  const [added] = await db.batch([
+    // The condition is what keeps this to one active section however many times it is tapped.
+    db.prepare(`INSERT INTO enrolments (student_id, class_id, started_at) SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM enrolments WHERE student_id = ? AND active = 1)`)
+      .bind(studentId, classId, nowIso(), studentId),
+    db.prepare('DELETE FROM settings WHERE key = ?').bind(transferKey(studentId)),
+  ]);
+  if (!added.meta.changes) return { result: 'already' };
+  await backfillStudent(db, studentId);
+
+  // Someone who never joined (or whose code was cancelled with the transfer) needs a code to join with.
+  let code: string | null = null;
+  const kid = await one<{ user_id: number | null }>(db, 'SELECT user_id FROM students WHERE id = ?', studentId);
+  if (kid && kid.user_id == null) {
+    const open = await one<{ code: string }>(
+      db, `SELECT code FROM invites WHERE student_id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ? LIMIT 1`, studentId, nowIso());
+    code = open?.code ?? (await createInvite(db, { schoolId: s.school_id, kind: 'student', classId, studentId, displayName: s.name }));
+  }
+  await record(db, { type: 'student_activated', schoolId: s.school_id, classId, studentId, actorUserId, detail: `${s.name} (${target.name})` });
+  return { result: 'ok', code };
+}
+
+/** A transfer certificate was given. Like inactive, but for good: the invite code stops working too. */
+export async function transferStudent(
+  db: D1Database, studentId: number, input: { on: string; note?: string | null }, actorUserId: number,
+): Promise<'ok' | 'already'> {
+  const s = await factsOf(db, studentId);
+  if (!s || (await getSetting(db, transferKey(studentId)))) return 'already';
+  const last = s.class_name
+    ?? (await one<{ name: string }>(db, `SELECT c.name FROM enrolments e JOIN classes c ON c.id = e.class_id WHERE e.student_id = ? ORDER BY e.id DESC LIMIT 1`, studentId))?.name
+    ?? null;
+  const note = clean(input.note ?? '', 120) || null;
+  const now = nowIso();
+  await db.batch([
+    db.prepare(`UPDATE enrolments SET active = 0, ended_at = ? WHERE student_id = ? AND active = 1`).bind(now, studentId),
+    db.prepare(`UPDATE invites SET revoked_at = ? WHERE student_id = ? AND used_at IS NULL AND revoked_at IS NULL`).bind(now, studentId),
+    db.prepare(`INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)`)
+      .bind(transferKey(studentId), JSON.stringify({ schoolId: s.school_id, on: input.on, note, className: last } satisfies Transfer)),
+  ]);
+  await excuseOpenWork(db, studentId);
+  await record(db, { type: 'student_transferred', schoolId: s.school_id, classId: s.class_id, studentId, actorUserId, detail: `${s.name}${last ? ` (${last})` : ''}${note ? ` · ${note}` : ''}` });
+  return 'ok';
+}
+
+/**
+ * Erases the student and everything that is only about them: their work, answers, feedback and
+ * messages. One batch, children before parents (the database enforces foreign keys), so it happens
+ * entirely or not at all. What stays is one line in Activity that it was done, with no student link.
+ */
+export async function deleteStudent(db: D1Database, studentId: number, actorUserId: number): Promise<boolean> {
+  const s = await factsOf(db, studentId);
+  if (!s) return false;
+  const theirs = '(SELECT id FROM work WHERE student_id = ?)';
+  await db.batch([
+    db.prepare(`DELETE FROM submissions WHERE work_id IN ${theirs}`).bind(studentId),
+    db.prepare(`DELETE FROM feedback WHERE work_id IN ${theirs}`).bind(studentId),
+    db.prepare(`DELETE FROM reminders WHERE work_id IN ${theirs}`).bind(studentId),
+    db.prepare(`DELETE FROM outbox WHERE student_id = ? OR work_id IN ${theirs}`).bind(studentId, studentId),
+    db.prepare('DELETE FROM events WHERE student_id = ?').bind(studentId),
+    db.prepare('DELETE FROM work WHERE student_id = ?').bind(studentId),
+    db.prepare('DELETE FROM invites WHERE student_id = ?').bind(studentId),
+    db.prepare('DELETE FROM enrolments WHERE student_id = ?').bind(studentId),
+    db.prepare('UPDATE users SET acting_as = NULL WHERE acting_as = ?').bind(`student:${studentId}`),
+    db.prepare('DELETE FROM settings WHERE key = ?').bind(transferKey(studentId)),
+    db.prepare('DELETE FROM students WHERE id = ?').bind(studentId),
+    eventStatement(db, { type: 'student_deleted', schoolId: s.school_id, classId: s.class_id, actorUserId, detail: `${s.name}${s.class_name ? ` (${s.class_name})` : ''}` }),
+  ]);
+  return true;
+}
+
+// ================================ teachers ================================
+
+/** One teacher as the coordinator sees them: a Telegram account under one name, with every section and subject. */
+export interface Teacher {
+  schoolId: number;
+  userId: number;
+  name: string;
+  grants: { staffId?: number; classId: number; className: string; subject: string | null; cover: boolean }[];
+  /** Set for a teacher who is inactive: the key their sections are kept under. */
+  inactiveKey?: string;
+}
+
+export interface InactiveRecord { schoolId: number; userId: number; name: string; grants: { classId: number; subject: string | null }[]; on: string }
+export const INACTIVE_PREFIX = 'inactive_teacher:';
+
+/** Everything this teacher holds today, found from any one of their grants. */
+export async function loadTeacher(db: D1Database, row: StaffRow): Promise<Teacher> {
+  const grants = await many<{ id: number; class_id: number; class_name: string; subject: string | null }>(
+    db,
+    `SELECT g.id, g.class_id, c.name AS class_name, g.subject FROM staff g JOIN classes c ON c.id = g.class_id
+      WHERE g.school_id = ? AND g.user_id = ? AND g.role = 'teacher' AND g.display_name = ? ORDER BY c.name, g.subject`,
+    row.school_id, row.user_id, row.display_name,
+  );
+  const covers = new Set((await settingsWithPrefix(db, 'cover:')).map((f) => f.key));
+  return {
+    schoolId: row.school_id, userId: row.user_id, name: row.display_name,
+    grants: grants.map((g) => ({
+      staffId: g.id, classId: g.class_id, className: g.class_name, subject: g.subject,
+      cover: !!g.subject && covers.has(coverKey(g.class_id, g.subject, row.user_id)),
+    })),
+  };
+}
+
+export async function loadInactiveTeacher(db: D1Database, key: string, rec: InactiveRecord): Promise<Teacher> {
+  const ids = [...new Set(rec.grants.map((g) => g.classId))];
+  const names = ids.length ? await many<{ id: number; name: string }>(db, `SELECT id, name FROM classes WHERE id IN (${marks(ids.length)})`, ...ids) : [];
+  const nameOf = new Map(names.map((c) => [c.id, c.name]));
+  return {
+    schoolId: rec.schoolId, userId: rec.userId, name: rec.name, inactiveKey: key,
+    grants: rec.grants.map((g) => ({ classId: g.classId, className: nameOf.get(g.classId) ?? '', subject: g.subject, cover: false })),
+  };
+}
+
+type Invites = { code: string; classId: number; className: string; subject: string | null }[];
+
+/** Who may not be invited for these sections and subjects right now, as a sentence, or null. */
+async function inviteClash(db: D1Database, grants: { classId: number; subject: string | null }[], ignoreName?: string): Promise<string | null> {
+  for (const g of grants) {
+    const waiting = await one<{ class_name: string; display_name: string }>(
+      db,
+      `SELECT c.name AS class_name, i.display_name FROM invites i JOIN classes c ON c.id = i.class_id
+        WHERE i.kind = 'teacher' AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ? AND i.class_id = ?
+          AND lower(IFNULL(i.subject, '')) = lower(?) ${ignoreName ? 'AND i.display_name <> ?' : ''} LIMIT 1`,
+      nowIso(), g.classId, g.subject ?? '', ...(ignoreName ? [ignoreName] : []),
+    );
+    if (waiting) return `${g.subject ?? 'A teacher'} in ${waiting.class_name} already has an invite waiting for ${waiting.display_name}. Cancel that first.`;
+  }
+  return null;
+}
+
+/** Invites for a new teacher, one code per section: each is redeemed in the bot like any other invite. */
+export async function addTeacher(
+  db: D1Database, schoolId: number, rawName: string, rawSubject: string, classIds: number[], actorUserId: number,
+): Promise<{ ok: true; invites: Invites } | { ok: false; error: string }> {
+  const name = clean(rawName);
+  const subject = clean(rawSubject, 40);
+  const ids = [...new Set(classIds)];
+  if (!name || !subject || !ids.length) return { ok: false, error: 'Give a name, a subject and at least one section.' };
+  const classes = await many<{ id: number; name: string }>(
+    db, `SELECT id, name FROM classes WHERE school_id = ? AND id IN (${marks(ids.length)}) ORDER BY name`, schoolId, ...ids);
+  if (classes.length !== ids.length) return { ok: false, error: 'Pick sections of this school.' };
+
+  const held = await one<{ class_name: string; display_name: string }>(
+    db,
+    `SELECT c.name AS class_name, g.display_name FROM staff g JOIN classes c ON c.id = g.class_id
+      WHERE g.role = 'teacher' AND g.class_id IN (${marks(ids.length)}) AND lower(g.subject) = lower(?) LIMIT 1`,
+    ...ids, subject,
+  );
+  if (held) return { ok: false, error: `${subject} in ${held.class_name} is already taught by ${held.display_name}. Use Replace for that teacher.` };
+  const clash = await inviteClash(db, classes.map((c) => ({ classId: c.id, subject })));
+  if (clash) return { ok: false, error: clash };
+
+  const invites = classes.map((c) => ({ code: newCode(), classId: c.id, className: c.name, subject }));
+  await db.batch([
+    ...invites.map((i) => inviteStatement(db, i.code, { schoolId, kind: 'teacher', classId: i.classId, subject, displayName: name })),
+    eventStatement(db, { type: 'teacher_invited', schoolId, actorUserId, detail: `${name} · ${subject} · ${classes.map((c) => c.name).join(', ')}` }),
+  ]);
+  return { ok: true, invites };
+}
+
+/** What taking a teacher's place in the school's books costs: their grants, covers, invites and chat persona. */
+function removal(db: D1Database, t: Teacher): D1PreparedStatement[] {
+  return [
+    t.inactiveKey
+      ? db.prepare('DELETE FROM settings WHERE key = ?').bind(t.inactiveKey)
+      : db.prepare(`DELETE FROM staff WHERE school_id = ? AND user_id = ? AND role = 'teacher' AND display_name = ?`).bind(t.schoolId, t.userId, t.name),
+    ...coverFlagsOf(t.grants, t.userId).map((key) => db.prepare('DELETE FROM settings WHERE key = ?').bind(key)),
+    db.prepare(`UPDATE invites SET revoked_at = ? WHERE school_id = ? AND kind = 'teacher' AND display_name = ? AND used_at IS NULL AND revoked_at IS NULL`).bind(nowIso(), t.schoolId, t.name),
+    db.prepare(`UPDATE users SET acting_as = 'staff' WHERE id = ? AND acting_as = ?`).bind(t.userId, `teacher:${t.name}`),
+  ];
+}
+
+/**
+ * Someone new takes over. The old teacher stops at once; the new one joins with a code per section.
+ * Until they do the subject has no teacher, and the tasks and alerts are theirs the moment they join.
+ */
+export async function replaceTeacher(
+  db: D1Database, t: Teacher, rawName: string, actorUserId: number,
+): Promise<{ ok: true; invites: Invites } | { ok: false; error: string }> {
+  const name = clean(rawName);
+  const sections = t.grants.filter((g) => !g.cover);
+  if (!name) return { ok: false, error: 'Give the new teacher’s name.' };
+  if (!sections.length) return { ok: false, error: 'This teacher only covers another section. End the cover instead.' };
+  const clash = await inviteClash(db, sections, t.name);
+  if (clash) return { ok: false, error: clash };
+
+  const invites = sections.map((g) => ({ code: newCode(), classId: g.classId, className: g.className, subject: g.subject }));
+  await db.batch([
+    ...removal(db, t),
+    ...invites.map((i) => inviteStatement(db, i.code, { schoolId: t.schoolId, kind: 'teacher', classId: i.classId, subject: i.subject, displayName: name })),
+    eventStatement(db, { type: 'teacher_replaced', schoolId: t.schoolId, actorUserId, detail: `${t.name} → ${name} · ${[...new Set(sections.map((g) => g.subject).filter(Boolean))].join(', ')} · ${sections.map((g) => g.className).join(', ')}` }),
+  ]);
+  return { ok: true, invites };
+}
+
+/** Out of every section, for now. Their sections are kept so that Make active puts them back. */
+export async function inactivateTeacher(db: D1Database, t: Teacher, actorUserId: number): Promise<'ok' | 'only_covers'> {
+  const sections = t.grants.filter((g) => !g.cover);
+  if (!sections.length) return 'only_covers';
+  const rec: InactiveRecord = {
+    schoolId: t.schoolId, userId: t.userId, name: t.name, on: nowIso(),
+    grants: sections.map((g) => ({ classId: g.classId, subject: g.subject })),
+  };
+  await db.batch([
+    db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').bind(`${INACTIVE_PREFIX}${crypto.randomUUID()}`, JSON.stringify(rec)),
+    ...removal(db, t),
+    eventStatement(db, { type: 'teacher_inactivated', schoolId: t.schoolId, actorUserId, detail: `${t.name} · ${sections.map((g) => `${g.subject ?? 'all'} ${g.className}`).join(', ')}` }),
+  ]);
+  return 'ok';
+}
+
+/** Back in the sections they had. A cover that was standing in for them is over. */
+export async function activateTeacher(db: D1Database, t: Teacher, actorUserId: number): Promise<number> {
+  const now = nowIso();
+  // Whoever was standing in for them stops first, so that their own place is free to take.
+  for (const g of t.grants) await endCovers(db, g.classId, g.subject);
+  const results = await db.batch([
+    ...t.grants.map((g) =>
+      db.prepare(
+        `INSERT OR IGNORE INTO staff (school_id, user_id, role, class_id, subject, display_name, created_at)
+         SELECT c.school_id, ?, 'teacher', c.id, ?, ?, ? FROM classes c WHERE c.id = ? AND c.school_id = ?`,
+      ).bind(t.userId, g.subject, t.name, now, g.classId, t.schoolId)),
+    ...t.grants.filter((g) => g.subject).map((g) => releaseAlerts(db, g.classId, g.subject!)),
+    db.prepare('DELETE FROM settings WHERE key = ?').bind(t.inactiveKey!),
+    eventStatement(db, { type: 'teacher_activated', schoolId: t.schoolId, actorUserId, detail: `${t.name} · ${t.grants.map((g) => `${g.subject ?? 'all'} ${g.className}`).join(', ')}` }),
+  ]);
+  return results.slice(0, t.grants.length).reduce((n, r) => n + r.meta.changes, 0);
+}
+
+/** Gone from the school's books. What they set for students stays, and goes to whoever teaches the subject next. */
+export async function deleteTeacher(db: D1Database, t: Teacher, actorUserId: number) {
+  await db.batch([
+    ...removal(db, t),
+    eventStatement(db, { type: 'teacher_deleted', schoolId: t.schoolId, actorUserId, detail: `${t.name} · ${t.grants.map((g) => `${g.subject ?? 'all'} ${g.className}`).join(', ')}` }),
+  ]);
+}
+
+/** Cancels an invite nobody has used yet. */
+export async function cancelInvite(db: D1Database, code: string, schoolId: number, name: string, actorUserId: number): Promise<boolean> {
+  const done = await run(db, `UPDATE invites SET revoked_at = ? WHERE code = ? AND used_at IS NULL AND revoked_at IS NULL`, nowIso(), code);
+  if (done) await record(db, { type: 'invite_revoked', schoolId, actorUserId, detail: name });
+  return done > 0;
+}
+
+// ================================ the screen ================================
+
+export async function peopleOverview(db: D1Database, schoolId: number, link: (code: string) => string) {
+  const now = nowIso();
+  const [classes, staff, invites, students, inactive, transfers, covers, gaps] = await Promise.all([
+    many<{ id: number; name: string; students: number }>(
+      db,
+      `SELECT c.id, c.name, (SELECT COUNT(*) FROM enrolments e WHERE e.class_id = c.id AND e.active = 1) AS students
+         FROM classes c WHERE c.school_id = ? ORDER BY c.name`, schoolId),
+    many<{ id: number; user_id: number; display_name: string; class_id: number; class_name: string; subject: string | null }>(
+      db,
+      `SELECT g.id, g.user_id, g.display_name, g.class_id, c.name AS class_name, g.subject FROM staff g JOIN classes c ON c.id = g.class_id
+        WHERE g.school_id = ? AND g.role = 'teacher' ORDER BY g.display_name, c.name, g.subject`, schoolId),
+    many<{ code: string; display_name: string; subject: string | null; class_name: string | null }>(
+      db,
+      `SELECT i.code, i.display_name, i.subject, c.name AS class_name FROM invites i LEFT JOIN classes c ON c.id = i.class_id
+        WHERE i.school_id = ? AND i.kind = 'teacher' AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ? ORDER BY i.created_at`, schoolId, now),
+    many<{ id: number; name: string; user_id: number | null; class_id: number | null; class_name: string | null; code: string | null }>(
+      db,
+      `SELECT s.id, s.name, s.user_id, e.class_id, c.name AS class_name,
+              (SELECT code FROM invites i WHERE i.student_id = s.id AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ? ORDER BY i.created_at DESC LIMIT 1) AS code
+         FROM students s LEFT JOIN enrolments e ON e.student_id = s.id AND e.active = 1 LEFT JOIN classes c ON c.id = e.class_id
+        WHERE s.school_id = ? ORDER BY s.name`, now, schoolId),
+    settingsWithPrefix(db, INACTIVE_PREFIX),
+    settingsWithPrefix(db, 'transferred:'),
+    settingsWithPrefix(db, 'cover:'),
+    findGaps(db, schoolId),
+  ]);
+
+  const coverKeys = new Set(covers.map((f) => f.key));
+  const teachers = new Map<string, { id: number; userId: number; name: string; grants: { staffId: number; classId: number; className: string; subject: string | null; cover: boolean }[] }>();
+  for (const g of staff) {
+    const key = `${g.user_id}|${g.display_name}`;
+    const t = teachers.get(key) ?? { id: g.id, userId: g.user_id, name: g.display_name, grants: [] };
+    t.grants.push({ staffId: g.id, classId: g.class_id, className: g.class_name, subject: g.subject, cover: !!g.subject && coverKeys.has(coverKey(g.class_id, g.subject, g.user_id)) });
+    teachers.set(key, t);
+  }
+
+  const moved = new Map(transfers.map((r) => [Number(r.key.slice('transferred:'.length)), JSON.parse(r.value) as Transfer]));
+  const subjectOf = (s: string | null) => (s ?? '').toLowerCase();
+
+  return {
+    classes: classes.map((c) => ({ classId: c.id, name: c.name, students: c.students })),
+    teachers: [...teachers.values()].map((t) => ({ ...t, covering: t.grants.some((g) => g.cover) })),
+    inactiveTeachers: inactive
+      .map((r) => ({ key: r.key.slice(INACTIVE_PREFIX.length), rec: JSON.parse(r.value) as InactiveRecord }))
+      .filter((r) => r.rec.schoolId === schoolId)
+      .map((r) => ({
+        key: r.key, name: r.rec.name, since: r.rec.on,
+        grants: r.rec.grants.map((g) => ({ classId: g.classId, className: classes.find((c) => c.id === g.classId)?.name ?? '', subject: g.subject })),
+      })),
+    teacherInvites: invites.map((i) => ({ code: i.code, name: i.display_name, subject: i.subject, className: i.class_name, link: link(i.code) })),
+    // Subjects nobody teaches that have something waiting, and who could cover each: same subject, another section.
+    gaps: gaps.map((g) => ({
+      ...g,
+      candidates: [...new Map(staff
+        .filter((t) => subjectOf(t.subject) === subjectOf(g.subject) && t.class_id !== g.classId)
+        .map((t) => [`${t.user_id}|${t.display_name}`, { staffId: t.id, name: t.display_name, className: t.class_name }])).values()],
+    })),
+    students: students.map((s) => {
+      const state: StudentState = s.class_id != null ? 'active' : moved.has(s.id) ? 'transferred' : 'inactive';
+      const t = moved.get(s.id);
+      return {
+        studentId: s.id, name: s.name, state, classId: s.class_id, className: s.class_name, linked: s.user_id != null,
+        code: state === 'active' && s.user_id == null ? s.code : null,
+        link: state === 'active' && s.user_id == null && s.code ? link(s.code) : null,
+        transfer: t ? { on: t.on, note: t.note, className: t.className } : null,
+      };
+    }),
+  };
+}
+

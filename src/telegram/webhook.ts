@@ -150,9 +150,10 @@ async function handleMessage(ctx: Ctx, message: TgMessage) {
     );
     if (row?.student_id && row.user_id == null) studentId = row.student_id;
 
-    // Swiping to reply on an alert means the same as tapping its button.
+    // Swiping to reply on an alert means the same as tapping its button. The alert was found by the chat it
+    // was sent to, which is this one: it may have been set by someone else, and passed to whoever has the subject now.
     const spoken = !incoming.file || incoming.file.kind === 'voice';
-    if (row?.kind === 'teacher_alert' && row.work_id && row.user_id === ctx.p.user.id && spoken) {
+    if (row?.kind === 'teacher_alert' && row.work_id && spoken) {
       const reason = String(JSON.parse(row.payload || '{}').reason);
       const state = reason === 'submission' ? 'feedback' : ['blocked', 'still_blocked', 'question', 'cant_upload'].includes(reason) ? 'reply' : null;
       if (state) {

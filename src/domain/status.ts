@@ -39,7 +39,7 @@ export const studentStatusText = (status: WorkStatus) => (status === 'assigned' 
 /** The student still owes work. "Overdue" is derived from this plus the due time, never stored. */
 export const OPEN_STATUSES: readonly WorkStatus[] = ['assigned', 'acknowledged', 'in_progress', 'blocked', 'needs_revision'];
 
-export type Action = 'acknowledge' | 'progress' | 'block' | 'submit' | 'request_revision' | 'complete';
+export type Action = 'acknowledge' | 'progress' | 'block' | 'submit' | 'request_revision' | 'complete' | 'excuse' | 'restore';
 
 export const TRANSITIONS: Record<Action, { from: readonly WorkStatus[]; to: WorkStatus }> = {
   acknowledge: { from: ['assigned'], to: 'acknowledged' },
@@ -48,6 +48,10 @@ export const TRANSITIONS: Record<Action, { from: readonly WorkStatus[]; to: Work
   submit: { from: [...OPEN_STATUSES, 'submitted'], to: 'submitted' },
   request_revision: { from: ['submitted', 'completed'], to: 'needs_revision' },
   complete: { from: [...OPEN_STATUSES, 'submitted'], to: 'completed' },
+  // The student left the class, or the school paused them: work still owed is no longer owed.
+  excuse: { from: OPEN_STATUSES, to: 'excused' },
+  // Back in the class while it is still open: the work is theirs again, from the start.
+  restore: { from: ['excused'], to: 'assigned' },
 };
 
 export const isOpen = (s: string): boolean => (OPEN_STATUSES as readonly string[]).includes(s);

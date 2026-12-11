@@ -8,7 +8,7 @@ import type { Button } from '../telegram/api';
 
 export type OutboxKind =
   | 'assignment' | 'change' | 'cancel' | 'reminder' | 'feedback'
-  | 'teacher_alert' | 'teacher_note' | 'digest';
+  | 'teacher_alert' | 'teacher_note' | 'digest' | 'vacancy';
 
 export interface RenderContext {
   kind: OutboxKind;
@@ -114,5 +114,15 @@ export function render(c: RenderContext): Rendered | null {
     }
     case 'digest':
       return { text: String(c.payload.text), buttons: [openApp(c.publicUrl, "Open today's list")] };
+
+    // To the coordinator, with no student's name or words in it: a subject has no teacher, so what
+    // its students say is waiting for her to approve a teacher from another section, or to add one.
+    case 'vacancy': {
+      const where = `${c.payload.subject ? `${c.payload.subject} in ` : ''}${c.payload.className ?? 'a class'}`;
+      return {
+        text: `⚠️ Nobody teaches ${where} right now. Alerts from its students are waiting.\n\nApprove a ${c.payload.subject ?? 'teacher'} teacher from another section to cover it, or add a new teacher, under People in the app.`,
+        buttons: c.publicUrl ? [[{ text: 'Open People', webApp: `${c.publicUrl.replace(/\/+$/, '')}/?people=1` }]] : undefined,
+      };
+    }
   }
 }

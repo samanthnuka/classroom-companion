@@ -2,8 +2,8 @@
 // Every status change goes through `transition`, which is a compare-and-set, so
 // repeated taps and Telegram retries cannot apply twice.
 
-import { marks, nowIso, one, run } from '../lib/db';
-import { record } from '../lib/log';
+import { many, marks, nowIso, one, run } from '../lib/db';
+import { eventStatement, record } from '../lib/log';
 import { fingerprint } from '../lib/text';
 import { enqueue, type NewMessage } from '../messaging/outbox';
 import { TRANSITIONS, type Action, type WorkStatus } from './status';
@@ -50,6 +50,48 @@ export async function transition(db: D1Database, workId: number, action: Action,
     await record(db, { type: `work_${t.to}`, schoolId: w?.school_id, classId: w?.class_id, assignmentId: w?.assignment_id, studentId: w?.student_id, actorUserId });
   }
   return changed > 0;
+}
+
+/**
+ * A student who leaves a class or is paused no longer owes what is still open (`excuse` in the
+ * state model): one bulk, compare-and-set change, so it is the same for a class of 3 and of 60.
+ * Messages about that work still waiting to go out are dropped. `classId` limits it to one class.
+ */
+export async function excuseOpenWork(db: D1Database, studentId: number, classId?: number): Promise<number> {
+  const t = TRANSITIONS.excuse;
+  const scope = classId == null ? '' : 'AND a.class_id = ?';
+  const open = await many<{ id: number; assignment_id: number; school_id: number; class_id: number }>(
+    db,
+    `SELECT w.id, a.id AS assignment_id, a.school_id, a.class_id FROM work w JOIN assignments a ON a.id = w.assignment_id
+      WHERE w.student_id = ? ${scope} AND w.status IN (${marks(t.from.length)})`,
+    studentId, ...(classId == null ? [] : [classId]), ...t.from,
+  );
+  if (!open.length) return 0;
+  const now = nowIso();
+  await db.batch([
+    db.prepare(`UPDATE work SET status = ?, flag = NULL, updated_at = ? WHERE id IN (${marks(open.length)}) AND status IN (${marks(t.from.length)})`)
+      .bind(t.to, now, ...open.map((w) => w.id), ...t.from),
+    db.prepare(`UPDATE outbox SET status = 'skipped', last_error = 'work excused' WHERE work_id IN (${marks(open.length)}) AND status = 'pending'`)
+      .bind(...open.map((w) => w.id)),
+    ...open.map((w) => eventStatement(db, { type: `work_${t.to}`, schoolId: w.school_id, classId: w.class_id, assignmentId: w.assignment_id, studentId, detail: null })),
+  ]);
+  return open.length;
+}
+
+/**
+ * Back in a class (made active again, or moved back): work that was excused while they were away and
+ * is still open there is theirs again. Work that fell due meanwhile stays excused.
+ */
+export async function restoreExcusedWork(db: D1Database, studentId: number): Promise<number> {
+  const t = TRANSITIONS.restore;
+  const now = nowIso();
+  return run(
+    db,
+    `UPDATE work SET status = ?, updated_at = ? WHERE student_id = ? AND status IN (${marks(t.from.length)})
+        AND assignment_id IN (SELECT a.id FROM assignments a JOIN enrolments e ON e.class_id = a.class_id AND e.active = 1 AND e.student_id = ?
+                               WHERE a.status = 'published' AND a.due_at > ?)`,
+    t.to, now, studentId, ...t.from, studentId, now,
+  );
 }
 
 /** Any interaction from the student is our only honest evidence that they saw it. */

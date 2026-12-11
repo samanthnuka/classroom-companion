@@ -2,7 +2,7 @@
 // API routes load a Principal and then go through these functions; nothing trusts
 // an id that arrived from a client without checking it here.
 
-import { many, marks, one } from '../lib/db';
+import { getSetting, many, marks, one } from '../lib/db';
 import { record } from '../lib/log';
 
 export interface UserRow {
@@ -207,6 +207,54 @@ export async function requireCoordinator(db: D1Database, p: Principal, schoolId:
 }
 
 /**
+ * The coordinator's own people controls. Every one of them loads its target by id and takes the school
+ * from that row, never from the request, so an id from another school (or one that does not exist)
+ * is the same refusal as any other.
+ */
+export async function requireCoordinatedClass(db: D1Database, p: Principal, classId: number): Promise<ClassRow> {
+  const row = await one<ClassRow>(db, 'SELECT id, school_id, name FROM classes WHERE id = ?', classId);
+  if (!row || !coordinates(p, row.school_id)) return deny(db, p, `class ${classId}`);
+  return row;
+}
+
+export interface StudentRow { id: number; school_id: number; name: string; user_id: number | null }
+
+export async function requireCoordinatedStudent(db: D1Database, p: Principal, studentId: number): Promise<StudentRow> {
+  const row = await one<StudentRow>(db, 'SELECT id, school_id, name, user_id FROM students WHERE id = ?', studentId);
+  if (!row || !coordinates(p, row.school_id)) return deny(db, p, `student ${studentId}`);
+  return row;
+}
+
+export interface StaffRow {
+  id: number; school_id: number; user_id: number; class_id: number | null; subject: string | null; display_name: string;
+}
+
+/** One of a teacher's grants (any one of them names the teacher). */
+export async function requireCoordinatedTeacher(db: D1Database, p: Principal, staffId: number): Promise<StaffRow> {
+  const row = await one<StaffRow>(
+    db, `SELECT id, school_id, user_id, class_id, subject, display_name FROM staff WHERE id = ? AND role = 'teacher'`, staffId);
+  if (!row || !coordinates(p, row.school_id)) return deny(db, p, `teacher ${staffId}`);
+  return row;
+}
+
+/** A note the school keeps in `settings` about someone in it (a teacher made inactive): its coordinator's only. */
+export async function requireCoordinatedRecord<T extends { schoolId: number }>(db: D1Database, p: Principal, key: string): Promise<T> {
+  const raw = await getSetting(db, key);
+  let record: T | null = null;
+  try { record = raw ? (JSON.parse(raw) as T) : null; } catch { record = null; }
+  if (!record || !coordinates(p, record.schoolId)) return deny(db, p, key.split(':')[0]);
+  return record;
+}
+
+export interface InviteRow { code: string; school_id: number; kind: string; display_name: string; used_at: string | null; revoked_at: string | null }
+
+export async function requireCoordinatedInvite(db: D1Database, p: Principal, code: string): Promise<InviteRow> {
+  const row = await one<InviteRow>(db, 'SELECT code, school_id, kind, display_name, used_at, revoked_at FROM invites WHERE code = ?', code);
+  if (!row || !coordinates(p, row.school_id)) return deny(db, p, 'invite');
+  return row;
+}
+
+/**
  * Teaching a class is not enough to touch every task in it: two subject teachers share
  * 8B. A teacher manages the tasks they set, and tasks of a subject they teach in that
  * class (so a replacement phone or a substitute keeps working). A co-teacher of another
@@ -226,6 +274,23 @@ export function managedFilter(p: Principal): { sql: string; params: unknown[] } 
     params: [...ids, p.user.id, p.user.id, ...(p.only ? [p.only] : [])],
   };
 }
+
+/**
+ * The staff row that has a task today, as SQL for an `assignments` row (alias `a`): the person who set
+ * it, while they still teach that subject in that class, else whoever now holds the subject there.
+ * Null means nobody does: a teacher left (or was made inactive) and no one has joined or been
+ * approved to cover yet. It is `manages` above, asked of the whole roster.
+ */
+const currentGrantSql = (a: string) => `(SELECT g.id FROM staff g WHERE g.role = 'teacher' AND g.class_id = ${a}.class_id
+    AND (g.subject IS NULL OR ${a}.subject IS NULL OR lower(g.subject) = lower(${a}.subject))
+    AND (g.user_id = ${a}.teacher_id OR (g.subject IS NOT NULL AND ${a}.subject IS NOT NULL))
+  ORDER BY (g.user_id = ${a}.teacher_id) DESC, g.id LIMIT 1)`;
+
+/** Who hears about a task today (a Telegram account), or null when nobody teaches it. */
+export const currentTeacherSql = (a = 'a') => `(SELECT user_id FROM staff WHERE id = ${currentGrantSql(a)})`;
+
+/** The teacher's name as students read it, from the same row. */
+export const teacherNameSql = (a = 'a') => `(SELECT display_name FROM staff WHERE id = ${currentGrantSql(a)})`;
 
 export async function requireTeacherAssignment(db: D1Database, p: Principal, assignmentId: number) {
   const row = await one<{ id: number; class_id: number; teacher_id: number; subject: string | null }>(

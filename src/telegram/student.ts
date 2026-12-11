@@ -6,7 +6,7 @@ import { many, one } from '../lib/db';
 import { formatWhen } from '../lib/time';
 import { words } from '../lib/text';
 import { nowIso } from '../lib/db';
-import type { StudentProfile } from '../domain/access';
+import { teacherNameSql, type StudentProfile } from '../domain/access';
 import { OPEN_STATUSES, studentStatusText, type WorkStatus } from '../domain/status';
 import { acknowledge, addPages, addSubmission, attachFile, raiseFlag, reportBlocked, reportProgress } from '../domain/work';
 import { CONFIDENCE_FLOOR, interpretStudent, type StudentIntent } from '../llm/understand';
@@ -30,7 +30,7 @@ export async function openWork(ctx: Ctx, studentId: number): Promise<OpenWork[]>
   return many<OpenWork>(
     ctx.db,
     `SELECT w.id, w.status, a.title, a.subject, a.instructions, a.due_at,
-            (SELECT display_name FROM staff WHERE user_id = a.teacher_id AND class_id = a.class_id ORDER BY lower(subject) = lower(a.subject) DESC LIMIT 1) AS teacher_name
+            ${teacherNameSql()} AS teacher_name
        FROM work w JOIN assignments a ON a.id = w.assignment_id
       WHERE w.student_id = ? AND a.status = 'published' AND w.status IN (${[...OPEN_STATUSES, 'submitted'].map(() => '?').join(',')})
       ORDER BY (w.status = 'submitted'), a.due_at LIMIT 12`,
@@ -63,6 +63,10 @@ const intentButtons: Button[][] = [
 ];
 
 export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incoming) {
+  // Out of every section (made inactive, or transferred): nothing is owed, and nothing is taken.
+  if (student.classId == null) {
+    return say(ctx, `Hi ${student.name.split(' ')[0]}. Your account is not active at school right now, so I can't take work from you. If that is a mistake, please ask the school coordinator.`);
+  }
   const open = await openWork(ctx, student.studentId);
   const hold = (state: string, data: Record<string, unknown>) => setState(ctx, state, { ...data, studentId: student.studentId });
 
