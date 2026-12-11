@@ -24,6 +24,7 @@ export interface Incoming {
   messageId: number;
   text: string; // message text, caption, or a voice transcript
   replyToMessageId?: number;
+  albumId?: string; // photos or files picked together arrive as separate messages with one id
   file?: IncomingFile;
 }
 

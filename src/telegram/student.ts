@@ -4,9 +4,10 @@
 
 import { many, one } from '../lib/db';
 import { formatWhen } from '../lib/time';
+import { nowIso } from '../lib/db';
 import type { StudentProfile } from '../domain/access';
 import { OPEN_STATUSES, studentStatusText, type WorkStatus } from '../domain/status';
-import { acknowledge, addSubmission, attachFile, raiseFlag, reportBlocked, reportProgress } from '../domain/work';
+import { acknowledge, addPages, addSubmission, attachFile, raiseFlag, reportBlocked, reportProgress } from '../domain/work';
 import { CONFIDENCE_FLOOR, interpretStudent, type StudentIntent } from '../llm/understand';
 import { transcribe } from '../llm/client';
 import { studentButtons, openApp } from '../messaging/render';
@@ -38,8 +39,10 @@ export async function openWork(ctx: Ctx, studentId: number): Promise<OpenWork[]>
 const teacher = (w: OpenWork) => w.teacher_name ?? 'your teacher';
 const label = (w: OpenWork) => `${w.subject ? `${w.subject}: ` : ''}${w.title}`.slice(0, 60);
 
+interface Held { text: string; file: IncomingFile; key: string }
+
 type Pending =
-  | { text: string; file?: IncomingFile; intent?: StudentIntent['intent']; note?: string | null; workId?: number; key: string; studentId?: number };
+  | { text: string; file?: IncomingFile; files?: Held[]; intent?: StudentIntent['intent']; note?: string | null; workId?: number; key: string; studentId?: number };
 
 const pickButtons = (list: OpenWork[]): Button[][] => list.slice(0, 8).map((w) => [{ text: label(w), data: `pick:${w.id}` }]);
 
@@ -78,6 +81,9 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
   let target = replied ?? asked ?? (open.length === 1 ? open[0] : undefined);
 
   if (m.file && m.file.kind !== 'voice') {
+    // Page two of an album goes where page one went.
+    const album = m.albumId && state?.state === 'album' && state.data.albumId === m.albumId ? open.find((w) => w.id === state.data.workId) : undefined;
+    if (album) return submit(ctx, album, m.file, m.text, sourceKey(ctx, m.messageId));
     // The caption can say this is not finished work: a photo of the question they are stuck on.
     const said = m.text ? await readMessage(ctx, student, open, m.text) : null;
     if (said?.ok && said.data.confidence >= CONFIDENCE_FLOOR && (said.data.intent === 'blocked' || said.data.intent === 'question')) {
@@ -88,9 +94,13 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
       await hold('pending', { text: m.text, file: m.file, intent: said.data.intent, note, key } satisfies Pending);
       return say(ctx, 'Which task is this about?', pickButtons(open));
     }
-    if (target) return submit(ctx, target, m.file, m.text, sourceKey(ctx, m.messageId));
-    await hold('pending', { text: m.text, file: m.file, intent: 'answer', key: sourceKey(ctx, m.messageId) } satisfies Pending);
-    return say(ctx, 'Got the file. Which task is it for?', pickButtons(open));
+    if (target) {
+      if (m.albumId) await hold('album', { albumId: m.albumId, workId: target.id });
+      return submit(ctx, target, m.file, m.text, sourceKey(ctx, m.messageId));
+    }
+    // Not picked yet: keep every file sent so far, not only the last one.
+    const count = await holdFile(ctx, student.studentId, { text: m.text, file: m.file, key: sourceKey(ctx, m.messageId) });
+    return say(ctx, count > 1 ? `Got ${count} files. Which task are they for?` : 'Got the file. Which task is it for?', pickButtons(open));
   }
 
   let text = m.text;
@@ -100,7 +110,7 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
     if (!heard) {
       // No transcript: keep the voice note itself as the submission rather than lose it.
       if (target) return submit(ctx, target, m.file, '', sourceKey(ctx, m.messageId));
-      await hold('pending', { text: '', file: m.file, intent: 'answer', key: sourceKey(ctx, m.messageId) } satisfies Pending);
+      await holdFile(ctx, student.studentId, { text: '', file: m.file, key: sourceKey(ctx, m.messageId) });
       return say(ctx, 'Got your voice note. Which task is it for?', pickButtons(open));
     }
     text = heard;
@@ -112,11 +122,27 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
   if (asked && (!read || read.confidence < CONFIDENCE_FLOOR || read.intent === 'unclear' || read.intent === 'answer')) {
     return submit(ctx, target!, m.file, text, sourceKey(ctx, m.messageId));
   }
-  if (!replied && read?.item && open[read.item - 1]) target = open[read.item - 1];
+  const named = read?.item ? open[read.item - 1] : undefined;
+  if (!replied && named) target = named;
+  const vague = !read || read.confidence < CONFIDENCE_FLOOR || read.intent === 'unclear';
 
-  const pending: Pending = { text, file: m.file, note: read?.note, workId: target?.id, key: sourceKey(ctx, m.messageId) };
+  // Photos are waiting for a task, and this is typed or said instead of tapping one.
+  const held = state?.state === 'pending' && state.data.studentId === student.studentId ? (state.data.files as Held[] | undefined) : undefined;
+  if (held) {
+    if (named && (vague || read.intent === 'answer' || read.intent === 'says_done')) {
+      if (await takeState(ctx, 'pending')) return submitAll(ctx, named, held);
+    }
+    if (vague || (!named && ['answer', 'says_done', 'acknowledge', 'progress', 'cannot_upload'].includes(read.intent))) {
+      return say(ctx, 'Which task are your files for? Tap one.', pickButtons(open));
+    }
+  }
+  // A photo sent a moment ago goes with "I'm stuck" or a question about it.
+  const shown = held && (read?.intent === 'blocked' || read?.intent === 'question') ? held[held.length - 1] : undefined;
+  const file = shown?.file ?? m.file;
 
-  if (!read || read.confidence < CONFIDENCE_FLOOR || read.intent === 'unclear') {
+  const pending: Pending = { text, file, note: read?.note, workId: target?.id, key: shown?.key ?? sourceKey(ctx, m.messageId) };
+
+  if (vague) {
     await hold('pending', pending);
     return say(ctx, res.ok ? "I'm not sure I got that. What do you mean?" : "I can't read messages properly right now, but I've kept it. What is it about?", intentButtons);
   }
@@ -128,7 +154,7 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
     await hold('pending', { ...pending, intent: read.intent });
     return say(ctx, 'Which task is this about?', pickButtons(open));
   }
-  return applyIntent(ctx, student, target, read.intent, read.note ?? text.slice(0, 160), text, m.file, pending.key, !!asked);
+  return applyIntent(ctx, student, target, read.intent, read.note ?? text.slice(0, 160), text, file, pending.key, !!asked);
 }
 
 const readMessage = (ctx: Ctx, student: StudentProfile, open: OpenWork[], message: string) =>
@@ -151,6 +177,7 @@ export async function resumePending(ctx: Ctx, student: StudentProfile, choice: {
     await setState(ctx, 'pending', { ...pending, intent, studentId: student.studentId });
     return say(ctx, 'Which task is this about?', pickButtons(open));
   }
+  if (pending.files) return submitAll(ctx, target, pending.files);
   if (!intent) {
     await setState(ctx, 'pending', { ...pending, workId: target.id, studentId: student.studentId });
     return say(ctx, `For "${target.title}" — what do you mean?`, intentButtons);
@@ -212,18 +239,46 @@ async function applyIntent(
   }
 }
 
+/** Adds to the files waiting for a task. One statement, so two pages arriving together are both kept. */
+async function holdFile(ctx: Ctx, studentId: number, held: Held): Promise<number> {
+  const first: Pending = { text: held.text, files: [held], intent: 'answer', key: held.key, studentId };
+  const row = await one<{ n: number }>(
+    ctx.db,
+    `INSERT INTO chat_state (user_id, state, data, expires_at) VALUES (?, 'pending', ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET
+       data = CASE WHEN chat_state.state = 'pending' AND chat_state.expires_at > ?
+                    AND json_extract(chat_state.data, '$.studentId') = ? AND json_type(chat_state.data, '$.files') = 'array'
+                   THEN json_insert(chat_state.data, '$.files[#]', json(?)) ELSE excluded.data END,
+       state = 'pending', expires_at = excluded.expires_at
+     RETURNING json_array_length(data, '$.files') AS n`,
+    ctx.p.user.id, JSON.stringify(first), nowIso(new Date(ctx.now.getTime() + 15 * 60_000)), nowIso(ctx.now), studentId, JSON.stringify(held),
+  );
+  return row!.n;
+}
+
+const submission = (w: OpenWork, file: IncomingFile | undefined, text: string, key: string) => ({
+  workId: w.id,
+  kind: file ? file.kind : ('text' as const),
+  text: text || null,
+  fileId: file?.fileId,
+  fileUniqueId: file?.fileUniqueId,
+  fileName: file?.fileName,
+  mime: file?.mime,
+  sourceKey: key,
+});
+
+/** Several files that were waiting for the student to name the task. */
+async function submitAll(ctx: Ctx, w: OpenWork, held: Held[]) {
+  const [first, ...rest] = held;
+  if (!rest.length) return submit(ctx, w, first.file, first.text, first.key);
+  const result = await addSubmission(ctx.db, { ...submission(w, first.file, first.text, first.key), actorUserId: ctx.p.user.id });
+  if (result === 'closed') return say(ctx, `"${w.title}" is already closed, so I did not add these.`);
+  await addPages(ctx.db, rest.map((h) => submission(w, h.file, h.text, h.key)));
+  return say(ctx, `✅ Received ${held.length} files for "${w.title}". ${teacher(w)} will review them.`);
+}
+
 async function submit(ctx: Ctx, w: OpenWork, file: IncomingFile | undefined, text: string, key: string) {
-  const result = await addSubmission(ctx.db, {
-    workId: w.id,
-    kind: file ? file.kind : 'text',
-    text: text || null,
-    fileId: file?.fileId,
-    fileUniqueId: file?.fileUniqueId,
-    fileName: file?.fileName,
-    mime: file?.mime,
-    sourceKey: key,
-    actorUserId: ctx.p.user.id,
-  });
+  const result = await addSubmission(ctx.db, { ...submission(w, file, text, key), actorUserId: ctx.p.user.id });
   const replies = {
     received: `✅ Received for "${w.title}". ${teacher(w)} will review it.`,
     added: `✅ Added to your submission for "${w.title}".`,

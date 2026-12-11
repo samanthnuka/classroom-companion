@@ -24,6 +24,7 @@ interface TgMessage {
   text?: string;
   caption?: string;
   reply_to_message?: { message_id: number };
+  media_group_id?: string;
   photo?: TgFile[];
   document?: TgFile;
   voice?: TgFile;
@@ -109,6 +110,7 @@ async function handleMessage(ctx: Ctx, message: TgMessage) {
     messageId: message.message_id,
     text,
     replyToMessageId: message.reply_to_message?.message_id,
+    albumId: message.media_group_id,
     file: fileOf(message),
   };
 
@@ -159,7 +161,9 @@ async function handleMessage(ctx: Ctx, message: TgMessage) {
     }
   }
   const state = await peekState(ctx);
-  if (!studentId && state?.data.studentId && ['awaiting_answer', 'blocked_note'].includes(state.state)) studentId = state.data.studentId;
+  const waitingOnStudent = state && (['awaiting_answer', 'blocked_note'].includes(state.state)
+    || (state.state === 'album' && state.data.albumId === incoming.albumId)); // the next page of their album
+  if (!studentId && waitingOnStudent && state.data.studentId) studentId = state.data.studentId;
 
   // "Give feedback" and "Reply" can be tapped while a shared account is chatting as a child.
   // What is typed or said next is still the teacher's.

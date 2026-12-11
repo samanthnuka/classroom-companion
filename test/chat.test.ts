@@ -1,4 +1,5 @@
-// Chat behaviour that takes more than one message.
+// Chat behaviour that takes more than one message: classes named together, pages and photos,
+// and a shared phone.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeModel } from './helpers/fake-model';
 import { MONDAY_10AM, PEOPLE, World } from './helpers/harness';
@@ -7,6 +8,7 @@ beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(MOND
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const text = (sent: { text: string }[]) => sent.map((s) => s.text).join('\n');
+const between = (user: string) => /<message>([\s\S]*)<\/message>/.exec(user)?.[1] ?? '';
 
 describe('classes named together', () => {
   const twoSections = async () => {
@@ -42,5 +44,66 @@ describe('classes named together', () => {
     const reply = await say('learn the poem - 8A and 8B', '8A and 8B');
     expect(reply[0].text).toBe('Which class is this for?');
     expect(text(await w.press('farah', 'Both'))).toMatch(/Draft for 8A[\s\S]*Draft for 8B/);
+  });
+});
+
+/** Aarav with two open tasks, so a bare photo cannot say which one it is for. */
+const twoTasks = async () => {
+  const w = await new World().setup();
+  await w.join('anita');
+  await w.join('aarav');
+  for (const task of ['8B maths: do exercise 4.2 q1 to q8, bring it day after.', '8B: lab report, submit day after']) {
+    await w.say('anita', task);
+    await w.press('anita', 'Send to students');
+  }
+  return w;
+};
+const handedIn = (w: World) => w.rows<{ title: string; file_id: string; status: string }>(
+  `SELECT a.title, s.file_id, w.status FROM submissions s JOIN work w ON w.id = s.work_id JOIN assignments a ON a.id = w.assignment_id ORDER BY s.id`);
+
+describe('pages and photos', () => {
+  it('keeps every page sent before the task is named', async () => {
+    const w = await twoTasks();
+    await w.photo('aarav', 'p1', undefined, { media_group_id: 'g1' });
+    expect(text(await w.photo('aarav', 'p2', undefined, { media_group_id: 'g1' }))).toContain('Got 2 files');
+    expect(text(await w.press('aarav', 'Lab report'))).toContain('Received 2 files for "Lab report"');
+    expect((await handedIn(w)).map((s) => s.file_id)).toEqual(['file-p1', 'file-p2']);
+  });
+
+  it('takes a typed task name instead of a tap, and does not lose the photo to an unclear one', async () => {
+    const w = await twoTasks();
+    w.model = (system, user) => {
+      if (!system.startsWith('You classify one message') || !/lab one/.test(between(user))) return fakeModel(system, user);
+      return { intent: 'unclear', item: Number(/(\d+)\.[^\n]*Lab report/.exec(user)![1]), note: null, confidence: 0.3 };
+    };
+    await w.photo('aarav', 'p1');
+    expect(text(await w.say('aarav', 'hmm'))).toContain('Which task are your files for?');
+    expect(text(await w.say('aarav', 'the lab one'))).toContain('Received for "Lab report"');
+    expect(await handedIn(w)).toEqual([{ title: 'Lab report', file_id: 'file-p1', status: 'submitted' }]);
+  });
+
+  it('sends a photo of the doubt along with the question typed after it', async () => {
+    const w = await twoTasks();
+    await w.photo('aarav', 'p1');
+    expect(text(await w.say('aarav', 'which page is this?'))).toContain('Which task is this about?');
+    await w.press('aarav', 'Lab report');
+    expect(await handedIn(w)).toEqual([{ title: 'Lab report', file_id: 'file-p1', status: 'assigned' }]);
+  });
+
+  it('on a shared phone, an album does not capture what the teacher types next', async () => {
+    const w = await new World().setup();
+    w.add('child', { ...PEOPLE.anita, invite: 'Aarav Sharma' });
+    await w.join('child');
+    await w.join('anita');
+    await w.say('anita', '8B maths: do exercise 4.2 q1 to q8, bring it day after.');
+    await w.press('anita', 'Send to students');
+    const card = w.inbox('anita').find((m) => m.buttons.some((b) => b.text.includes('Got it')))!;
+
+    const reply = { reply_to_message: { message_id: card.messageId }, media_group_id: 'g1' };
+    expect(text(await w.photo('anita', 'p1', undefined, reply))).toContain('Received for');
+    expect(text(await w.photo('anita', 'p2', undefined, { media_group_id: 'g1' }))).toContain('Added to your submission');
+
+    const asked = await w.say('anita', 'Who is at risk this week?');
+    expect(asked.at(-1)!.buttons.map((b) => b.text)).toContain('Open the list');
   });
 });

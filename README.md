@@ -236,7 +236,7 @@ others were not.
 | Reminder | One line of wording with `{name}` | Decides who and when. Rejects wording with dates or times; falls back to a fixed line |
 | Morning briefing | A short introduction | Builds the list. Rejects an introduction that names someone not on it |
 | Voice note | Transcript | If it fails, the voice note itself is kept |
-| Photo or file | Reads the caption, if there is one | Counted as finished work unless the caption says stuck or asks something; then the file is kept for the teacher and one tap submits it |
+| Photo or file | Reads the caption, if there is one | Counted as finished work unless the caption says stuck or asks something; then the file is kept for the teacher and one tap submits it. With several tasks open it asks which, and keeps every page sent meanwhile; typing the task name works as well as tapping |
 
 How bad output is contained:
 
@@ -411,7 +411,7 @@ feed the Activity tab. Names and message text stay in the database and are not p
 - The setup page is protected only by a long secret, with no rate limit.
 - A Telegram update is marked as seen before it is handled, so if the Worker dies part-way it is not
   replayed; the person sends it again.
-- A photo or file with no caption is taken as the finished work.
+- A photo or file with no caption is taken as the finished work when only one task is open.
 - No data retention or deletion policy yet. For real students (13 to 14) that needs parental
   consent and a decision on what the model provider may receive.
 

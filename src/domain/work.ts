@@ -160,15 +160,25 @@ export async function addSubmission(db: D1Database, s: NewSubmission): Promise<S
   return alreadyWaiting ? 'added' : 'received';
 }
 
-/** A photo of where they are stuck: kept for the teacher to see, but it is not finished work. */
-export async function attachFile(db: D1Database, s: Omit<NewSubmission, 'actorUserId'>) {
-  await run(
-    db,
+type NewFile = Omit<NewSubmission, 'actorUserId'>;
+
+const fileStatement = (db: D1Database, s: NewFile) =>
+  db.prepare(
     `INSERT OR IGNORE INTO submissions (work_id, kind, text, file_id, file_unique_id, file_name, mime, source_key, created_at)
      VALUES (?,?,?,?,?,?,?,?,?)`,
+  ).bind(
     s.workId, s.kind, s.text?.slice(0, 4000) ?? null, s.fileId ?? null, s.fileUniqueId ?? null, s.fileName ?? null,
     s.mime ?? null, s.sourceKey, nowIso(),
   );
+
+/** A photo of where they are stuck: kept for the teacher to see, but it is not finished work. */
+export async function attachFile(db: D1Database, s: NewFile) {
+  await fileStatement(db, s).run();
+}
+
+/** Further pages of what was just handed in: one round trip however many there are. */
+export async function addPages(db: D1Database, pages: NewFile[]) {
+  if (pages.length) await db.batch(pages.map((p) => fileStatement(db, p)));
 }
 
 export async function giveFeedback(
