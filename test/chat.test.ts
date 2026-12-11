@@ -172,6 +172,27 @@ describe('after some or all of the work is handed in', () => {
   });
 });
 
+describe('a question about one class', () => {
+  it('is answered for that class, and not for a class the teacher does not have', async () => {
+    const w = await new World().setup();
+    w.add('farah8a', { ...PEOPLE.farah, class: '8A' });
+    await w.join('farah');
+    await w.join('farah8a');
+    for (const cls of ['8A', '8B']) {
+      await w.say('farah', `${cls}: read chapter 3 by tomorrow`);
+      await w.press('farah', 'Send to students');
+    }
+    expect(text(await w.say('farah', 'who has not replied?'))).toContain('62 not joined yet');
+    const one = text(await w.say('farah', 'who has not replied in 8-b?'));
+    expect(one.startsWith('8B only')).toBe(true);
+    expect(one).toContain('31 not joined yet');
+
+    await w.join('anita');
+    w.model = () => ({ intent: 'who_needs_attention', confidence: 0.95, class_name: '8A' });
+    expect(text(await w.say('anita', 'how is 8A doing?'))).toContain('You don’t teach 8A');
+  });
+});
+
 describe('messages the live model reads wrongly', () => {
   it('lists the work when asked what is pending, with one task or two', async () => {
     const w = await new World().setup();

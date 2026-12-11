@@ -104,7 +104,7 @@ export async function handleTeacher(ctx: Ctx, m: Incoming) {
     return say(ctx, "I couldn't read that just now. Nothing was sent. Use the form instead — it works without AI.", [openApp(appUrl(ctx, 'new=1'), 'New task form')]);
   }
   const intent = res.data;
-  if (intent.intent === 'who_needs_attention') return briefing(ctx);
+  if (intent.intent === 'who_needs_attention') return askedAbout(ctx, original, intent.class_name);
   if (intent.intent === 'other') return help(ctx);
   if (intent.confidence < CONFIDENCE_FLOOR) {
     return say(ctx, `I'm not sure what you meant, so nothing was sent. Say it another way, e.g. ${teacherExample(classes[0].className)} — or use the form.`, [openApp(appUrl(ctx, 'new=1'), 'New task form')]);
@@ -350,11 +350,28 @@ export async function feedbackDecision(ctx: Ctx, decision: 'completed' | 'needs_
   return say(ctx, replies[r]);
 }
 
-export async function briefing(ctx: Ctx) {
+/** "How is 8B doing?" is answered for 8B. The class is read from the teacher's own words. */
+async function askedAbout(ctx: Ctx, message: string, className: string | null) {
+  const classes = uniqueClasses(ctx);
+  const named = classes.filter((c) => {
+    const [, grade, section] = /^(\d+)([A-Z])$/.exec(classKey(c.className)) ?? [];
+    return !!grade && new RegExp(String.raw`\b${grade}\s?-?\s?${section}\b(?!\.?m)`, 'i').test(message);
+  });
+  if (named.length === 1 && classes.length > 1) return briefing(ctx, named[0]);
+  const key = className ? classKey(className) : '';
+  if (!named.length && key && !ctx.p.coordinatorOf.length && !classes.some((c) => classKey(c.className) === key)) {
+    const exists = await one(ctx.db, `SELECT id FROM classes WHERE school_id = ? AND upper(name) = ?`, classes[0].schoolId, key);
+    if (exists) return say(ctx, `You don’t teach ${key}. Your class${classes.length > 1 ? 'es' : ''}: ${classes.map((c) => c.className).join(', ')}.`);
+  }
+  return briefing(ctx);
+}
+
+export async function briefing(ctx: Ctx, only?: TeachingGrant) {
   await record(ctx.db, { type: 'triage_viewed', actorUserId: ctx.p.user.id, schoolId: ctx.p.teaching[0]?.schoolId, detail: 'chat' });
-  const mine = await composeDigest(ctx.env, ctx.p, ctx.now);
-  const school = ctx.p.coordinatorOf.length ? `\n\n${await schoolSummary(ctx.db, ctx.p.coordinatorOf, ctx.now)}` : '';
-  return say(ctx, mine + school, [openApp(ctx.publicUrl, 'Open the list')]);
+  const scope = only ? { ...ctx.p, teaching: ctx.p.teaching.filter((t) => t.classId === only.classId) } : ctx.p;
+  const mine = await composeDigest(ctx.env, scope, ctx.now);
+  const school = !only && ctx.p.coordinatorOf.length ? `\n\n${await schoolSummary(ctx.db, ctx.p.coordinatorOf, ctx.now)}` : '';
+  return say(ctx, (only ? `${only.className} only\n\n` : '') + mine + school, [openApp(ctx.publicUrl, 'Open the list')]);
 }
 
 export async function schoolBriefing(ctx: Ctx) {
