@@ -24,27 +24,24 @@ describe('classes named together', () => {
     return { w, say };
   };
 
-  it('never makes one task for two classes: it asks which one', async () => {
+  it('gives a teacher of one subject in both sections a task for each, on one card', async () => {
     const { w, say } = await twoSections();
     for (const message of ['8A and B: learn the poem', 'both sections: learn the poem']) {
-      const [reply] = await say(message, '8A and 8B');
-      expect(reply.text).toContain('Each section gets its own task');
-      expect(reply.buttons.map((b) => b.text)).toEqual(['8A', '8B']);
+      const [card] = await say(message, '8A and 8B');
+      expect(card.text).toContain('Draft for 8A + 8B · English');
+      expect(card.buttons.map((b) => b.text)).toEqual(expect.arrayContaining(['8A', '8B', '● Both', '✅ Send to 8A and 8B (62)']));
     }
-    const card = text(await w.press('farah', '8A'));
-    expect(card).toContain('Draft for 8A');
-    expect(card).not.toContain('Draft for 8B');
-    expect(await w.rows('SELECT id FROM assignments')).toHaveLength(1);
-    // A "Both" button left in an old chat does nothing.
-    expect(text(await w.tap('farah', 'cls:0'))).toContain('Each section gets its own task');
-    expect(await w.rows('SELECT id FROM assignments')).toHaveLength(1);
+    // Always a task per section, never one task for two.
+    expect(await w.rows('SELECT c.name FROM assignments a JOIN classes c ON c.id = a.class_id ORDER BY a.id')).toEqual(
+      [{ name: '8A' }, { name: '8B' }, { name: '8A' }, { name: '8B' }]);
   });
 
   it('does not read a textbook exercise as two classes', async () => {
     const { w, say } = await twoSections();
     const reply = await say('Do exercise 8A and 8B from the book');
     expect(reply[0].text).toBe('Which class is this for?');
-    expect(reply[0].buttons.map((b) => b.text)).toEqual(['8A', '8B']);
+    // Farah takes English in both sections, so "Both" is one of the choices.
+    expect(reply[0].buttons.map((b) => b.text)).toEqual(['8A', '8B', 'Both']);
     expect(await w.rows('SELECT id FROM assignments')).toHaveLength(0);
   });
 
@@ -71,7 +68,7 @@ describe('classes named together', () => {
     const { w, say } = await twoSections();
     const reply = await say('learn the poem - 8A and 8B', '8A and 8B');
     expect(reply[0].text).toContain('Which class is this for?');
-    expect(reply[0].buttons.map((b) => b.text)).toEqual(['8A', '8B']);
+    expect(reply[0].buttons.map((b) => b.text)).toEqual(['8A', '8B', 'Both']);
   });
 });
 

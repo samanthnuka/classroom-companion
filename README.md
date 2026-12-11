@@ -165,6 +165,14 @@ refusal is logged as `access_denied`.
 - **Sections never share a task.** The same homework for 8A and 8B is two tasks. A teacher of both is
   asked which, can move the draft between the two before sending, and sees them listed apart. A
   change that could apply to either asks which one.
+- **Both** is for one teacher who takes the same subject in two sections (Farah Khan, English, and
+  Pooja Mishra, Hindi). It sits beside 8A and 8B on the class question and on the draft, and makes a
+  task for each section from one message ("8A and 8B: …" does the same). They share one card and one
+  send, to the whole of each section, and stay two tasks: own students, replies and reminders. Naming
+  students means choosing one section. Anyone else gets no Both, and a made-up one is refused and
+  logged. Two Maths teachers on one phone (Anita in 8B, Prakash in 8A) are not one teacher. The rule
+  is `bothSections` in [src/domain/access.ts](src/domain/access.ts), found from the teacher's name and
+  subject in the school roster, so it follows whoever teaches that way, not two fixed names.
 - Lost phone or wrong person: reset the link in the Mini App; the old link stops working.
 - The Mini App sends Telegram's signed `initData`; the server checks the HMAC and age (24 hours).
 
@@ -238,7 +246,7 @@ others were not.
 
 | Step | Model | Code |
 |---|---|---|
-| Teacher message | Intent, title, instructions, what was *said* about the deadline, names, which open task | Picks one section (only theirs; asks which when two are named, and says if a listed class is not theirs), calculates the date, matches names to the roster, shows a draft where the teacher can tick students |
+| Teacher message | Intent, title, instructions, what was *said* about the deadline, names, which open task | Picks one section (only theirs; asks which when two are named, or offers Both to a teacher of the same subject in each; says if a listed class is not theirs), calculates the date, matches names to the roster, shows a draft where the teacher can tick students |
 | Student message | One of eleven intents, which task, a short note | Acts only at confidence 0.6 or more; otherwise offers buttons. Applies state rules |
 | Reminder | One line of wording with `{name}` | Decides who and when. Rejects wording with dates or times; falls back to a fixed line |
 | Morning briefing | A short introduction | Builds the list. Rejects an introduction that names someone not on it |
@@ -405,7 +413,7 @@ feed the Activity tab. Names and message text stay in the database and are not p
 - The Talk to list looks at current work only. It does not score a student's history of missed
   deadlines.
 - Teachers cannot attach files to a task.
-- The same homework for two sections has to be asked for twice, once for each.
+- Only a teacher who takes the same subject in both sections can give both at once. Everyone else asks twice, once per section.
 - A change applies to everyone who has the task, not to named students (the card says so).
 - A teacher with two subjects in one class gets the first subject on tasks made with the form.
 - Demo time jumps record reminders at the pretend time. Jump forwards in order, or reset.

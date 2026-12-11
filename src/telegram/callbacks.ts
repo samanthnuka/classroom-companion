@@ -18,6 +18,9 @@ import * as teacher from './teacher';
 /** Nothing is left for the student to say about work in these states. */
 const CLOSED = ['completed', 'cancelled', 'excused', 'submitted'];
 
+/** "12,13" from a button. They are only ids: each is checked before anything is done with it. */
+const idsOf = (s?: string) => (s ?? '').split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 4);
+
 export async function handleCallback(ctx: Ctx, data: string): Promise<unknown> {
   const [action, a, b] = data.split(':');
   const id = Number(a);
@@ -81,6 +84,11 @@ export async function handleCallback(ctx: Ctx, data: string): Promise<unknown> {
       return say(ctx, n ? 'Discarded. Nothing was sent.' : 'That draft is no longer open.');
     }
     case 'plus': return teacher.moveDraft(ctx, id, b === '7' ? 7 : 1);
+    // Drafts for both sections of a teacher who takes the subject in each: the ids come as 12,13.
+    case 'pubs': return teacher.publishSet(ctx, idsOf(a));
+    case 'pluss': return teacher.moveSet(ctx, idsOf(a), b === '7' ? 7 : 1);
+    case 'discs': return teacher.discardSet(ctx, idsOf(a));
+    case 'secs': return teacher.splitSet(ctx, idsOf(a), Number(b));
     case 'due': {
       const pending = await takeState(ctx, 'need_due');
       if (!pending) return say(ctx, 'That was a while ago. Send the task again please.');
@@ -90,9 +98,8 @@ export async function handleCallback(ctx: Ctx, data: string): Promise<unknown> {
     case 'who': return teacher.pickStudent(ctx, id, Number(b));
     case 'sec': return teacher.switchSection(ctx, id, Number(b));
     case 'cls': {
-      // An old "Both" button: every section gets its own task now.
-      if (!id) return say(ctx, 'Each section gets its own task. Send it again and choose one.');
-      if (!teaches(ctx.p, id)) return deny(ctx.db, ctx.p, `class ${id}`);
+      // 0 is "Both": createFromIntent allows it only to a teacher of one subject in both sections.
+      if (id && !teaches(ctx.p, id)) return deny(ctx.db, ctx.p, `class ${id}`);
       const pending = await takeState(ctx, 'pick_class');
       if (!pending) return say(ctx, 'That was a while ago. Send the task again please.');
       return teacher.createFromIntent(ctx, pending.intent, pending.original, pending.key, id);

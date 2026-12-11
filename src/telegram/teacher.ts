@@ -5,7 +5,7 @@
 import { many, one, run } from '../lib/db';
 import { record } from '../lib/log';
 import { addDays, formatWhen, localParts, resolveDeadline, type DeadlineSpec } from '../lib/time';
-import { deny, managedFilter, requireTeacherAssignment, requireTeacherWork, type TeachingGrant } from '../domain/access';
+import { bothSections, deny, managedFilter, requireTaskSet, requireTeacherAssignment, requireTeacherWork, sectionGroups, type TeachingGrant } from '../domain/access';
 import { createDraft, getAssignment, sameDayWorkload, updateAssignment, cancelAssignment, publishAssignment } from '../domain/assignments';
 import { composeDigest } from '../domain/digest';
 import { schoolSummary } from '../domain/school';
@@ -144,21 +144,31 @@ function classesListed(message: string): string[] {
   });
 }
 
-/** `classId` is the section the teacher tapped. A task is always for exactly one section. */
+/**
+ * `classId` is the section the teacher tapped, or 0 for "Both". A task is for one section. The one
+ * exception is a teacher who takes the same subject in two sections: "Both" makes a task for each,
+ * together, and each section's task is its own from then on.
+ */
 export async function createFromIntent(ctx: Ctx, intent: TeacherIntent, original: string, key: string, classId?: number) {
   const classes = uniqueClasses(ctx);
   // Which classes are addressed is read from the teacher's own words, not from the model.
   const listed = classesListed(original);
   const mine = BOTH.test(original) ? classes : classes.filter((c) => listed.includes(classKey(c.className)));
   const notMine = listed.filter((key) => !classes.some((c) => classKey(c.className) === key));
-  // Two sections never share a task, even for the same homework: ask which one.
-  const several = !classId && mine.length > 1;
+  // Both sections at once is for whole sections: naming students means choosing one section.
+  const together = intent.student_names.length ? null : bothSections(ctx.p, intent.subject);
+  if (classId === 0 && !together) return deny(ctx.db, ctx.p, 'a task for both sections');
+  const unset = classId == null;
+  const both = classId === 0 ? together!.sections
+    : unset && together && mine.length > 1 && mine.every((c) => together.sections.some((s) => s.classId === c.classId)) ? mine : null;
+  // Everyone else: two sections never share a task, even for the same homework, so ask which one.
+  const several = unset && !both && mine.length > 1;
   let grant = classId ? classes.find((c) => c.classId === classId)
-    : !several && notMine.length && mine.length === 1 ? mine[0] : undefined;
+    : !both && !several && notMine.length && mine.length === 1 ? mine[0] : undefined;
 
   // "8A and 8B" somewhere we did not read it as an address: ask which, rather than refuse.
-  const unclearList = !grant && classes.length > 1 && /\band\b|&|,|\+|\/|\bboth\b|\ball\b/i.test(intent.class_name ?? '');
-  if (!grant && !several && intent.class_name && !unclearList) {
+  const unclearList = !both && !grant && classes.length > 1 && /\band\b|&|,|\+|\/|\bboth\b|\ball\b/i.test(intent.class_name ?? '');
+  if (!both && !grant && !several && intent.class_name && !unclearList) {
     grant = classes.find((c) => classKey(c.className) === classKey(intent.class_name!));
     if (!grant) {
       // The class was named but is not theirs: refuse, and keep a record of the attempt.
@@ -167,23 +177,32 @@ export async function createFromIntent(ctx: Ctx, intent: TeacherIntent, original
       return say(ctx, `You don’t teach ${intent.class_name}, so I can’t post there. Your class${classes.length > 1 ? 'es' : ''}: ${classes.map((c) => c.className).join(', ')}.`);
     }
   }
-  if (!grant && !several && !unclearList) {
+  if (!both && !grant && !several && !unclearList) {
     const bySubject = intent.subject ? ctx.p.teaching.filter((t) => t.subject?.toLowerCase() === intent.subject!.toLowerCase()) : [];
     if (classes.length === 1) grant = classes[0];
     else if (bySubject.length === 1) grant = bySubject[0];
   }
-  if (!grant) {
+  if (!both && !grant) {
     await setState(ctx, 'pick_class', { intent, original, key });
     const choice = several ? mine : classes;
-    const why = several || unclearList ? 'Each section gets its own task, so choose one. Send it again for the other.\n\n' : '';
-    return say(ctx, `${why}Which class is this for?`, [choice.map((c) => ({ text: c.className, data: `cls:${c.classId}` }))]);
+    // A phone that holds several teachers cannot tell whose subject this is: say how to name it.
+    const named = intent.student_names.length ? [] : sectionGroups(ctx.p).map((g) => g.subject);
+    const why = !together && (several || unclearList)
+      ? `Each section gets its own task, so choose one. Send it again for the other.${named.length ? ` To give both at once, name the subject (${named.join(' or ')}).` : ''}\n\n`
+      : '';
+    return say(ctx, `${why}Which class is this for?`, [[
+      ...choice.map((c) => ({ text: c.className, data: `cls:${c.classId}` })),
+      ...(together ? [{ text: together.sections.length === 2 ? 'Both' : 'All of them', data: 'cls:0' }] : []),
+    ]]);
   }
 
-  if (!intent.title && !intent.instructions) return say(ctx, `What should they do? For example: ${teacherExample(grant.className)}`);
+  const targets = both ?? [grant!];
+  if (!intent.title && !intent.instructions) return say(ctx, `What should they do? For example: ${teacherExample(targets[0].className)}`);
 
-  const due = resolveDeadline(intent.deadline as DeadlineSpec | null, ctx.now, grant.timezone);
+  const due = resolveDeadline(intent.deadline as DeadlineSpec | null, ctx.now, targets[0].timezone);
   if (!due.ok) {
-    await setState(ctx, 'need_due', { intent, original, key, classId: grant.classId });
+    // The Both button is remembered as 0; sections the teacher typed are read from their words again.
+    await setState(ctx, 'need_due', { intent, original, key, classId: classId === 0 ? 0 : both ? undefined : grant!.classId });
     const why = due.reason === 'past' ? 'That time has already passed.' : due.reason === 'too_far' ? 'That date is very far away.' : '';
     return say(ctx, `${why} When is it due? Tap one, or type it (e.g. “Monday 6pm”).`.trim(), [
       [{ text: 'Tomorrow', data: 'due:1' }, { text: 'In 2 days', data: 'due:2' }, { text: 'In a week', data: 'due:7' }],
@@ -194,7 +213,7 @@ export async function createFromIntent(ctx: Ctx, intent: TeacherIntent, original
   // "Only for Aarav and Diya": names are matched to the roster by code, never guessed.
   let targetIds: number[] | null = null;
   if (intent.student_names.length) {
-    const roster = await classRoster(ctx, grant.classId);
+    const roster = await classRoster(ctx, targets[0].classId);
     const ids: number[] = [];
     const unknown: string[] = [];
     for (const wanted of intent.student_names) {
@@ -203,26 +222,31 @@ export async function createFromIntent(ctx: Ctx, intent: TeacherIntent, original
       if (hits.length === 1) ids.push(hits[0].id);
       else unknown.push(wanted);
     }
-    if (unknown.length) return say(ctx, `I couldn’t match ${unknown.join(', ')} to exactly one student in ${grant.className}. Send it again with full names.`);
+    if (unknown.length) return say(ctx, `I couldn’t match ${unknown.join(', ')} to exactly one student in ${targets[0].className}. Send it again with full names.`);
     targetIds = ids;
   }
 
   const warning = notMine.length ? `⚠️ You don’t teach ${notMine.join(' or ')}, so there is no draft for it.` : undefined;
-  // A task is filed under a subject this teacher actually teaches there, whatever the model guessed.
-  const theirs = ctx.p.teaching.filter((t) => t.classId === grant.classId && t.subject).map((t) => t.subject!);
-  const subject = theirs.find((s) => s.toLowerCase() === intent.subject?.toLowerCase()) ?? theirs[0] ?? intent.subject ?? null;
-  const { assignment } = await createDraft(ctx.db, {
-    schoolId: grant.schoolId,
-    classId: grant.classId,
-    teacherId: ctx.p.user.id,
-    subject,
-    title: intent.title ?? intent.instructions!.slice(0, 60),
-    instructions: intent.instructions ?? intent.title!,
-    dueAt: due.dueAt.toISOString(),
-    targetIds,
-    sourceKey: key,
-  });
-  return showDraft(ctx, assignment.id, !!intent.deadline?.said_next, warning);
+  const made: number[] = [];
+  for (const g of targets) {
+    // A task is filed under a subject this teacher actually teaches there, whatever the model guessed.
+    const theirs = ctx.p.teaching.filter((t) => t.classId === g.classId && t.subject).map((t) => t.subject!);
+    const subject = both ? together!.subject : theirs.find((s) => s.toLowerCase() === intent.subject?.toLowerCase()) ?? theirs[0] ?? intent.subject ?? null;
+    const { assignment } = await createDraft(ctx.db, {
+      schoolId: g.schoolId,
+      classId: g.classId,
+      teacherId: ctx.p.user.id,
+      subject,
+      title: intent.title ?? intent.instructions!.slice(0, 60),
+      instructions: intent.instructions ?? intent.title!,
+      dueAt: due.dueAt.toISOString(),
+      targetIds: both ? null : targetIds,
+      sourceKey: both ? `${key}:${g.classId}` : key,
+    });
+    made.push(assignment.id);
+  }
+  const saidNext = !!intent.deadline?.said_next;
+  return both ? showSet(ctx, made, saidNext, warning) : showDraft(ctx, made[0], saidNext, warning);
 }
 
 const classRoster = (ctx: Ctx, classId: number) => many<{ id: number; name: string; user_id: number | null }>(
@@ -277,7 +301,15 @@ export async function showDraft(ctx: Ctx, assignmentId: number, saidNext = false
 
   const buttons: Button[][] = [];
   const tabs = sections(ctx, a);
-  if (tabs.length > 1) buttons.push(tabs.map((t) => ({ text: `${t.classId === a.class_id ? '● ' : ''}${t.className}`, data: `sec:${a.id}:${t.classId}` })));
+  // "Both" sits beside the sections, for a teacher who takes this subject in each of them.
+  const group = bothSections(ctx.p, a.subject);
+  const withBoth = !!group && group.sections.some((s) => s.classId === a.class_id);
+  if (tabs.length > 1) {
+    buttons.push([
+      ...tabs.map((t) => ({ text: `${t.classId === a.class_id ? '● ' : ''}${t.className}`, data: `sec:${a.id}:${t.classId}` })),
+      ...(withBoth ? [{ text: group!.sections.length === 2 ? 'Both' : 'All of them', data: `sec:${a.id}:0` }] : []),
+    ]);
+  }
   buttons.push([{ text: `✅ Send to students (${picked.length ? `${picked.length} picked` : `all ${roster.length}`})`, data: `pub:${a.id}` }]);
   const edit = appUrl(ctx, `assignment=${a.id}`);
   buttons.push([
@@ -292,7 +324,11 @@ export async function showDraft(ctx: Ctx, assignmentId: number, saidNext = false
     const chips = roster.map((r, i) => ({ text: `${targets.includes(r.id) ? '✓ ' : ''}${names[i]}`, data: `who:${a.id}:${r.id}` }));
     for (let i = 0; i < chips.length; i += 3) buttons.push(chips.slice(i, i + 3));
   }
-  const text = lines.join('\n');
+  return present(ctx, lines.join('\n'), buttons, redraw);
+}
+
+/** `redraw` updates the card that was tapped, so a tick or a tab does not pile up new messages. */
+async function present(ctx: Ctx, text: string, buttons: Button[][], redraw: boolean) {
   if (redraw && ctx.tapped) {
     try {
       return await editMessage(ctx.env, ctx.chatId, ctx.tapped, text, buttons);
@@ -301,6 +337,148 @@ export async function showDraft(ctx: Ctx, assignmentId: number, saidNext = false
     }
   }
   return say(ctx, text, buttons);
+}
+
+const nameOf = (ctx: Ctx, classId: number) => ctx.p.teaching.find((t) => t.classId === classId)?.className ?? '';
+const byClass = (ctx: Ctx) => (x: { class_id: number }, y: { class_id: number }) => nameOf(ctx, x.class_id).localeCompare(nameOf(ctx, y.class_id));
+
+/**
+ * Drafts that go out together, on one card: a task for each section, to the whole of each. They
+ * stay separate tasks (own students, own replies, own reminders); only the sending is shared.
+ */
+export async function showSet(ctx: Ctx, ids: number[], saidNext = false, warning?: string, redraw = false) {
+  const open: NonNullable<Awaited<ReturnType<typeof getAssignment>>>[] = [];
+  for (const id of ids) {
+    const a = await getAssignment(ctx.db, id);
+    if (a?.status === 'draft') open.push(a);
+  }
+  if (!open.length) return say(ctx, 'That draft is no longer open.');
+  // One section left (the other was put away): it is an ordinary draft again.
+  if (open.length === 1) return showDraft(ctx, open[0].id, saidNext, warning, redraw);
+  open.sort(byClass(ctx));
+
+  const first = open[0];
+  const tz = ctx.p.teaching.find((t) => t.classId === first.class_id)!.timezone;
+  const names = open.map((a) => nameOf(ctx, a.class_id));
+  const idList = open.map((a) => a.id).join(',');
+  const rosters: Awaited<ReturnType<typeof classRoster>>[] = [];
+  for (const a of open) rosters.push(await classRoster(ctx, a.class_id));
+  const total = rosters.reduce((n, r) => n + r.length, 0);
+  const notJoined = rosters.flat().filter((r) => r.user_id == null).length;
+
+  const lines = [
+    `📝 Draft for ${names.join(' + ')}${first.subject ? ` · ${first.subject}` : ''}`,
+    '',
+    first.title,
+    first.instructions,
+    '',
+    `⏰ Due ${formatWhen(first.due_at, tz)}`,
+    `👥 ${names.map((n, i) => `${n} (${rosters[i].length})`).join(' + ')}, whole classes${notJoined ? ` — ${notJoined} not joined yet` : ''}`,
+    'Each section gets a task of its own, tracked apart.',
+  ];
+  for (const [i, a] of open.entries()) {
+    const clash = await sameDayWorkload(ctx.db, a.class_id, a.due_at, tz, a.id);
+    if (clash.length) lines.push(`⚠️ ${names[i]} already has ${clash.length} other task${clash.length > 1 ? 's' : ''} due that day: ${clash.map((c) => `${c.title}${c.teacher ? ` (${c.teacher})` : ''}`).join(', ')}`);
+  }
+  if (warning) lines.push(warning);
+
+  const joined = names.length === 2 ? names.join(' and ') : names.join(', ');
+  const buttons: Button[][] = [
+    [
+      ...open.map((a) => ({ text: nameOf(ctx, a.class_id), data: `secs:${idList}:${a.class_id}` })),
+      { text: `● ${names.length === 2 ? 'Both' : 'All of them'}`, data: `secs:${idList}:0` },
+    ],
+    [{ text: `✅ Send to ${joined} (${total})`, data: `pubs:${idList}` }],
+    [
+      { text: '📅 +1 day', data: `pluss:${idList}:1` },
+      ...(saidNext ? [{ text: '📅 I meant a week later', data: `pluss:${idList}:7` }] : []),
+      { text: '✖ Discard', data: `discs:${idList}` },
+    ],
+  ];
+  return present(ctx, lines.join('\n'), buttons, redraw);
+}
+
+/** The drafts of a set, once they are known to be this teacher's and to belong together. */
+async function loadSet(ctx: Ctx, ids: number[]) {
+  await requireTaskSet(ctx.db, ctx.p, ids);
+  const rows: NonNullable<Awaited<ReturnType<typeof getAssignment>>>[] = [];
+  for (const id of ids) rows.push((await getAssignment(ctx.db, id))!);
+  return rows.sort(byClass(ctx));
+}
+
+export async function publishSet(ctx: Ctx, ids: number[]) {
+  const rows = await loadSet(ctx, ids);
+  // A section was put away since this card was drawn: send nothing from an old card.
+  if (rows.some((r) => r.status === 'cancelled')) return say(ctx, 'That draft was changed. Please use the newest card.');
+  const sent: { name: string; recipients: number }[] = [];
+  const unlinked: string[] = [];
+  for (const r of rows) {
+    const res = await publishAssignment(ctx.db, r.id, ctx.p.user.id);
+    if (res.status !== 'published') continue;
+    sent.push({ name: nameOf(ctx, r.class_id), recipients: res.recipients });
+    unlinked.push(...res.unlinked);
+  }
+  if (!sent.length) return say(ctx, 'Already sent ✅');
+  const total = sent.reduce((n, s) => n + s.recipients, 0);
+  const missing = unlinked.length ? `\nNot joined yet: ${listNames(unlinked)} (share their invite codes from the app).` : '';
+  return say(
+    ctx,
+    `✅ Assigned to ${total} students: ${sent.map((s) => `${s.name} ${s.recipients}`).join(', ')}.${missing}${await quietNote(ctx)}`,
+    rows.map((r) => openApp(appUrl(ctx, `assignment=${r.id}`), `Track ${nameOf(ctx, r.class_id)}`)),
+  );
+}
+
+export async function moveSet(ctx: Ctx, ids: number[], days: number) {
+  const rows = await loadSet(ctx, ids);
+  for (const r of rows) await run(ctx.db, `UPDATE assignments SET due_at = ? WHERE id = ? AND status = 'draft'`, addDays(r.due_at, days), r.id);
+  return showSet(ctx, ids, false, undefined, true);
+}
+
+export async function discardSet(ctx: Ctx, ids: number[]) {
+  const rows = await loadSet(ctx, ids);
+  let put = 0;
+  for (const r of rows) put += await run(ctx.db, `UPDATE assignments SET status = 'cancelled' WHERE id = ? AND status = 'draft'`, r.id);
+  if (!put) return say(ctx, 'That draft is no longer open.');
+  return say(ctx, rows.some((r) => r.status === 'published') ? 'Discarded what was not sent. One section already had it.' : 'Discarded. Nothing was sent.');
+}
+
+/** A tab on a set card. A section keeps its draft and puts the other away; 0 is Both, which is showing. */
+export async function splitSet(ctx: Ctx, ids: number[], classId: number) {
+  const rows = await loadSet(ctx, ids);
+  if (classId === 0) return;
+  const keep = rows.find((r) => r.class_id === classId);
+  if (!keep) return deny(ctx.db, ctx.p, `class ${classId}`);
+  for (const r of rows) if (r.id !== keep.id) await run(ctx.db, `UPDATE assignments SET status = 'cancelled' WHERE id = ? AND status = 'draft'`, r.id);
+  return showDraft(ctx, keep.id, false, undefined, true);
+}
+
+/** "Both" on a single draft: the same task is made for the other section, and the two share one card. */
+async function joinSections(ctx: Ctx, a: NonNullable<Awaited<ReturnType<typeof getAssignment>>>) {
+  const group = bothSections(ctx.p, a.subject);
+  if (!group || !group.sections.some((s) => s.classId === a.class_id)) return deny(ctx.db, ctx.p, `both sections for assignment ${a.id}`);
+  const ids = [a.id];
+  for (const s of group.sections) {
+    if (s.classId === a.class_id) continue;
+    const { assignment: twin } = await createDraft(ctx.db, {
+      schoolId: s.schoolId, classId: s.classId, teacherId: ctx.p.user.id, subject: a.subject, title: a.title,
+      instructions: a.instructions, dueAt: a.due_at, targetIds: null, sourceKey: `${a.source_key}:with:${s.classId}`,
+    });
+    if (twin.status === 'cancelled') {
+      // Asked for before and put away: the same row is brought back with what the draft says now.
+      await run(
+        ctx.db,
+        `UPDATE assignments SET status = 'draft', cancelled_at = NULL, title = ?, instructions = ?, due_at = ?, subject = ?, teacher_id = ?, target_ids = NULL
+          WHERE id = ? AND status = 'cancelled'`,
+        a.title, a.instructions, a.due_at, a.subject, ctx.p.user.id, twin.id,
+      );
+    } else if (twin.status !== 'draft') {
+      return say(ctx, `${s.className} already has this task.`);
+    }
+    ids.push(twin.id);
+  }
+  // Whole sections: any names ticked on this one are dropped, as when a draft moves section.
+  await run(ctx.db, `UPDATE assignments SET target_ids = NULL WHERE id = ? AND status = 'draft'`, a.id);
+  return showSet(ctx, ids, false, undefined, true);
 }
 
 async function openDraft(ctx: Ctx, assignmentId: number) {
@@ -333,10 +511,11 @@ export async function pickStudent(ctx: Ctx, assignmentId: number, studentId: num
   return showDraft(ctx, a.id, false, undefined, true);
 }
 
-/** Moves a draft to the teacher's other section. It stays one task for one section. */
+/** Moves a draft to the teacher's other section (it stays one task for one section), or 0 for Both. */
 export async function switchSection(ctx: Ctx, assignmentId: number, classId: number) {
   const a = await openDraft(ctx, assignmentId);
   if (!a) return say(ctx, 'That one is already sent.');
+  if (classId === 0) return joinSections(ctx, a);
   const to = sections(ctx, a).find((t) => t.classId === classId);
   if (!to) return deny(ctx.db, ctx.p, `class ${classId}`);
   if (to.classId === a.class_id) return;
@@ -510,9 +689,11 @@ export async function schoolBriefing(ctx: Ctx) {
 }
 
 export function help(ctx: Ctx) {
+  const group = bothSections(ctx.p);
+  const both = group ? `\n• “${group.sections.map((s) => s.className).join(' and ')}: learn the poem by Friday” gives each section a task` : '';
   return say(
     ctx,
-    `Tell me things like:\n• ${teacherExample(ctx.p.teaching[0]?.className)}\n• “Lab report is due Monday not Friday”\n• “Cancel the lab report”\n• “Who is at risk this week?”\n\nCommands: /today /new /app /switch`,
+    `Tell me things like:\n• ${teacherExample(ctx.p.teaching[0]?.className)}${both}\n• “Lab report is due Monday not Friday”\n• “Cancel the lab report”\n• “Who is at risk this week?”\n\nCommands: /today /new /app /switch`,
     [openApp(ctx.publicUrl)],
   );
 }

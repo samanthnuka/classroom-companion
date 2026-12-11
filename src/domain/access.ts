@@ -105,6 +105,39 @@ export async function loadPrincipal(db: D1Database, user: UserRow): Promise<Prin
   };
 }
 
+/**
+ * One teacher who takes the same subject in two or more sections: Farah Khan with English in 8A
+ * and 8B. Only such a teacher may send one task to those sections together, and each section
+ * still gets a task of its own. Maths with Anita in 8B and Prakash in 8A is not that, even when
+ * one phone holds both of them.
+ */
+export interface SectionGroup { teacher: string; subject: string; sections: TeachingGrant[] }
+
+export function sectionGroups(p: Principal): SectionGroup[] {
+  const groups = new Map<string, SectionGroup>();
+  for (const t of p.teaching) {
+    if (!t.subject) continue;
+    const key = `${t.displayName}|${t.subject.toLowerCase()}`;
+    const g = groups.get(key) ?? { teacher: t.displayName, subject: t.subject, sections: [] };
+    if (!g.sections.some((s) => s.classId === t.classId)) g.sections.push(t);
+    groups.set(key, g);
+  }
+  return [...groups.values()]
+    .filter((g) => g.sections.length > 1)
+    .map((g) => ({ ...g, sections: g.sections.sort((a, b) => a.className.localeCompare(b.className)) }));
+}
+
+/**
+ * The sections a task of this subject may go to together, or null. A subject that is not one of
+ * this person's (or none said) means the only group they have, when they have exactly one.
+ */
+export function bothSections(p: Principal, subject?: string | null): SectionGroup | null {
+  const groups = sectionGroups(p);
+  const known = !!subject && p.teaching.some((t) => t.subject?.toLowerCase() === subject.toLowerCase());
+  if (known) return groups.find((g) => g.subject.toLowerCase() === subject!.toLowerCase()) ?? null;
+  return groups.length === 1 ? groups[0] : null;
+}
+
 export const teaches = (p: Principal, classId: number) => p.teaching.some((t) => t.classId === classId);
 export const coordinates = (p: Principal, schoolId: number) => p.coordinatorOf.some((c) => c.schoolId === schoolId);
 export const ownsStudent = (p: Principal, studentId: number) => p.students.some((s) => s.studentId === studentId);
@@ -190,6 +223,24 @@ export async function requireTeacherAssignment(db: D1Database, p: Principal, ass
     db, 'SELECT id, class_id, teacher_id, subject FROM assignments WHERE id = ?', assignmentId);
   if (!row || !manages(p, row)) return deny(db, p, `assignment ${assignmentId}`);
   return row;
+}
+
+/**
+ * Tasks that go out together: each is this person's to manage, and they are one subject, one in
+ * each of the sections of a group. Anything else is refused, whatever ids came in the button.
+ */
+export async function requireTaskSet(db: D1Database, p: Principal, ids: number[]) {
+  const unique = [...new Set(ids)];
+  if (unique.length < 2 || unique.length !== ids.length) return deny(db, p, `tasks ${ids.join(',')}`);
+  const rows: { id: number; class_id: number; teacher_id: number; subject: string | null }[] = [];
+  for (const id of unique) rows.push(await requireTeacherAssignment(db, p, id));
+  const subject = (rows[0].subject ?? '').toLowerCase();
+  const group = bothSections(p, rows[0].subject);
+  const together = !!group
+    && new Set(rows.map((r) => r.class_id)).size === rows.length
+    && rows.every((r) => (r.subject ?? '').toLowerCase() === subject && group.sections.some((s) => s.classId === r.class_id));
+  if (!together) return deny(db, p, `tasks ${ids.join(',')}`);
+  return rows;
 }
 
 export interface WorkScope {

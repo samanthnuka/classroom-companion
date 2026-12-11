@@ -218,14 +218,13 @@ describe('the whole pilot school in conversation', () => {
     await send('vikram', 'Forgets the due date');
     await say('kavita', 'Sets a task', '8B: lab report, submit day after', /Draft for 8B/);
     await send('kavita', 'Sets a task');
-    // The same homework for two sections is two tasks, each chosen and sent by itself.
-    for (const [who, words] of [['farah', '8A and 8B: learn the poem by Friday'], ['pooja', 'both sections: write the nibandh by Friday']] as const) {
-      for (const cls of ['8A', '8B']) {
-        await say(who, 'Same homework, one section at a time', words, /Each section gets its own task/);
-        await press(who, 'Same homework, one section at a time', cls, new RegExp(`Draft for ${cls}`));
-        await send(who, 'Same homework, one section at a time');
-      }
-    }
+    // Farah and Pooja take their subject in both sections. One message gives each section a task of its own.
+    await say('farah', 'Same homework, both sections', '8A and 8B: learn the poem by Friday', /Draft for 8A \+ 8B · English/);
+    await press('farah', 'Same homework, both sections', 'Send to 8A and 8B', /Assigned to 62 students: 8A 31, 8B 31/);
+    // Pooja names no class: she is asked, and "Both" is one of the choices.
+    await say('pooja', 'Same homework, both sections', 'write the nibandh by Friday', /Which class is this for\?/);
+    await press('pooja', 'Same homework, both sections', 'Both', /Draft for 8A \+ 8B · Hindi/);
+    await press('pooja', 'Same homework, both sections', 'Send to 8A and 8B', /Assigned to 62 students: 8A 31, 8B 31/);
     for (let i = 0; i < 14; i++) await w.tick(); // 248 task messages, 20 a minute
 
     // ---- students -----------------------------------------------------------------
