@@ -29,6 +29,11 @@ fastest way to say something; a screen is the fastest way to understand where th
 
 ## The one thing built to be great: the "Talk to" list
 
+**Why this one:** the pilot's teachers say they "need to know who to talk to tomorrow morning".
+**For:** a subject teacher on a phone between classes. **It worked if:** by week 4 teachers open it
+on 3 of 5 school days (`triage_viewed` events) and silent work at the deadline is half of week 1's
+([PRD](docs/PRD.md)).
+
 Each morning (and on `/today` or "who is at risk this week?") a teacher gets the few students to
 talk to, ordered by urgency, with the reason. It separates what a WhatsApp group cannot:
 
