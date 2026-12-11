@@ -4,6 +4,7 @@
 
 import { marks, nowIso, one, run } from '../lib/db';
 import { record } from '../lib/log';
+import { fingerprint } from '../lib/text';
 import { enqueue, type NewMessage } from '../messaging/outbox';
 import { TRANSITIONS, type Action, type WorkStatus } from './status';
 
@@ -68,9 +69,12 @@ export function teacherAlert(
   note: string | null,
   dedupeSuffix = hourBucket(),
 ): NewMessage {
+  // A double tap is one alert. What a stuck or asking student says next must still get through,
+  // because they are told the teacher has it.
+  const said = note && (reason === 'blocked' || reason === 'question') ? `:${fingerprint(note)}` : '';
   return {
     schoolId: w.school_id, kind: 'teacher_alert', userId: w.teacher_id, studentId: w.student_id,
-    workId: w.id, assignmentId: w.assignment_id, payload: { reason, note }, dedupeKey: `alert:${reason}:${w.id}:${dedupeSuffix}`,
+    workId: w.id, assignmentId: w.assignment_id, payload: { reason, note }, dedupeKey: `alert:${reason}:${w.id}:${dedupeSuffix}${said}`,
   };
 }
 

@@ -48,6 +48,31 @@ describe('after the teacher answers a stuck student', () => {
   });
 });
 
+describe('alerts within the same hour', () => {
+  const quoting = (w: World, words: string) => w.inbox('anita').filter((m) => m.text.includes(words)).length;
+
+  it('passes on the detail a student adds after tapping "I\'m stuck"', async () => {
+    const w = await classroom();
+    await w.press('aarav', "I'm stuck");
+    await w.press('aarav', "I'm stuck"); // a double tap is still one alert
+    expect(alerts(w)).toHaveLength(1);
+    const reply = await w.say('aarav', 'the formula in the second part');
+    expect(reply[0].text).toContain("I've told Anita Rao");
+    expect(quoting(w, 'the formula in the second part')).toBe(1);
+  });
+
+  it('passes on a second, different question, and the same one only once', async () => {
+    const w = await classroom();
+    let note = 'Asks which page';
+    w.model = () => ({ intent: 'question', item: null, note, confidence: 0.9 });
+    await w.say('aarav', 'which page?');
+    await w.say('aarav', 'which page??');
+    note = 'Asks whether diagrams are needed';
+    await w.say('aarav', 'do we draw it?');
+    expect([quoting(w, 'Asks which page'), quoting(w, 'diagrams are needed')]).toEqual([1, 1]);
+  });
+});
+
 describe('replying to an alert by swiping', () => {
   it('passes the reply to the student who is stuck, not to the task writer', async () => {
     const w = await classroom();
