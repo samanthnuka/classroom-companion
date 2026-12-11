@@ -101,6 +101,28 @@ describe('pages and photos', () => {
     expect(await handedIn(w)).toEqual([{ title: 'Lab report', file_id: 'file-p1', status: 'submitted' }]);
   });
 
+  it('takes a bare task name as the answer even when the model reads a question', async () => {
+    const w = await twoTasks();
+    w.model = (system, user) => (system.startsWith('You classify one message') && /lab one/.test(between(user))
+      ? { intent: 'question', item: Number(/(\d+)\.[^\n]*Lab report/.exec(user)![1]), note: 'asks about the lab', confidence: 0.9 }
+      : fakeModel(system, user));
+    await w.photo('aarav', 'p1', undefined, { media_group_id: 'g1' });
+    await w.photo('aarav', 'p2', undefined, { media_group_id: 'g1' });
+    expect(text(await w.say('aarav', 'lab one'))).toContain('Received 2 files for "Lab report"');
+    expect((await handedIn(w)).map((s) => s.status)).toEqual(['submitted', 'submitted']);
+  });
+
+  it('shows the teacher every page that came before a question, and one tap hands them all in', async () => {
+    const w = await twoTasks();
+    await w.photo('aarav', 'p1');
+    await w.photo('aarav', 'p2');
+    await w.say('aarav', 'which page is this?');
+    await w.press('aarav', 'Lab report');
+    expect((await handedIn(w)).map((s) => [s.file_id, s.status])).toEqual([['file-p2', 'assigned'], ['file-p1', 'assigned']]);
+    expect(text(await w.press('aarav', 'That was my finished work'))).toContain('Received 2 files for "Lab report"');
+    expect((await handedIn(w)).map((s) => s.status)).toEqual(['submitted', 'submitted']);
+  });
+
   it('sends a photo of the doubt along with the question typed after it', async () => {
     const w = await twoTasks();
     await w.photo('aarav', 'p1');

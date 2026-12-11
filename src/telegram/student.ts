@@ -41,8 +41,12 @@ const label = (w: OpenWork) => `${w.subject ? `${w.subject}: ` : ''}${w.title}`.
 
 interface Held { text: string; file: IncomingFile; key: string }
 
+// `files` are waiting to be handed in. `pages` are photos that go along with a question.
 type Pending =
-  | { text: string; file?: IncomingFile; files?: Held[]; intent?: StudentIntent['intent']; note?: string | null; workId?: number; key: string; studentId?: number };
+  | { text: string; file?: IncomingFile; files?: Held[]; pages?: Held[]; intent?: StudentIntent['intent']; note?: string | null; workId?: number; key: string; studentId?: number };
+
+/** More than the name of a task: a question, or a cry for help. */
+const ASKS = /\?|\b(stuck|doubt|understand|samajh|confus\w*|help|how|why|what|which|when|where)\b/i;
 
 const pickButtons = (list: OpenWork[]): Button[][] => list.slice(0, 8).map((w) => [{ text: label(w), data: `pick:${w.id}` }]);
 
@@ -127,20 +131,24 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
   const vague = !read || read.confidence < CONFIDENCE_FLOOR || read.intent === 'unclear';
 
   // Photos are waiting for a task, and this is typed or said instead of tapping one.
-  const held = state?.state === 'pending' && state.data.studentId === student.studentId ? (state.data.files as Held[] | undefined) : undefined;
+  const held = state?.state === 'pending' && state.data.studentId === student.studentId && !state.data.workId
+    ? (state.data.files as Held[] | undefined) : undefined;
   if (held) {
-    if (named && (vague || read.intent === 'answer' || read.intent === 'says_done')) {
+    // "chapter 3 one" answers "which task?", even when the model reads it as a question.
+    const justTheName = text.split(/\s+/).length <= 6 && !ASKS.test(text);
+    if (named && (justTheName || vague || read.intent === 'answer' || read.intent === 'says_done')) {
       if (await takeState(ctx, 'pending')) return submitAll(ctx, named, held);
     }
     if (vague || (!named && ['answer', 'says_done', 'acknowledge', 'progress', 'cannot_upload'].includes(read.intent))) {
       return say(ctx, 'Which task are your files for? Tap one.', pickButtons(open));
     }
   }
-  // A photo sent a moment ago goes with "I'm stuck" or a question about it.
-  const shown = held && (read?.intent === 'blocked' || read?.intent === 'question') ? held[held.length - 1] : undefined;
+  // Photos sent a moment ago go with "I'm stuck" or a question about them.
+  const pages = held && (read?.intent === 'blocked' || read?.intent === 'question') ? held : undefined;
+  const shown = pages?.[pages.length - 1];
   const file = shown?.file ?? m.file;
 
-  const pending: Pending = { text, file, note: read?.note, workId: target?.id, key: shown?.key ?? sourceKey(ctx, m.messageId) };
+  const pending: Pending = { text, file, pages, note: read?.note, workId: target?.id, key: shown?.key ?? sourceKey(ctx, m.messageId) };
 
   if (vague) {
     await hold('pending', pending);
@@ -156,7 +164,7 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
     await hold('pending', { ...pending, intent: read.intent });
     return say(ctx, 'Which task is this about?', pickButtons(open));
   }
-  return applyIntent(ctx, student, target, read.intent, read.note ?? text.slice(0, 160), text, file, pending.key, !!asked);
+  return applyIntent(ctx, student, target, read.intent, read.note ?? text.slice(0, 160), text, file, pending.key, !!asked, pages);
 }
 
 const readMessage = (ctx: Ctx, student: StudentProfile, open: OpenWork[], message: string) =>
@@ -184,12 +192,12 @@ export async function resumePending(ctx: Ctx, student: StudentProfile, choice: {
     await setState(ctx, 'pending', { ...pending, workId: target.id, studentId: student.studentId });
     return say(ctx, `For "${target.title}" — what do you mean?`, intentButtons);
   }
-  return applyIntent(ctx, student, target, intent, pending.note ?? pending.text.slice(0, 160), pending.text, pending.file, pending.key);
+  return applyIntent(ctx, student, target, intent, pending.note ?? pending.text.slice(0, 160), pending.text, pending.file, pending.key, false, pending.pages);
 }
 
 async function applyIntent(
   ctx: Ctx, student: StudentProfile, w: OpenWork, intent: StudentIntent['intent'],
-  note: string, text: string, file: IncomingFile | undefined, key: string, wasAsked = false,
+  note: string, text: string, file: IncomingFile | undefined, key: string, wasAsked = false, pages?: Held[],
 ) {
   const due = formatWhen(w.due_at, student.timezone);
   const me = ctx.p.user.id;
@@ -202,12 +210,13 @@ async function applyIntent(
       workId: w.id, kind: file.kind, text: text || null, fileId: file.fileId, fileUniqueId: file.fileUniqueId,
       fileName: file.fileName, mime: file.mime, sourceKey: key,
     });
+    if (pages) await addPages(ctx.db, pages.slice(0, -1).map((h) => submission(w, h.file, h.text, h.key)));
     note = `${note} (file attached)`.slice(0, 200);
   }
   // Read as something else, but it may have been the work after all: one tap still hands it in.
   // ("says_done" and "answer" are left out: the one asks for the work again, the other submits it.)
   if (shows || (wasAsked && intent !== 'says_done' && intent !== 'answer')) {
-    await setState(ctx, 'pending', { text, file, intent: 'answer', workId: w.id, studentId: student.studentId, key } satisfies Pending);
+    await setState(ctx, 'pending', { text, file, files: shows ? pages : undefined, intent: 'answer', workId: w.id, studentId: student.studentId, key } satisfies Pending);
     finished.push([{ text: shows ? 'That was my finished work 📤' : 'That was my answer 📤', data: `pick:${w.id}` }]);
   }
   const more = finished.length ? finished : undefined;
@@ -250,6 +259,7 @@ async function holdFile(ctx: Ctx, studentId: number, held: Held): Promise<number
      ON CONFLICT(user_id) DO UPDATE SET
        data = CASE WHEN chat_state.state = 'pending' AND chat_state.expires_at > ?
                     AND json_extract(chat_state.data, '$.studentId') = ? AND json_type(chat_state.data, '$.files') = 'array'
+                    AND json_extract(chat_state.data, '$.workId') IS NULL
                    THEN json_insert(chat_state.data, '$.files[#]', json(?)) ELSE excluded.data END,
        state = 'pending', expires_at = excluded.expires_at
      RETURNING json_array_length(data, '$.files') AS n`,
