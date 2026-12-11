@@ -345,7 +345,7 @@ api.get('/student/:studentId/work', async (c) => {
   const rows = await many<any>(
     db,
     `SELECT w.id, w.status, w.note, a.title, a.subject, a.instructions, a.due_at,
-            (SELECT display_name FROM staff WHERE user_id = a.teacher_id AND class_id = a.class_id LIMIT 1) AS teacher
+            (SELECT display_name FROM staff WHERE user_id = a.teacher_id AND class_id = a.class_id ORDER BY lower(subject) = lower(a.subject) DESC LIMIT 1) AS teacher
        FROM work w JOIN assignments a ON a.id = w.assignment_id
       WHERE w.student_id = ? AND a.status <> 'draft' ORDER BY a.due_at DESC LIMIT 40`,
     studentId,

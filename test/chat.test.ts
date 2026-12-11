@@ -232,6 +232,22 @@ describe('messages the live model reads wrongly', () => {
   });
 });
 
+describe('one account holding two teachers of a class', () => {
+  it('shows the student the name that goes with the subject', async () => {
+    const w = await new World().setup();
+    w.add('kavita', { ...PEOPLE.anita, invite: 'Kavita Joshi' });
+    await w.join('anita');
+    await w.join('kavita');
+    await w.join('aarav');
+    w.model = (system, user) => (system.startsWith('You turn one Telegram message')
+      ? { intent: 'create_assignment', confidence: 0.95, class_name: '8B', subject: 'Science', title: 'Lab report', instructions: 'Write it up.', deadline: { type: 'relative', days: 2 } }
+      : fakeModel(system, user));
+    await w.say('anita', '8B science: lab report, day after');
+    await w.press('anita', 'Send to students');
+    expect(text(await w.say('aarav', 'stuck, not understanding'))).toContain('I\'ve told Kavita Joshi');
+  });
+});
+
 describe('"I never got it"', () => {
   it('sends again only the task that is named, and everything when none is', async () => {
     const w = await twoTasks();

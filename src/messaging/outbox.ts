@@ -83,7 +83,7 @@ export async function flushOutbox(env: Env, now: Date = new Date()): Promise<Flu
             st.name AS student_name, u.id AS recipient_id, u.chat_id, u.reachable,
             w.status AS work_status, a.status AS assignment_status, a.title, a.subject, a.instructions, a.due_at,
             c.name AS class_name,
-            (SELECT display_name FROM staff WHERE user_id = a.teacher_id AND class_id = a.class_id LIMIT 1) AS teacher_name
+            (SELECT display_name FROM staff WHERE user_id = a.teacher_id AND class_id = a.class_id ORDER BY lower(subject) = lower(a.subject) DESC LIMIT 1) AS teacher_name
        FROM outbox o
        JOIN schools sc ON sc.id = o.school_id
        LEFT JOIN students st ON st.id = o.student_id

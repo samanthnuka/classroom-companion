@@ -179,7 +179,7 @@ export async function sameDayWorkload(db: D1Database, classId: number, dueAt: st
   const rows = await many<{ title: string; subject: string | null; due_at: string; teacher: string | null }>(
     db,
     `SELECT a.title, a.subject, a.due_at,
-            (SELECT display_name FROM staff WHERE user_id = a.teacher_id AND class_id = a.class_id LIMIT 1) AS teacher
+            (SELECT display_name FROM staff WHERE user_id = a.teacher_id AND class_id = a.class_id ORDER BY lower(subject) = lower(a.subject) DESC LIMIT 1) AS teacher
        FROM assignments a
       WHERE a.class_id = ? AND a.status = 'published' AND a.id <> ? AND a.due_at BETWEEN ? AND ?`,
     classId, excludeId, from, to,

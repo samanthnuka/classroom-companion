@@ -29,7 +29,7 @@ export async function openWork(ctx: Ctx, studentId: number): Promise<OpenWork[]>
   return many<OpenWork>(
     ctx.db,
     `SELECT w.id, w.status, a.title, a.subject, a.instructions, a.due_at,
-            (SELECT display_name FROM staff WHERE user_id = a.teacher_id AND class_id = a.class_id LIMIT 1) AS teacher_name
+            (SELECT display_name FROM staff WHERE user_id = a.teacher_id AND class_id = a.class_id ORDER BY lower(subject) = lower(a.subject) DESC LIMIT 1) AS teacher_name
        FROM work w JOIN assignments a ON a.id = w.assignment_id
       WHERE w.student_id = ? AND a.status = 'published' AND w.status IN (${[...OPEN_STATUSES, 'submitted'].map(() => '?').join(',')})
       ORDER BY (w.status = 'submitted'), a.due_at LIMIT 12`,
