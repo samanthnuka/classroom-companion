@@ -45,6 +45,11 @@ interface Held { text: string; file: IncomingFile; key: string }
 type Pending =
   | { text: string; file?: IncomingFile; files?: Held[]; pages?: Held[]; intent?: StudentIntent['intent']; note?: string | null; workId?: number; key: string; studentId?: number };
 
+const NOTHING_PENDING = '👋 Nothing is pending. You have sent everything 🎉';
+
+/** Intents that can only be about work not yet handed in. */
+const ABOUT_TODO: StudentIntent['intent'][] = ['acknowledge', 'progress', 'says_done', 'cannot_upload', 'blocked'];
+
 /** More than the name of a task: a question, or a cry for help. */
 const ASKS = /\?|\b(stuck|doubt|understand|samajh|confus\w*|help|how|why|what|which|when|where)\b/i;
 
@@ -156,13 +161,21 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
   }
   if (read.intent === 'chitchat') {
     const left = open.filter((w) => w.status !== 'submitted').length;
-    return say(ctx, left ? `👋 You have ${left} open task(s). Tell me if you're stuck, or send your work here.` : '👋 Nothing is pending. You have sent everything 🎉', [openApp(ctx.publicUrl)]);
+    return say(ctx, left ? `👋 You have ${left} open task(s). Tell me if you're stuck, or send your work here.` : NOTHING_PENDING, [openApp(ctx.publicUrl)]);
   }
   if (read.intent === 'my_work') return studentToday(ctx, student);
   if (read.intent === 'not_received') return resend(ctx, student, open);
+  // "Half done" or "done sir" is about work still to be handed in, not what is already with the teacher.
+  const todo = open.filter((w) => w.status !== 'submitted');
+  let choices = open;
+  if (!target && ABOUT_TODO.includes(read.intent)) {
+    if (!todo.length && read.intent !== 'blocked') return say(ctx, NOTHING_PENDING, [openApp(ctx.publicUrl)]);
+    if (todo.length === 1) target = todo[0];
+    else if (todo.length) choices = todo;
+  }
   if (!target) {
     await hold('pending', { ...pending, intent: read.intent });
-    return say(ctx, 'Which task is this about?', pickButtons(open));
+    return say(ctx, 'Which task is this about?', pickButtons(choices));
   }
   return applyIntent(ctx, student, target, read.intent, read.note ?? text.slice(0, 160), text, file, pending.key, !!asked, pages);
 }

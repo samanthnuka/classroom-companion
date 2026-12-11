@@ -149,6 +149,29 @@ describe('pages and photos', () => {
   });
 });
 
+describe('after some or all of the work is handed in', () => {
+  it('takes "done" and "half done" to be about what is still to be sent', async () => {
+    const w = await twoTasks();
+    await w.photo('aarav', 'p1');
+    await w.press('aarav', 'Exercise 4.2');
+    expect(text(await w.say('aarav', 'half done'))).toContain('"Lab report" is due');
+    expect(text(await w.say('aarav', 'done'))).toContain('Send a photo or file of "Lab report"');
+  });
+
+  it('says nothing is pending instead of asking which task', async () => {
+    const w = await twoTasks();
+    for (const [id, task] of [['p1', 'Exercise 4.2'], ['p2', 'Lab report']]) {
+      await w.photo('aarav', id);
+      await w.press('aarav', task);
+    }
+    for (const word of ['done', 'half done', 'ok mam', 'hi']) {
+      w.model = (system, user) => (system.startsWith('You classify one message') && between(user) === 'hi'
+        ? { intent: 'chitchat', item: null, note: null, confidence: 0.9 } : fakeModel(system, user));
+      expect(text(await w.say('aarav', word)), word).toContain('Nothing is pending');
+    }
+  });
+});
+
 describe('a teacher who also coordinates', () => {
   it('gets who to talk to and how each class is doing from one /today', async () => {
     const w = await new World().setup();
