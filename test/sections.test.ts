@@ -276,6 +276,18 @@ describe('both sections at once, for a teacher who takes one subject in each', (
     expect((await tasks(w)).filter((t) => t.status === 'published').every((t) => t.n === 31)).toBe(true);
   });
 
+  it('asking Both again after choosing one section brings back the same draft, not a new one', async () => {
+    const w = await phone('Farah Khan');
+    await w.say('staff', 'learn the poem');
+    await w.press('staff', 'Both');
+    const ids = (await w.rows<{ id: number }>('SELECT id FROM assignments ORDER BY id')).map((r) => r.id);
+    await w.press('staff', '8A');
+    expect((await tasks(w)).map((t) => `${t.cls} ${t.status}`)).toEqual(['8A draft', '8B cancelled']);
+    await w.press('staff', 'Both');
+    expect((await w.rows<{ id: number }>('SELECT id FROM assignments ORDER BY id')).map((r) => r.id)).toEqual(ids);
+    expect((await tasks(w)).map((t) => `${t.cls} ${t.status}`)).toEqual(['8A draft', '8B draft']);
+  });
+
   it('is not offered to a teacher of one section, or to two Maths teachers on one phone', async () => {
     const alone = await phone('Anita Rao');
     await alone.say('staff', '8B: exercise four');

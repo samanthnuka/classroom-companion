@@ -241,7 +241,8 @@ export async function createFromIntent(ctx: Ctx, intent: TeacherIntent, original
       instructions: intent.instructions ?? intent.title!,
       dueAt: due.dueAt.toISOString(),
       targetIds: both ? null : targetIds,
-      sourceKey: both ? `${key}:${g.classId}` : key,
+      // The first section keeps the message's own key; the others hang off it, so asking again finds the same drafts.
+      sourceKey: g === targets[0] ? key : `${key}:with:${g.classId}`,
     });
     made.push(assignment.id);
   }
