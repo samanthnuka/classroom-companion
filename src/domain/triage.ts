@@ -99,7 +99,8 @@ export async function buildTriage(db: D1Database, p: Principal, now: Date = new 
   const toReview: ReviewItem[] = [];
   const quiet = new Map<number, string>();
   const absent = new Map<number, string>();
-  let onTrack = 0;
+  const fine = new Set<number>(); // has a task with nothing to chase
+  const waiting = new Set<number>(); // a task due soon has not reached them yet
   const since = nowIso(new Date(now.getTime() - 24 * HOUR));
   for (const r of rows) {
     if (r.submitted_at && r.submitted_at >= since) recent.handedIn++;
@@ -111,9 +112,10 @@ export async function buildTriage(db: D1Database, p: Principal, now: Date = new 
     }
     const reason = reasonFor(r, now);
     if (!reason) {
-      // Not urgent yet, but silence is not progress: never count it as on track.
-      if (r.status === 'assigned' && r.delivered_at) quiet.set(r.student_id, r.student_name);
-      else onTrack++;
+      // Not urgent yet, but neither silence nor a message still on its way counts as on track.
+      if (r.status !== 'assigned') fine.add(r.student_id);
+      else if (r.delivered_at) quiet.set(r.student_id, r.student_name);
+      else if (new Date(r.due_at).getTime() - now.getTime() <= DUE_SOON_FOR_TRIAGE_HOURS * HOUR) waiting.add(r.student_id);
       continue;
     }
     // In a new class this is most of the roll: one line, not a card each.
@@ -132,6 +134,8 @@ export async function buildTriage(db: D1Database, p: Principal, now: Date = new 
   // The first item is the one the briefing names, so the most urgent goes first.
   for (const person of people.values()) person.items.sort((a, b) => b.score - a.score);
   const needsYou = [...people.values()].sort((a, b) => b.score - a.score || b.items.length - a.items.length || a.name.localeCompare(b.name));
+  // Counted in students, like the list: someone with nothing left to chase on any task.
+  const onTrack = [...fine].filter((id) => !people.has(id) && !quiet.has(id) && !waiting.has(id) && !absent.has(id)).length;
   toReview.sort((a, b) => (a.submittedAt ?? '').localeCompare(b.submittedAt ?? ''));
   const noReply = [...quiet].filter(([id]) => !people.has(id)).map(([, name]) => name).sort();
   const notJoined = [...absent.values()].sort();

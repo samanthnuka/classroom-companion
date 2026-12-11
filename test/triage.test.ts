@@ -82,6 +82,8 @@ describe('who the teacher should talk to first', () => {
       ['Aarav', 'redo'],
     ]);
     expect(triage.noReply).toEqual(['Harpreet Kaur']);
+    // Students, not tasks: 31 less the 13 above, the silent one and the one whose message has not arrived.
+    expect(triage.onTrack).toBe(16);
   });
 
   it('describes each student by their most urgent task, and puts the one with more of them first', async () => {
