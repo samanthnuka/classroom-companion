@@ -61,9 +61,11 @@ const telegram = createServer(async (req, res) => {
   res.end(JSON.stringify({ ok: true, result }));
 });
 
+let modelDown = false;
 const model = createServer(async (req, res) => {
   const body = await readBody(req);
   res.setHeader('content-type', 'application/json');
+  if (modelDown) return void res.writeHead(503).end('{"error":"model is down"}');
   if (req.url!.endsWith('/audio/transcriptions')) return void res.end(JSON.stringify({ text: 'stuck on question 5' }));
   const reply = fakeModel(body.messages[0].content, body.messages[1].content);
   res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(reply) } }] }));
@@ -232,6 +234,12 @@ async function scenario() {
   check('a student cannot use teacher routes (404)', (await api('Aarav', `/teacher/assignments/${tasks[0].id}`)).status === 404);
   const refused = await say('Vikram', '8B: do exercise 4.2 tomorrow');
   check('8A teacher cannot assign to 8B in chat', last(refused).includes('don’t teach 8B'));
+
+  heading('7. The model is down: the teacher is told, nothing is sent, the form still works');
+  modelDown = true;
+  const fallback = await say('Anita', '8B: read chapter 3 by Friday');
+  check('teacher is told nothing was sent and offered the form', last(fallback).includes('Nothing was sent') && fallback.some((m) => m.buttons.length));
+  modelDown = false;
 
   heading('Restart the Worker: state survives, the job resumes, nothing is sent twice');
   await stopWorker();
