@@ -255,6 +255,20 @@ describe('identity and access', () => {
     expect(status[0].status).toBe('blocked');
   });
 
+  it("takes feedback typed after the teacher's button as the teacher's, even while chatting as a child", async () => {
+    const w = await classroom();
+    await w.say('anita', TASK);
+    await w.press('anita', 'Send to students');
+    await w.say('aarav', '1) x = 7  2) x = 9');
+    await w.say('anita', `/start ${await w.code('kabir')}`); // the teacher's own child
+    await w.press('anita', 'Yes');
+    await w.press('anita', 'Give feedback');
+    const asked = await w.say('anita', 'Good work, show your steps');
+    expect(asked[0].text).toContain('Mark it as?');
+    await w.press('anita', 'Complete');
+    expect(w.inbox('aarav').at(-1)!.text).toContain('Good work, show your steps');
+  });
+
   it('rejects a webhook without the secret and a forged or stale Mini App sign-in', async () => {
     const w = await new World().setup();
     expect((await w.deliver(w.update('stranger', { text: 'hi' }), 'wrong')).status).toBe(403);

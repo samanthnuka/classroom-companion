@@ -149,6 +149,12 @@ async function handleMessage(ctx: Ctx, message: TgMessage) {
   const state = await peekState(ctx);
   if (!studentId && state?.data.studentId && ['awaiting_answer', 'blocked_note'].includes(state.state)) studentId = state.data.studentId;
 
+  // "Give feedback" and "Reply" can be tapped while a shared account is chatting as a child.
+  // What is typed or said next is still the teacher's.
+  const teacherTurn = !studentId && (state?.state === 'feedback' || state?.state === 'reply')
+    && (!incoming.file || incoming.file.kind === 'voice');
+  if (teacherTurn) return teacher.handleTeacher(ctx, incoming);
+
   const student = studentId && ownsStudent(ctx.p, studentId)
     ? ctx.p.students.find((s) => s.studentId === studentId)
     : who.type === 'student' ? who.student : undefined;
