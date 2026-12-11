@@ -232,6 +232,16 @@ describe('messages the live model reads wrongly', () => {
   });
 });
 
+describe('"I never got it"', () => {
+  it('sends again only the task that is named, and everything when none is', async () => {
+    const w = await twoTasks();
+    const named = await w.say('aarav', 'never got the lab report');
+    expect(named.map((m) => m.text.split('\n')[0])).toEqual(['Here it is again:', expect.stringContaining('Lab report')]);
+    const all = await w.say('aarav', 'never got it, send again');
+    expect(all).toHaveLength(3);
+  });
+});
+
 describe('moving a due date', () => {
   it('says when the new date is earlier, and offers the week after', async () => {
     const w = await new World().setup();

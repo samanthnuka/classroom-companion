@@ -170,7 +170,11 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
     return say(ctx, left ? `👋 You have ${left} open task(s). Tell me if you're stuck, or send your work here.` : NOTHING_PENDING, [openApp(ctx.publicUrl)]);
   }
   if (meant === 'my_work') return studentToday(ctx, student);
-  if (meant === 'not_received') return resend(ctx, student, open);
+  if (meant === 'not_received') {
+    // "never got the poem homework" is about one task; "never got it" is about all that is pending.
+    const one = replied ?? byName(open, text);
+    return resend(ctx, student, one && one.status !== 'submitted' ? [one] : open);
+  }
   // "Half done" or "done sir" is about work still to be handed in, not what is already with the teacher.
   const todo = open.filter((w) => w.status !== 'submitted');
   let choices = open;
