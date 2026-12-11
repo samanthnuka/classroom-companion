@@ -22,7 +22,7 @@ right time, and turns forty messages into one short list.
 | Draft card → **Send** | Tasks: every student's status, submissions, feedback history |
 | Student gets the task: **Got it / I'm stuck / I'll show it in class** | Student: to do, done, feedback |
 | Student replies in plain words, sends photos, files, voice | Coordinator: classes at a glance, add classes, people, quiet hours |
-| Reminders, alerts, feedback, morning briefing | A task form that works with no language model |
+| Reminders, alerts, feedback, morning briefing; swipe to reply on an alert | A task form that works with no language model |
 
 Why: teachers are on their phones between classes and students already live in chat. A message is the
 fastest way to say something; a screen is the fastest way to understand where thirty students are.
@@ -38,7 +38,8 @@ due soon and silent · redo not sent
 
 Students who have not joined are counted on one line of their own: in a new class that is most of
 the roll. Anyone else who has not replied is named on a separate "No reply yet" line and is never
-counted as on track.
+counted as on track. Once the teacher answers a stuck student, that student moves down to "waiting
+to hear back". The same view says what students did in the last 24 hours.
 
 The list is computed by rules from stored facts ([src/domain/triage.ts](src/domain/triage.ts)).
 The model only writes a one-or-two-line introduction, which is dropped if it names a student who
@@ -180,12 +181,14 @@ The numbers are in one file: [src/policy.ts](src/policy.ts).
 | No reply, 4 hours after delivery | One gentle "did you see this?" |
 | Due within 18 hours, no reply / started | A due-soon reminder (wording differs) |
 | Said "stuck", no teacher reply for 3 hours | A supportive check-in to the student **and** an alert to the teacher. Never a deadline nag |
+| Said "stuck" and the teacher has replied | No check-in and no deadline nag. Saying "still stuck" alerts the teacher again |
 | Asked a question | They have replied: no "did you see this?" |
 | Said it is done but cannot send it | No reminders; the teacher is told, and can mark it received in class |
 | Redo requested, nothing for 24 hours | One nudge |
 | Past due | One "send what you have, or say what stopped you"; nothing after 48 hours |
 | Submitted, completed, cancelled, excused | Nothing |
 | Not linked, or blocked the bot | Nothing to the student; shown to the teacher |
+| The task message is still waiting (quiet hours) | No nudge until it has been sent |
 
 Limits: at most 2 a day per student across all subjects, at least 3 hours apart, one of each kind
 per due date (a new due date resets this). When limits bite, the most urgent kind wins.
@@ -208,6 +211,7 @@ others were not.
 | Reminder | One line of wording with `{name}` | Decides who and when. Rejects wording with dates or times; falls back to a fixed line |
 | Morning briefing | A short introduction | Builds the list. Rejects an introduction that names someone not on it |
 | Voice note | Transcript | If it fails, the voice note itself is kept |
+| Photo or file | Reads the caption, if there is one | Counted as finished work unless the caption says stuck or asks something; then the file is kept for the teacher and one tap submits it |
 
 How bad output is contained:
 
@@ -219,6 +223,9 @@ How bad output is contained:
 - Data sent to the model is minimal: no rosters, no other student's work. Names are sent only when
   someone types them, or in the morning briefing for students already on that teacher's list.
 
+**Submitted files** are chosen by students, so only plain images and audio are shown in the app;
+anything else is sent as a download and cannot run in it.
+
 **Defaults the code applies:** a day with no time means 8:00 pm; "evening" is 6:00 pm; "Friday"
 said on a Friday means next week; "next Friday" offers a one-tap "I meant a week later".
 
@@ -228,6 +235,8 @@ said on a Friday means next week; "next Friday" offers a one-tap "I meant a week
 - `npm run eval` scores the **real** model on [evals/cases.json](evals/cases.json) (30 messages in
   English and mixed Hindi/Telugu, including the pilot pack's examples) and fails below 85%. It calls
   the model over HTTP, so it needs `LLM_API_KEY`; it does not go through the `AI` binding.
+- In the running app (with `DEMO_MODE` on), coordinator → Health → **Check language understanding**
+  runs the same 30 messages against whatever model is live, including Cloudflare's built-in one.
 - As the product grows: add every real misread (with consent, names removed) to the golden set, and
   run it on every prompt or model change.
 
@@ -239,6 +248,7 @@ said on a Friday means next week; "next Friday" offers a one-tap "I meant a week
 | Telegram retries an update | `update_id` is claimed once |
 | Double tap | Publishing, linking and status changes only work once |
 | Same photo or file twice | Stored once; the student is told |
+| Student asks for a task again | The five due soonest are sent again, with how many more are in the app |
 | Telegram API fails while sending | Retried with backoff, up to 5 attempts |
 | Student blocked the bot | Marked unreachable and shown on the teacher's list |
 | Worker restarts or is redeployed | State is in D1; cron resumes; half-sent rows are released after 5 minutes |
@@ -333,7 +343,8 @@ Automated versions are in `test/`; these can be repeated by hand.
 ## Logs
 
 One JSON line per event (Cloudflare → the Worker → Logs, or `npx wrangler tail`). Most of them also
-feed the Activity tab.
+feed the Activity tab. Names and message text stay in the database and are not printed.
+[Sample lines](docs/SAMPLE_LOGS.md) for the five events the brief asks for.
 
 `assignment_created`, `assignment_published`, `assignment_updated`, `assignment_cancelled`,
 `reminder_run`, `reminder_sent`, `submission_received`, `feedback_sent`, `feedback_delivered`,
@@ -362,6 +373,9 @@ feed the Activity tab.
 - The golden set is small and written for this project, not collected from the school. It has not
   yet been run against a real model.
 - The setup page is protected only by a long secret, with no rate limit.
+- A Telegram update is marked as seen before it is handled, so if the Worker dies part-way it is not
+  replayed; the person sends it again.
+- A photo or file with no caption is taken as the finished work.
 - No data retention or deletion policy yet. For real students (13 to 14) that needs parental
   consent and a decision on what the model provider may receive.
 

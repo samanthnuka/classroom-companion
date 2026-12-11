@@ -15,13 +15,13 @@ Every check is server-side in one file. Students reach only their own work. Teac
 Assignment: draft → published → cancelled. Work: assigned, acknowledged, in progress, blocked, submitted, needs revision, completed, cancelled, excused. Overdue is derived, not stored. Questions and upload problems are flags beside the state. All changes are compare-and-set.
 
 ## Reminder policy
-Silent: nudge 4h after delivery. Due within 18h: reminder. Stuck 3h without a reply: check-in plus teacher escalation, never a deadline nag. Redo: after 24h. Overdue: one, nothing after 48h. At most 2 a day, 3h apart. Quiet hours apply at send time. A teacher can run the job by hand with simulated time.
+Silent: nudge 4h after delivery. Due within 18h: reminder. Stuck 3h without a reply: check-in plus teacher escalation, never a deadline nag; both stop once the teacher answers. Redo: after 24h. Overdue: one, nothing after 48h. At most 2 a day, 3h apart. Quiet hours apply at send time. A teacher can run the job by hand with simulated time.
 
 ## Model versus rules
 The model describes teacher messages, classifies student messages and words reminders and summaries. Code picks classes, does date arithmetic, matches names, checks permissions, changes state and sends. Output is schema-checked; below 0.6 confidence the person is asked; nothing reaches students until the teacher confirms.
 
 ## Failures handled
-Model down or invalid (form, buttons, fixed wording); Telegram retries and double taps; duplicate files; send failures with backoff; blocked bot; restarts; stale queued messages (written at send time); wrong, used or expired codes; forged identity data.
+Model down or invalid (form, buttons, fixed wording); Telegram retries and double taps; duplicate files; a photo captioned “stuck” (not counted as finished); files that could run script (download only); send failures with backoff; blocked bot; restarts; stale queued messages (written at send time); wrong, used or expired codes; forged identity data.
 
 ## Next
 A send queue, schema migrations, task attachments, names removed before model calls, alerting on failures, consent and retention rules, and a golden set built from real pilot messages.
