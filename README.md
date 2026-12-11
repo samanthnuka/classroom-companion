@@ -274,7 +274,7 @@ moving the date later cannot leave the instructions saying otherwise.
 - In the running app (with `DEMO_MODE` on), coordinator → Health → **Check language understanding**
   runs the same 38 messages against whatever model is live, including Cloudflare's built-in one.
   On `gpt-oss-120b` (11 December 2026) it scored 26 of the first 30, then 28 and 30 after the misses were
-  fixed. Model output varies, so a later run can differ.
+  fixed, and 38 of 38 on the last run that evening. Model output varies, so a later run can differ.
 - As the product grows: add every real misread (with consent, names removed) to the golden set, and
   run it on every prompt or model change.
 
