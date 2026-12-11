@@ -34,17 +34,32 @@ fastest way to say something; a screen is the fastest way to understand where th
 on 3 of 5 school days (`triage_viewed` events) and silent work at the deadline is half of week 1's
 ([PRD](docs/PRD.md)).
 
-Each morning (and on `/today` or "who is at risk this week?") a teacher gets the few students to
-talk to, ordered by urgency, with the reason. It separates what a WhatsApp group cannot:
+Each morning (and on `/today` or "who is at risk this week?") a teacher gets the students to talk
+to, most urgent first, with the reason. The brief asks for risk to be highlighted but sets no
+priority rules, so these are our decisions. It separates what a WhatsApp group cannot:
 
-stuck · asked a question · never got it · cannot receive it (blocked the bot) ·
-done but cannot send it · overdue, saw it and never replied · overdue, no sign they saw it ·
-due soon and silent · redo not sent
+| Order | Why the student is on the list |
+|---|---|
+| 1 | Stuck, and you have not replied |
+| 2 | Asked a question |
+| 3 | Cannot receive it: has blocked the bot |
+| 4 | Said they never got it (it has been re-sent) |
+| 5 | Overdue: saw it, never replied |
+| 6 | Overdue: no sign they saw it |
+| 7 | Overdue: started but not handed in, or still stuck after your reply |
+| 8 | Says it is done but cannot send it |
+| 9 | Due within 30 hours: no sign they saw it |
+| 10 | Due within 30 hours: saw it, no reply |
+| 11 | Stuck, you replied, there is still time |
+| 12 | Redo asked for, not sent yet |
+
+A student appears once, described by their most urgent task. Between equals, the one with more such
+tasks comes first. Work leaves the list 7 days after its due time, unless the student is stuck or
+waiting on you.
 
 Students who have not joined are counted on one line of their own: in a new class that is most of
-the roll. Anyone else who has not replied is named on a separate "No reply yet" line and is never
-counted as on track. Once the teacher answers a stuck student, that student moves down to "waiting
-to hear back". The same view says what students did in the last 24 hours.
+the roll. Anyone else who has not replied, with time still left, is named on a "No reply yet" line
+and is never counted as on track. The same view says what students did in the last 24 hours.
 
 The list is computed by rules from stored facts ([src/domain/triage.ts](src/domain/triage.ts)).
 The model only writes a one-or-two-line introduction, which is dropped if it names a student who
@@ -374,6 +389,8 @@ feed the Activity tab. Names and message text stay in the database and are not p
 - "Seen" means the student tapped, replied or opened the app. Telegram gives bots no read receipts.
 - A direct reply that fails to send is not retried (the action is still saved).
 - Targeting particular students needs a full or unique first name.
+- The Talk to list looks at current work only. It does not score a student's history of missed
+  deadlines.
 - Teachers cannot attach files to a task, and one task goes to one class.
 - A teacher with two subjects in one class gets the first subject on tasks made with the form.
 - Demo time jumps record reminders at the pretend time. Jump forwards in order, or reset.

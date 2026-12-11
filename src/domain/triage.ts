@@ -15,6 +15,7 @@ export interface TriageItem {
   code: string;
   label: string;
   note: string | null;
+  score: number;
 }
 export interface TriagePerson {
   studentId: number;
@@ -45,8 +46,10 @@ export function reasonFor(r: Row, now: Date): { code: string; label: string; sco
   const overdue = open && hoursLeft < 0;
 
   if (r.status === 'blocked') {
-    return r.blocked_at
-      ? { code: 'stuck', label: r.note ? `Stuck: ${r.note}` : 'Stuck', score: 100 }
+    if (r.blocked_at) return { code: 'stuck', label: r.note ? `Stuck: ${r.note}` : 'Stuck', score: 100 };
+    // A reply does not hand the work in: once it is late it ranks with the other late work.
+    return overdue
+      ? { code: 'overdue_stuck', label: 'Overdue: stuck, you replied, still not handed in', score: 80 }
       : { code: 'stuck_answered', label: 'Stuck: you replied, waiting to hear back', score: 50 };
   }
   if (r.flag === 'question') return { code: 'question', label: r.note ? `❓ ${r.note}` : 'Asked a question', score: 92 };
@@ -123,9 +126,11 @@ export async function buildTriage(db: D1Database, p: Principal, now: Date = new 
     p.score = Math.max(p.score, reason.score);
     p.items.push({
       workId: r.work_id, assignmentId: r.assignment_id, title: r.title, due: formatWhen(r.due_at, r.timezone),
-      code: reason.code, label: reason.label, note: r.note,
+      code: reason.code, label: reason.label, note: r.note, score: reason.score,
     });
   }
+  // The first item is the one the briefing names, so the most urgent goes first.
+  for (const person of people.values()) person.items.sort((a, b) => b.score - a.score);
   const needsYou = [...people.values()].sort((a, b) => b.score - a.score || b.items.length - a.items.length || a.name.localeCompare(b.name));
   toReview.sort((a, b) => (a.submittedAt ?? '').localeCompare(b.submittedAt ?? ''));
   const noReply = [...quiet].filter(([id]) => !people.has(id)).map(([, name]) => name).sort();
