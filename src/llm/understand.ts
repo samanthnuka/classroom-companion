@@ -121,6 +121,14 @@ export function withoutDueClause(instructions: string): string | null {
   return text.length >= 3 ? text : null;
 }
 
+// "by Monday", "due on Monday", "submit it on Monday". "before Monday" is left to the model.
+const DUE_DAY = new RegExp(
+  String.raw`\b(?:by|due(?:\s+(?:on|by))?|(?:submit|bring|hand(?:\s+(?:it|them))?\s+in|give|send)\b[^.?!]{0,30}?\bon)\s+`
+  + String.raw`(?:(?:this|next|coming)\s+)?(sunday|monday|mon|tuesday|tue|wednesday|thursday|thu|friday|fri|saturday)\b`,
+  'g',
+);
+const A_DATE = /\b\d{1,2}(?:st|nd|rd|th)\b|\b\d{1,2}[/-]\d{1,2}\b|\b(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\s+\d{1,2}\b|\b\d{1,2}\s+(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)\b/;
+
 /**
  * The model describes what the teacher said, but the live model has been seen to drop or convert a
  * word the teacher typed. Where it has, the typed word wins. Each rule is deliberately narrow, and
@@ -141,6 +149,13 @@ export function groundDeadline(message: string, spec: TeacherIntent['deadline'],
   // "tomorrow evening" means 6 pm, not the default 8 pm.
   const part = /\b(?:today|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)day|by|before)\s+(morning|noon|afternoon|evening|night)\b/.exec(text)?.[1];
   if (part && !out.part_of_day && !out.time) out.part_of_day = part as PartOfDay;
+
+  // One weekday typed as the due day, and nothing else that dates it: that is the day. The live
+  // model, asked on a Friday for "by Monday", has answered with Sunday.
+  const typed = [...new Set([...text.matchAll(DUE_DAY)].map((m) => m[1].slice(0, 3)))];
+  if (typed.length === 1 && out.type !== 'hours' && !/\b(today|tonight|tomorrow|day after)\b/.test(text) && !A_DATE.test(text)) {
+    Object.assign(out, { type: 'weekday', weekday: typed[0], days: null, day: null, month: null });
+  }
 
   // "due Monday", said on a Monday, is next week's Monday. The model has read it as today.
   const today = localParts(now, tz);

@@ -36,6 +36,23 @@ describe('what the teacher typed beats the model', () => {
     return { due: r.ok ? formatWhen(r.dueAt, 'Asia/Kolkata') : r.reason, saidNext: !!out.said_next };
   };
 
+  it('keeps the day typed after "by", "due" or "submit on"', () => {
+    // Seen on the live bot on a Friday: "by Monday" was drafted for Sunday.
+    const friday = (message: string, spec: DeadlineSpec) => {
+      const now = at('2026-12-11T19:30:00');
+      const out = groundDeadline(message, spec as any, now, 'Asia/Kolkata')!;
+      const r = resolveDeadline(out as DeadlineSpec, now, 'Asia/Kolkata');
+      return r.ok ? formatWhen(r.dueAt, 'Asia/Kolkata') : r.reason;
+    };
+    expect(friday('learn the doha on page 22 by Monday', { type: 'relative', days: 2 })).toBe('Mon 14 Dec, 8:00 pm');
+    expect(friday('essay due on Tuesday', { type: 'date', day: 14 })).toBe('Tue 15 Dec, 8:00 pm');
+    expect(friday('submit your drawing on Monday evening', { type: 'relative', days: 2, part_of_day: 'evening' })).toBe('Mon 14 Dec, 6:00 pm');
+    // These stay with the model: two days named, a date given, or "before".
+    expect(friday('submit by Monday, we discuss it on Tuesday', { type: 'relative', days: 4 })).toBe('Tue 15 Dec, 8:00 pm');
+    expect(friday('finish by Monday 21st', { type: 'date', day: 21 })).toBe('Mon 21 Dec, 8:00 pm');
+    expect(friday('read it before Monday', { type: 'relative', days: 2 })).toBe('Sun 13 Dec, 8:00 pm');
+  });
+
   it('does not read "Monday", said on a Monday, as today', () => {
     const change = 'Change of plan, lab report is due Monday not Friday.';
     expect(read(change, { type: 'relative', days: 0 }).due).toBe('Mon 21 Dec, 8:00 pm');
