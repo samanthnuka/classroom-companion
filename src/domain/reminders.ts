@@ -9,7 +9,7 @@ import { inQuietHours } from '../lib/time';
 import { writeReminder, type ReminderWording } from '../llm/understand';
 import { enqueueStatement } from '../messaging/outbox';
 import { POLICY } from '../policy';
-import { isOpen, STATUS_LABEL, type WorkStatus } from './status';
+import { isOpen, STATUS_LABEL, statusText, type WorkStatus } from './status';
 import { teacherAlert } from './work';
 
 export type ReminderKind = 'overdue' | 'due_soon_silent' | 'blocked_checkin' | 'due_soon' | 'revision' | 'silent_nudge';
@@ -131,7 +131,7 @@ export async function runReminders(env: Env, opts: { asOf?: Date; only?: { sql: 
 
   const lines: ReminderLine[] = [];
   const line = (c: Candidate, outcome: ReminderLine['outcome'], detail: string) =>
-    lines.push({ student: c.student_name, title: c.title, status: STATUS_LABEL[c.status], outcome, detail });
+    lines.push({ student: c.student_name, title: c.title, status: statusText(c.status, c.flag), outcome, detail });
 
   const due: { c: Candidate; kind: ReminderKind }[] = [];
   for (const c of candidates) {
