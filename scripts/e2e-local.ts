@@ -173,7 +173,9 @@ async function scenario() {
   heading('Setup (fresh database, seed data)');
   const setup = await fetch(`${APP}/admin/setup`, { method: 'POST', body: JSON.stringify({ secret: SETUP, action: 'reset' }) }).then((r) => r.json() as any);
   const code = (name: string) => setup.invites.find((i: any) => i.name === name).code;
-  check(`seeded with ${setup.invites.length} invite codes`, setup.invites.length >= 8);
+  const pilot = setup.invites.filter((i: any) => i.school === 'Greenfield Public School');
+  check('seeded at the pilot size: 62 students, 6 subject teachers',
+    pilot.filter((i: any) => i.role === 'student').length === 62 && new Set(pilot.filter((i: any) => i.role === 'teacher').map((i: any) => i.name)).size === 6);
   const join = async (who: Who, name: string) => {
     await say(who, `/start ${code(name)}`);
     return press(who, 'Yes');
@@ -189,7 +191,7 @@ async function scenario() {
 
   heading('2. Assign with a relative deadline, then change it');
   const draft = await say('Anita', '8B maths: do exercise 4.2 q1 to q8, bring it day after. Those who did the extra sheet last week can skip q8.');
-  check('draft shown for confirmation', last(draft).includes('Draft for 8B') && last(draft).includes('1 not joined yet'));
+  check('draft shown for confirmation', last(draft).includes('Draft for 8B') && last(draft).includes('Whole class (31) — 30 not joined yet'));
   await press('Anita', 'Send to students');
   await say('Anita', 'Change of plan, maths is due Friday now');
   const changed = await press('Anita', 'Apply');

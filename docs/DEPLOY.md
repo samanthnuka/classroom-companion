@@ -29,8 +29,9 @@ Optional: add `LLM_API_KEY` to use another model provider instead of Cloudflare'
 ## 4. Connect the bot and create the demo school
 Open `https://classroom-companion.<your-subdomain>.workers.dev/setup`, enter the setup secret, choose
 **First time: connect bot, add demo school**, and run. It creates the tables, points Telegram at the
-Worker, sends one test message through the model and shows one invite link per person. Open each
-link from the Telegram account that should be that person.
+Worker, sends one test message through the model and shows the invite links: one per person, two for
+a teacher with two classes, students folded under their class. Open the links for the people you want
+to play, each from the Telegram account that should be that person.
 
 ## 5. Turn on the Mini App link
 BotFather → `/mybots` → your bot → **Bot Settings** → **Configure Mini App** → **Enable Mini App** →

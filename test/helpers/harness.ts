@@ -18,7 +18,7 @@ export const MONDAY_10AM = new Date('2026-12-14T10:00:00+05:30');
 export const PEOPLE = {
   meera: { id: 1001, name: 'Meera', invite: 'Meera' },
   anita: { id: 1002, name: 'Anita', invite: 'Anita Rao' },
-  farah: { id: 1003, name: 'Farah', invite: 'Farah Khan' },
+  farah: { id: 1003, name: 'Farah', invite: 'Farah Khan', class: '8B' }, // she has 8A too
   vikram: { id: 1004, name: 'Vikram', invite: 'Vikram Das' },
   joseph: { id: 1005, name: 'Joseph', invite: 'Joseph Thomas' },
   // Telegram profile names deliberately differ from the roster: phones are shared.
@@ -97,7 +97,8 @@ export class World {
   }
 
   async code(who: Who) {
-    const invite = (await listOpenInvites(this.env.DB)).find((i) => i.name === PEOPLE[who].invite);
+    const person: { invite: string; class?: string } = PEOPLE[who];
+    const invite = (await listOpenInvites(this.env.DB)).find((i) => i.name === person.invite && (!person.class || i.class === person.class));
     if (!invite) throw new Error(`no open invite for ${who}`);
     return invite.code;
   }

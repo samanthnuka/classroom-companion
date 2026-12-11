@@ -290,7 +290,7 @@ describe('identity and access', () => {
     await w.say('anita', 'Page 42');
     await w.api('anita', '/demo/remind', { hours: 5 });
     expect(reminders()).toEqual([]);
-    expect(await w.rows("SELECT id FROM work WHERE status = 'assigned'")).toHaveLength(0);
+    expect(await w.rows("SELECT w.id FROM work w JOIN students s ON s.id = w.student_id WHERE w.status = 'assigned' AND s.user_id IS NOT NULL")).toHaveLength(0);
   });
 
   it('rejects a webhook without the secret and a forged or stale Mini App sign-in', async () => {

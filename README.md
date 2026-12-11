@@ -125,7 +125,8 @@ refusal is logged as `access_denied`.
 
 - A Telegram account is **nobody** until it redeems a code (`CC-XXXX-XXXX`) or its invite link.
 - A code is for one person, single use, valid 14 days, and shows *"You are joining as … Is that
-  you?"* before linking. This catches a code handed to the wrong child or class.
+  you?"* before linking. This catches a code handed to the wrong child or class. A teacher of two
+  classes gets one code per class.
 - "No, that's not me" tells the class teachers. Five wrong codes in an hour pauses that account.
 - Names come from the school roster, never from the Telegram profile.
 - Siblings on one phone: `/switch`. Replying to a task, reminder or feedback message always acts on
@@ -292,20 +293,26 @@ To put it online see [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## Test accounts
 
-`/setup` → "First time" creates this fictional data and shows a single-use invite link for each.
-Codes are random, so none are written here.
+`/setup` → "First time" creates a fictional pilot school at the size in the brief and shows a
+single-use invite link for each person. Codes are random, so none are written here.
 
 | School | Person | Role |
 |---|---|---|
 | Greenfield Public School | Meera | Coordinator |
 | | Anita Rao | Teacher, 8B Maths |
-| | Farah Khan | Teacher, 8B English |
+| | Prakash Menon | Teacher, 8A Maths |
 | | Vikram Das | Teacher, 8A Science |
-| | Aarav Sharma, Diya Reddy | Students, 8B |
-| | Kabir Nair | Student, 8A |
+| | Kavita Joshi | Teacher, 8B Science |
+| | Farah Khan | Teacher, English, 8A and 8B |
+| | Pooja Mishra | Teacher, Hindi, 8A and 8B |
+| | 31 students, including Aarav Sharma and Diya Reddy | Students, 8B |
+| | 31 students, including Kabir Nair | Students, 8A |
 | Riverside High School | Joseph Thomas | Teacher, 8A Maths |
 | | Neha Verma | Student, 8A |
 
+Student links are folded under each class on the setup page. The brief gives Grade 8, sections 8A
+and 8B, 62 students and six subject teachers, and names only Meera. Every other name, the even
+split and who teaches which section are assumptions ([src/admin/pilot.ts](src/admin/pilot.ts)).
 The second school exists to show that nothing crosses schools.
 
 ## Representative test cases

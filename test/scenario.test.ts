@@ -19,11 +19,11 @@ describe('minimum live scenario', () => {
     // 2. Relative deadline, confirmed before anything is sent, then changed.
     const draft = await w.say('anita', TASK);
     expect(draft[0].text).toContain('Due Wed 16 Dec, 8:00 pm');
-    expect(draft[0].text).toContain('1 not joined yet');
+    expect(draft[0].text).toContain('Whole class (31) — 30 not joined yet');
     expect(w.inbox('aarav').filter((m) => m.text.includes('Exercise'))).toHaveLength(0); // nothing yet
 
     const published = await w.press('anita', 'Send to students');
-    expect(published[0].text).toContain('Not joined yet: Diya Reddy');
+    expect(published[0].text).toContain('Not joined yet: Abhinav Rao, Aisha Begum, Akshara Naidu and 27 more');
     expect(w.inbox('aarav').at(-1)!.text).toContain('Due Wed 16 Dec, 8:00 pm');
 
     await w.say('anita', 'Change of plan, maths is due Friday now');
@@ -42,8 +42,9 @@ describe('minimum live scenario', () => {
     // 4. The reminder job treats blocked and silent differently.
     const before = { aarav: w.inbox('aarav').length, diya: w.inbox('diya').length, anita: w.inbox('anita').length };
     const run = await w.api('anita', '/demo/remind', { hours: 5 });
-    const byStudent = Object.fromEntries(run.body.lines.map((l: any) => [l.student, l.detail]));
+    const byStudent = Object.fromEntries(run.body.lines.filter((l: any) => l.outcome === 'sent').map((l: any) => [l.student, l.detail]));
     expect(byStudent).toEqual({ 'Aarav Sharma': 'blocked_checkin', 'Diya Reddy': 'silent_nudge' });
+    expect(run.body.summary).toContain('• 29 students, not linked yet'); // one line, not 29
     expect(w.inbox('aarav').slice(before.aarav)[0].text).toContain('your teacher knows you are stuck');
     expect(w.inbox('diya').slice(before.diya)[0].text).toContain('did you see this one');
     expect(w.inbox('anita').slice(before.anita)[0].text).toContain('is still stuck');
@@ -72,7 +73,8 @@ describe('minimum live scenario', () => {
     expect(mine.done[0].feedback[0].text).toContain('question 5');
     const assignment = (await w.rows<{ id: number }>('SELECT id FROM assignments'))[0].id;
     const detail = (await w.api('anita', `/teacher/assignments/${assignment}`)).body;
-    expect(detail.work.map((x: any) => [x.name, x.status])).toEqual([['Aarav Sharma', 'completed'], ['Diya Reddy', 'assigned']]);
+    expect(detail.work).toHaveLength(31); // the whole of 8B
+    expect(detail.work.filter((x: any) => x.linked).map((x: any) => [x.name, x.status])).toEqual([['Aarav Sharma', 'completed'], ['Diya Reddy', 'assigned']]);
 
     // 6. Wrong people and wrong classes are refused on the server.
     await w.join('vikram'); // teaches 8A only
@@ -117,7 +119,7 @@ describe('minimum live scenario', () => {
     const schools = await w.rows<{ id: number; name: string }>('SELECT id, name FROM schools ORDER BY id');
     const own = await w.api('meera', `/coordinator/schools/${schools[0].id}`);
     expect(own.status).toBe(200);
-    expect(own.body.classes.map((c: any) => [c.name, c.students, c.linked])).toEqual([['8A', 1, 0], ['8B', 2, 1]]);
+    expect(own.body.classes.map((c: any) => [c.name, c.students, c.linked])).toEqual([['8A', 31, 0], ['8B', 31, 1]]);
     expect(JSON.stringify(own.body)).not.toContain('exercise 4.2');
     expect((await w.api('meera', `/coordinator/schools/${schools[1].id}`)).status).toBe(404);
     const assignment = (await w.rows<{ id: number }>('SELECT id FROM assignments'))[0].id;

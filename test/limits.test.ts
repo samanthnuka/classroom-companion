@@ -10,12 +10,11 @@ describe('free-plan limits', () => {
   it('stays within 50 database queries per request with a class of 31', async () => {
     const w = await new World().setup();
     for (const who of ['meera', 'anita', 'aarav', 'diya'] as const) await w.join(who);
-    const classId = (await w.rows<{ id: number }>("SELECT id FROM classes WHERE name = '8B' ORDER BY id"))[0].id;
-    const names = Array.from({ length: 29 }, (_, i) => `Pupil ${i + 1}`);
-    expect((await w.api('anita', `/classes/${classId}/students`, { names })).body.added).toHaveLength(29);
-    // Give every pupil a Telegram account without 29 round trips through /start.
-    await w.env.DB.prepare(`INSERT INTO users (tg_id, chat_id, created_at) SELECT 9000 + id, 9000 + id, 'x' FROM students WHERE name LIKE 'Pupil %'`).run();
-    await w.env.DB.prepare(`UPDATE students SET user_id = (SELECT id FROM users WHERE tg_id = 9000 + students.id) WHERE name LIKE 'Pupil %'`).run();
+    // Give the rest of 8B a Telegram account without 29 round trips through /start.
+    const rest = `SELECT s.id FROM students s JOIN enrolments e ON e.student_id = s.id JOIN classes c ON c.id = e.class_id
+                   WHERE c.name = '8B' AND s.user_id IS NULL AND s.school_id = 1`;
+    await w.env.DB.prepare(`INSERT INTO users (tg_id, chat_id, created_at) SELECT 9000 + id, 9000 + id, 'x' FROM (${rest})`).run();
+    await w.env.DB.prepare(`UPDATE students SET user_id = (SELECT id FROM users WHERE tg_id = 9000 + students.id) WHERE id IN (${rest})`).run();
 
     await w.say('anita', '8B maths: do exercise 4.2, bring it day after');
     await w.press('anita', 'Send to students');

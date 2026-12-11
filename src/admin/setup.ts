@@ -6,6 +6,7 @@ import { applySchema, dropSchema } from '../schema';
 import { addStudents, createClass, createInvite } from '../domain/onboarding';
 import { tg } from '../telegram/api';
 import { webhookSecret } from '../api/auth';
+import { PILOT_STUDENTS, PILOT_TEACHERS } from './pilot';
 
 /** Creates tables, points Telegram at this Worker and installs commands + the menu button. */
 export async function connectBot(env: Env, origin: string) {
@@ -39,18 +40,18 @@ async function addSchool(db: D1Database, name: string, fill: (schoolId: number) 
   await fill((await one<{ id: number }>(db, 'SELECT id FROM schools WHERE name = ?', name))!.id);
 }
 
-/** Fictional pilot data modelled on the brief. Safe to run again: add a school here, run
+/** Fictional pilot data at the brief's size (see pilot.ts). Safe to run again: add a school here, run
  *  "First time" once more, and only the new one is created. */
 export async function seedDemo(db: D1Database) {
   await addSchool(db, 'Greenfield Public School', async (green) => {
-    const a = (await createClass(db, green, '8A'))!;
-    const b = (await createClass(db, green, '8B'))!;
+    const classes = { '8A': (await createClass(db, green, '8A'))!, '8B': (await createClass(db, green, '8B'))! };
     await createInvite(db, { schoolId: green, kind: 'coordinator', displayName: 'Meera' });
-    await createInvite(db, { schoolId: green, kind: 'teacher', classId: b, subject: 'Maths', displayName: 'Anita Rao' });
-    await createInvite(db, { schoolId: green, kind: 'teacher', classId: b, subject: 'English', displayName: 'Farah Khan' });
-    await createInvite(db, { schoolId: green, kind: 'teacher', classId: a, subject: 'Science', displayName: 'Vikram Das' });
-    await addStudents(db, green, b, ['Aarav Sharma', 'Diya Reddy']);
-    await addStudents(db, green, a, ['Kabir Nair']);
+    // One invite per class a teacher has: opening each adds that class to their account.
+    for (const t of PILOT_TEACHERS) {
+      for (const c of t.classes) await createInvite(db, { schoolId: green, kind: 'teacher', classId: classes[c], subject: t.subject, displayName: t.name });
+    }
+    await addStudents(db, green, classes['8A'], PILOT_STUDENTS['8A']);
+    await addStudents(db, green, classes['8B'], PILOT_STUDENTS['8B']);
   });
 
   // A second school, to show that nothing leaks across schools.
