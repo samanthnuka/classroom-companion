@@ -511,8 +511,30 @@ VIEWS['coordinator.health'] = async () => {
       [[health.pendingMessages, 'messages waiting'], [health.failedMessages, 'failed (7d)'], [health.modelFailures24h, 'AI failures (24h)']]
         .map(([n, l]) => h('div', { class: 'stat card' }, h('b', null, n), h('span', null, l)))),
     h('p', { class: 'muted center' }, `Background job last ran: ${health.lastJobRun ?? 'not yet'}`),
+    state.me.demo ? languageCheckCard() : null,
   ];
 };
+
+/** Scores the live model on sample messages with known answers (evals/cases.json). */
+function languageCheckCard() {
+  const out = h('div', { class: 'pre muted' });
+  return h('div', { class: 'card' },
+    h('div', { class: 'muted' }, 'How well does the live AI read sample messages? Uses a part of the daily AI allowance.'),
+    h('div', { class: 'actions' }, button('Check language understanding', async () => {
+      const failed = [];
+      let done = 0;
+      let passed = 0;
+      for (;;) {
+        const r = await api(`/coordinator/schools/${hatId()}/language-check`, { method: 'POST', body: { from: done } });
+        done += r.results.length;
+        for (const x of r.results) { if (x.wrong.length) failed.push(`✘ ${x.id}: ${x.wrong.join('; ')}`); else passed++; }
+        const running = r.results.length && done < r.total;
+        out.textContent = [`${passed} of ${done} passed${running ? ` (still running, ${r.total} in all)` : ''}`, ...failed].join('\n');
+        if (!running) return;
+      }
+    }, 'ghost')),
+    out);
+}
 
 // ----------------------------------------------------------------- start ---
 async function start() {

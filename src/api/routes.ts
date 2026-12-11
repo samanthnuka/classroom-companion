@@ -5,7 +5,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { demoMode, type Env } from '../env';
 import { getSetting, many, marks, nowIso, one, run } from '../lib/db';
-import { record } from '../lib/log';
+import { log, record } from '../lib/log';
 import { formatWhen, fromLocalInput, inQuietHours, toLocalInput } from '../lib/time';
 import {
   AccessDenied, deny, loadPrincipal, ownsStudent, requireClassManager, requireCoordinator, requireOwnWork,
@@ -18,6 +18,7 @@ import { runReminders } from '../domain/reminders';
 import { isOpen, isOverdue, statusText, studentStatusText, type WorkStatus } from '../domain/status';
 import { buildTriage } from '../domain/triage';
 import { acknowledge, addSubmission, giveFeedback, getWork, markSeen, receivedInClass, reportBlocked, reportProgress, sendTeacherNote } from '../domain/work';
+import { CASES, runCase } from '../llm/golden';
 import { writeReminder } from '../llm/understand';
 import { ASAP, enqueue, flushOutbox } from '../messaging/outbox';
 import { downloadFile } from '../telegram/api';
@@ -511,6 +512,18 @@ api.post('/coordinator/schools/:id/settings', async (c) => {
   await run(c.env.DB, `UPDATE outbox SET not_before = ? WHERE school_id = ? AND status = 'pending' AND attempts = 0`, ASAP, schoolId);
   await record(c.env.DB, { type: 'settings_changed', schoolId, actorUserId: p.user.id, detail: `quiet ${input.quietStart}-${input.quietEnd}` });
   return c.json({ ok: true });
+});
+
+// The golden set against whatever model is live, a few cases per request.
+api.post('/coordinator/schools/:id/language-check', async (c) => {
+  const p = c.get('p');
+  const schoolId = idParam(c.req.param('id'));
+  await requireCoordinator(c.env.DB, p, schoolId);
+  if (!demoMode(c.env)) throw new AccessDenied('demo');
+  const { from } = await body(c, z.object({ from: z.number().int().min(0) }));
+  const results = await Promise.all(CASES.slice(from, from + 5).map((x) => runCase(c.env, x, { actorUserId: p.user.id, schoolId })));
+  log('language_check', { from, passed: results.filter((r) => !r.wrong.length).length, of: results.length });
+  return c.json({ total: CASES.length, results: results.map(({ id, group, wrong }) => ({ id, group, wrong })) });
 });
 
 // ================================= demo ==================================
