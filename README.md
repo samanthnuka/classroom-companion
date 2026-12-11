@@ -178,6 +178,8 @@ The numbers are in one file: [src/policy.ts](src/policy.ts).
 | No reply, 4 hours after delivery | One gentle "did you see this?" |
 | Due within 18 hours, no reply / started | A due-soon reminder (wording differs) |
 | Said "stuck", no teacher reply for 3 hours | A supportive check-in to the student **and** an alert to the teacher. Never a deadline nag |
+| Asked a question | They have replied: no "did you see this?" |
+| Said it is done but cannot send it | No reminders; the teacher is told, and can mark it received in class |
 | Redo requested, nothing for 24 hours | One nudge |
 | Past due | One "send what you have, or say what stopped you"; nothing after 48 hours |
 | Submitted, completed, cancelled, excused | Nothing |

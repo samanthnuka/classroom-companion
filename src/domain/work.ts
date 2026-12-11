@@ -12,6 +12,7 @@ export interface WorkRow {
   assignment_id: number;
   student_id: number;
   status: WorkStatus;
+  flag: string | null;
   note: string | null;
   school_id: number;
   class_id: number;
@@ -22,7 +23,7 @@ export interface WorkRow {
 export const getWork = (db: D1Database, workId: number) =>
   one<WorkRow>(
     db,
-    `SELECT w.id, w.assignment_id, w.student_id, w.status, w.note, a.school_id, a.class_id, a.teacher_id, a.title
+    `SELECT w.id, w.assignment_id, w.student_id, w.status, w.flag, w.note, a.school_id, a.class_id, a.teacher_id, a.title
        FROM work w JOIN assignments a ON a.id = w.assignment_id WHERE w.id = ?`,
     workId,
   );
@@ -102,6 +103,8 @@ export async function reportBlocked(db: D1Database, workId: number, actorUserId:
 /** A flag sits beside the status: a question or an upload problem does not change where the work is. */
 export async function raiseFlag(db: D1Database, workId: number, flag: 'question' | 'cant_upload' | 'not_received', note: string | null, actorUserId: number) {
   await markSeen(db, [workId]);
+  // "Done but cannot send it" means they are not stuck any more.
+  if (flag === 'cant_upload' && (await getWork(db, workId))?.status === 'blocked') await transition(db, workId, 'progress', actorUserId);
   await run(db, `UPDATE work SET flag = ?, flag_at = ?, note = ?, updated_at = ? WHERE id = ?`, flag, nowIso(), note, nowIso(), workId);
   const w = (await getWork(db, workId))!;
   await record(db, { type: `flag_${flag}`, schoolId: w.school_id, classId: w.class_id, assignmentId: w.assignment_id, studentId: w.student_id, actorUserId, detail: note });
@@ -191,6 +194,8 @@ export async function receivedInClass(db: D1Database, workId: number, teacherId:
 }
 
 export async function sendTeacherNote(db: D1Database, w: WorkRow, text: string, teacherId: number, sourceKey: string) {
+  // Answering clears the flag. They did reply, so they must not go back to counting as silent.
+  if (w.flag === 'question' || w.flag === 'cant_upload') await transition(db, w.id, 'acknowledge', teacherId);
   await run(db, `UPDATE work SET flag = NULL, updated_at = ? WHERE id = ?`, nowIso(), w.id);
   await enqueue(db, {
     schoolId: w.school_id, kind: 'teacher_note', studentId: w.student_id, workId: w.id, assignmentId: w.assignment_id,

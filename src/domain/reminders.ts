@@ -33,6 +33,7 @@ export interface Candidate {
   user_id: number | null;
   reachable: number | null;
   status: WorkStatus;
+  flag: string | null;
   delivered_at: string | null;
   blocked_at: string | null;
   reviewed_at: string | null;
@@ -59,6 +60,7 @@ export function decide(c: Candidate, now: Date): Decision {
   const hoursLeft = (new Date(c.due_at).getTime() - t) / HOUR;
 
   if (!isOpen(c.status)) return { skip: `${STATUS_LABEL[c.status].toLowerCase()}: nothing to chase` };
+  if (c.flag === 'cant_upload') return { skip: 'says it is done but cannot send it: waiting for the teacher' };
   if (c.user_id == null) return { skip: 'not linked yet: shown to the teacher instead' };
   if (c.reachable === 0) return { skip: 'blocked the bot: shown to the teacher instead' };
   if (!c.delivered_at) return { skip: 'the assignment message has not been delivered yet' };
@@ -77,7 +79,8 @@ export function decide(c: Candidate, now: Date): Decision {
   if (c.status === 'needs_revision') {
     return since(c.reviewed_at) >= POLICY.revisionNudgeAfterHours ? { send: 'revision' } : { skip: 'redo was only just requested' };
   }
-  const silent = c.status === 'assigned';
+  // A question is a reply: no "did you see this?".
+  const silent = c.status === 'assigned' && c.flag !== 'question';
   if (hoursLeft <= POLICY.dueSoonHours) return { send: silent ? 'due_soon_silent' : 'due_soon' };
   if (silent && since(c.delivered_at) >= POLICY.silentNudgeAfterHours) return { send: 'silent_nudge' };
   return { skip: silent ? 'no reply yet, but too early to nudge' : 'on track, deadline not close' };
@@ -97,7 +100,7 @@ export async function runReminders(env: Env, opts: { asOf?: Date; only?: { sql: 
   const scope = opts.only ? `AND ${opts.only.sql}` : '';
   const candidates = await many<Candidate>(
     db,
-    `SELECT w.id AS work_id, w.student_id, s.name AS student_name, s.user_id, u.reachable, w.status, w.delivered_at,
+    `SELECT w.id AS work_id, w.student_id, s.name AS student_name, s.user_id, u.reachable, w.status, w.flag, w.delivered_at,
             w.blocked_at, w.reviewed_at, w.note, a.due_at, a.id AS assignment_id, a.title, a.subject, a.teacher_id, a.school_id, a.class_id,
             sc.timezone, sc.quiet_start, sc.quiet_end
        FROM work w

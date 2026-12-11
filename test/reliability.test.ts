@@ -269,6 +269,30 @@ describe('identity and access', () => {
     expect(w.inbox('aarav').at(-1)!.text).toContain('Good work, show your steps');
   });
 
+  it('does not chase a student who asked a question or said they will show it in class', async () => {
+    const w = await classroom();
+    await w.say('anita', TASK);
+    await w.press('anita', 'Send to students');
+    await w.say('diya', 'stuck on question 5, not understanding the formula');
+    await w.press('diya', 'show it in class');
+    await w.say('aarav', 'which page was it?');
+
+    const reminders = () => ['aarav', 'diya'].flatMap((who) => w.inbox(who as 'aarav').filter((m) => m.text.startsWith('🔔')));
+    await w.api('anita', '/demo/remind', { hours: 5 });
+    expect(reminders()).toEqual([]);
+    expect(w.inbox('anita').some((m) => m.text.includes('still stuck'))).toBe(false);
+    const list = (await w.say('anita', '/today'))[0].text;
+    expect(list).toContain('cannot send it');
+    expect(list).not.toContain('Stuck: Will show it in class');
+
+    // The teacher's answer clears the question; the student still counts as having replied.
+    await w.press('anita', 'Reply');
+    await w.say('anita', 'Page 42');
+    await w.api('anita', '/demo/remind', { hours: 5 });
+    expect(reminders()).toEqual([]);
+    expect(await w.rows("SELECT id FROM work WHERE status = 'assigned'")).toHaveLength(0);
+  });
+
   it('rejects a webhook without the secret and a forged or stale Mini App sign-in', async () => {
     const w = await new World().setup();
     expect((await w.deliver(w.update('stranger', { text: 'hi' }), 'wrong')).status).toBe(403);
