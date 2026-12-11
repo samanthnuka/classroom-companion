@@ -45,7 +45,7 @@ export const TeacherIntentSchema = z.object({
 export type TeacherIntent = z.output<typeof TeacherIntentSchema>;
 
 export const STUDENT_INTENTS = [
-  'acknowledge', 'progress', 'blocked', 'question', 'says_done', 'cannot_upload', 'answer', 'not_received', 'chitchat', 'unclear',
+  'acknowledge', 'progress', 'blocked', 'question', 'says_done', 'cannot_upload', 'answer', 'not_received', 'my_work', 'chitchat', 'unclear',
 ] as const;
 export const StudentIntentSchema = z.object({
   intent: z.preprocess(lower(), z.enum(STUDENT_INTENTS)),
@@ -192,7 +192,8 @@ Intents:
 - "acknowledge": they saw or understood it ("ok mam", "got it")
 - "progress": working on it or partly done
 - "blocked": stuck, does not understand, cannot do part of the work
-- "question": asks for information (page number, which questions, when it is due)
+- "question": asks for information about a task (page number, which questions, when it is due)
+- "my_work": asks what homework or tasks they have, or what is still pending, without meaning one task
 - "says_done": says it is finished but the answer is not in this message
 - "cannot_upload": finished or trying but cannot send it (phone, storage, network, camera)
 - "answer": the message itself contains their work or answers to be submitted

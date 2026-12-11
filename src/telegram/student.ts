@@ -147,8 +147,10 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
     return say(ctx, res.ok ? "I'm not sure I got that. What do you mean?" : "I can't read messages properly right now, but I've kept it. What is it about?", intentButtons);
   }
   if (read.intent === 'chitchat') {
-    return say(ctx, `👋 You have ${open.filter((w) => w.status !== 'submitted').length} open task(s). Tell me if you're stuck, or send your work here.`, [openApp(ctx.publicUrl)]);
+    const left = open.filter((w) => w.status !== 'submitted').length;
+    return say(ctx, left ? `👋 You have ${left} open task(s). Tell me if you're stuck, or send your work here.` : '👋 Nothing is pending. You have sent everything 🎉', [openApp(ctx.publicUrl)]);
   }
+  if (read.intent === 'my_work') return studentToday(ctx, student);
   if (read.intent === 'not_received') return resend(ctx, student, open);
   if (!target) {
     await hold('pending', { ...pending, intent: read.intent });
