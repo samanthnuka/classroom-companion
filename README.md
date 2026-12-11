@@ -6,6 +6,8 @@ Teachers type homework the way they would in a WhatsApp group. Students answer i
 with a photo, a file or a voice note. The system keeps the state, nudges the right students at the
 right time, and turns forty messages into one short list.
 
+- Live: [@ClassroomCompanionSN_bot](https://t.me/ClassroomCompanionSN_bot) (the Mini App opens from the bot).
+  Health: [/healthz](https://classroom-companion.samanthnuka.workers.dev/healthz)
 - Product thinking: [docs/PRD.md](docs/PRD.md) · [docs/IMPLEMENTATION_NOTE.md](docs/IMPLEMENTATION_NOTE.md)
 - Put it live: [docs/DEPLOY.md](docs/DEPLOY.md)
 - Changing it: [CLAUDE.md](CLAUDE.md)
@@ -126,7 +128,8 @@ refusal is logged as `access_denied`.
 - "No, that's not me" tells the class teachers. Five wrong codes in an hour pauses that account.
 - Names come from the school roster, never from the Telegram profile.
 - Siblings on one phone: `/switch`. Replying to a task, reminder or feedback message always acts on
-  the child it was about.
+  the child it was about. Text typed after a teacher taps *Give feedback* or *Reply* stays the
+  teacher's, whatever `/switch` says.
 - Lost phone or wrong person: reset the link in the Mini App; the old link stops working.
 - The Mini App sends Telegram's signed `initData`; the server checks the HMAC and age (24 hours).
 
