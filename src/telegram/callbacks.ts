@@ -83,7 +83,7 @@ export async function handleCallback(ctx: Ctx, data: string): Promise<unknown> {
       return teacher.createFromIntent(ctx, { ...pending.intent, deadline }, pending.original, pending.key, pending.classId);
     }
     case 'cls': {
-      if (!teaches(ctx.p, id)) return deny(ctx.db, ctx.p, `class ${id}`);
+      if (id !== 0 && !teaches(ctx.p, id)) return deny(ctx.db, ctx.p, `class ${id}`);
       const pending = await takeState(ctx, 'pick_class');
       if (!pending) return say(ctx, 'That was a while ago. Send the task again please.');
       return teacher.createFromIntent(ctx, pending.intent, pending.original, pending.key, id);

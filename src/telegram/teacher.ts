@@ -117,11 +117,38 @@ export async function handleTeacher(ctx: Ctx, m: Incoming) {
   return proposeChange(ctx, intent, target.id);
 }
 
+// Where a teacher addresses a class: the start of the message, or after "for", "to" or "class".
+// "Do exercise 8A and 8B" is a textbook reference, not two classes.
+const ADDRESSING = String.raw`(?:^\s*|\b(?:for|class(?:es)?|sections?|grade|std)\s+|(?<!\d\s)\bto\s+)(?:(?:class(?:es)?|sections?|grade|std)\s+)?`;
+const SEPARATOR = String.raw`\s*(?:\band\b|&|,|\+|\/)\s*`;
+const BOTH = new RegExp(String.raw`${ADDRESSING}(?:both|all)\s+(?:my\s+|the\s+)?(?:sections|classes)\b(?!\s+(?:of|in|from)\b)`, 'i');
+const CLASS_LIST = new RegExp(String.raw`${ADDRESSING}(\d{1,2}\s?[a-z](?:${SEPARATOR}(?:\d{1,2}\s?)?[a-z]\b)+)`, 'i');
+
+/** "8A and 8B: ..." or "both sections", read from the teacher's own words, not from the model. */
+function classesNamedTogether(message: string, classes: TeachingGrant[]): TeachingGrant[] {
+  if (classes.length < 2) return [];
+  if (BOTH.test(message)) return classes;
+  const list = CLASS_LIST.exec(message)?.[1];
+  if (!list) return [];
+  let grade = ''; // "8A and B" means 8A and 8B.
+  const listed = list.split(new RegExp(SEPARATOR, 'i')).map((part) => {
+    const [, number, letter] = /^(\d{1,2})?\s?([a-z])$/i.exec(part.trim()) ?? [];
+    grade = number ?? grade;
+    return `${grade}${letter}`.toUpperCase();
+  });
+  return classes.filter((c) => listed.includes(classKey(c.className)));
+}
+
+/** `classId` 0 is the "Both" button: every class this teacher has. */
 export async function createFromIntent(ctx: Ctx, intent: TeacherIntent, original: string, key: string, classId?: number) {
   const classes = uniqueClasses(ctx);
-  let grant = classId ? classes.find((c) => c.classId === classId) : undefined;
+  const several = classId === 0 ? classes : classId || intent.student_names.length ? [] : classesNamedTogether(original, classes);
+  // With several classes the questions below are asked once, then each class gets its own card.
+  let grant = classId ? classes.find((c) => c.classId === classId) : several.length > 1 ? several[0] : undefined;
 
-  if (!grant && intent.class_name) {
+  // "8A and 8B" somewhere we did not read it as an address: ask which, rather than refuse.
+  const unclearList = !grant && classes.length > 1 && /\band\b|&|,|\+|\/|\bboth\b|\ball\b/i.test(intent.class_name ?? '');
+  if (!grant && intent.class_name && !unclearList) {
     grant = classes.find((c) => classKey(c.className) === classKey(intent.class_name!));
     if (!grant) {
       // The class was named but is not theirs: refuse, and keep a record of the attempt.
@@ -130,21 +157,24 @@ export async function createFromIntent(ctx: Ctx, intent: TeacherIntent, original
       return say(ctx, `You don’t teach ${intent.class_name}, so I can’t post there. Your class${classes.length > 1 ? 'es' : ''}: ${classes.map((c) => c.className).join(', ')}.`);
     }
   }
-  if (!grant) {
+  if (!grant && !unclearList) {
     const bySubject = intent.subject ? ctx.p.teaching.filter((t) => t.subject?.toLowerCase() === intent.subject!.toLowerCase()) : [];
     if (classes.length === 1) grant = classes[0];
     else if (bySubject.length === 1) grant = bySubject[0];
   }
   if (!grant) {
     await setState(ctx, 'pick_class', { intent, original, key });
-    return say(ctx, 'Which class is this for?', [classes.map((c) => ({ text: c.className, data: `cls:${c.classId}` }))]);
+    return say(ctx, 'Which class is this for?', [[
+      ...classes.map((c) => ({ text: c.className, data: `cls:${c.classId}` })),
+      { text: classes.length === 2 ? 'Both' : 'All of them', data: 'cls:0' },
+    ]]);
   }
 
   if (!intent.title && !intent.instructions) return say(ctx, `What should they do? For example: ${teacherExample(grant.className)}`);
 
   const due = resolveDeadline(intent.deadline as DeadlineSpec | null, ctx.now, grant.timezone);
   if (!due.ok) {
-    await setState(ctx, 'need_due', { intent, original, key, classId: grant.classId });
+    await setState(ctx, 'need_due', { intent, original, key, classId: several.length > 1 ? classId : grant.classId });
     const why = due.reason === 'past' ? 'That time has already passed.' : due.reason === 'too_far' ? 'That date is very far away.' : '';
     return say(ctx, `${why} When is it due? Tap one, or type it (e.g. “Monday 6pm”).`.trim(), [
       [{ text: 'Tomorrow', data: 'due:1' }, { text: 'In 2 days', data: 'due:2' }, { text: 'In a week', data: 'due:7' }],
@@ -170,21 +200,23 @@ export async function createFromIntent(ctx: Ctx, intent: TeacherIntent, original
     targetIds = ids;
   }
 
-  // A task is filed under a subject this teacher actually teaches there, whatever the model guessed.
-  const theirs = ctx.p.teaching.filter((t) => t.classId === grant!.classId && t.subject).map((t) => t.subject!);
-  const subject = theirs.find((s) => s.toLowerCase() === intent.subject?.toLowerCase()) ?? theirs[0] ?? intent.subject ?? null;
-  const { assignment } = await createDraft(ctx.db, {
-    schoolId: grant.schoolId,
-    classId: grant.classId,
-    teacherId: ctx.p.user.id,
-    subject,
-    title: intent.title ?? intent.instructions!.slice(0, 60),
-    instructions: intent.instructions ?? intent.title!,
-    dueAt: due.dueAt.toISOString(),
-    targetIds,
-    sourceKey: key,
-  });
-  return showDraft(ctx, assignment.id, !!intent.deadline?.said_next);
+  for (const g of several.length > 1 ? several : [grant]) {
+    // A task is filed under a subject this teacher actually teaches there, whatever the model guessed.
+    const theirs = ctx.p.teaching.filter((t) => t.classId === g.classId && t.subject).map((t) => t.subject!);
+    const subject = theirs.find((s) => s.toLowerCase() === intent.subject?.toLowerCase()) ?? theirs[0] ?? intent.subject ?? null;
+    const { assignment } = await createDraft(ctx.db, {
+      schoolId: g.schoolId,
+      classId: g.classId,
+      teacherId: ctx.p.user.id,
+      subject,
+      title: intent.title ?? intent.instructions!.slice(0, 60),
+      instructions: intent.instructions ?? intent.title!,
+      dueAt: due.dueAt.toISOString(),
+      targetIds,
+      sourceKey: several.length > 1 ? `${key}:${g.classId}` : key,
+    });
+    await showDraft(ctx, assignment.id, !!intent.deadline?.said_next);
+  }
 }
 
 export async function showDraft(ctx: Ctx, assignmentId: number, saidNext = false) {

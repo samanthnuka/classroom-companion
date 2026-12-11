@@ -28,7 +28,9 @@ export const PEOPLE = {
   neha: { id: 2004, name: 'Neha', invite: 'Neha Verma' },
   stranger: { id: 3001, name: 'Someone', invite: '' },
 } as const;
-export type Who = keyof typeof PEOPLE;
+/** The named few above, or anyone added to a World with `add`. */
+export type Who = keyof typeof PEOPLE | (string & {});
+export interface Person { id: number; name: string; invite: string; class?: string }
 
 export interface Sent {
   chatId: number;
@@ -47,6 +49,9 @@ export class World {
   /** Return a Telegram error code to make the next send to a chat fail. */
   failSend: (chatId: number) => number | null = () => null;
   readonly db: Stats = { queries: 0 };
+  /** What the next voice note is heard as; empty means it cannot be read. */
+  heard = '';
+  readonly people: Record<string, Person> = { ...PEOPLE };
   /** Database round trips made by each simulated Worker invocation. */
   readonly invocations: { what: string; queries: number }[] = [];
   private updateId = 100;
@@ -81,6 +86,7 @@ export class World {
       }
       return Response.json({ ok: true, result: true });
     }
+    if (url.endsWith('/audio/transcriptions')) return Response.json({ text: this.heard });
     if (url.endsWith('/chat/completions')) {
       const { messages } = JSON.parse(String(init?.body));
       this.modelCalls.push({ system: messages[0].content, user: messages[1].content });
@@ -96,8 +102,13 @@ export class World {
     return this;
   }
 
+  /** A phone for anyone else on the roster. */
+  add(who: Who, person: Person) {
+    this.people[who] = person;
+  }
+
   async code(who: Who) {
-    const person: { invite: string; class?: string } = PEOPLE[who];
+    const person = this.people[who];
     const invite = (await listOpenInvites(this.env.DB)).find((i) => i.name === person.invite && (!person.class || i.class === person.class));
     if (!invite) throw new Error(`no open invite for ${who}`);
     return invite.code;
@@ -117,39 +128,50 @@ export class World {
   }
 
   private from(who: Who) {
-    return { id: PEOPLE[who].id, first_name: PEOPLE[who].name };
+    return { id: this.people[who].id, first_name: this.people[who].name };
   }
 
   update(who: Who, message: Record<string, unknown>) {
     const id = ++this.updateId;
-    return { update_id: id, message: { message_id: id, from: this.from(who), chat: { id: PEOPLE[who].id, type: 'private' }, ...message } };
+    return { update_id: id, message: { message_id: id, from: this.from(who), chat: { id: this.people[who].id, type: 'private' }, ...message } };
   }
 
   /** Messages this person received while `action` ran. */
   private async received(who: Who, action: () => Promise<unknown>) {
     const start = this.sent.length;
     await action();
-    return this.sent.slice(start).filter((s) => s.chatId === PEOPLE[who].id);
+    return this.sent.slice(start).filter((s) => s.chatId === this.people[who].id);
   }
 
   say(who: Who, text: string, extra: Record<string, unknown> = {}) {
     return this.received(who, () => this.deliver(this.update(who, { text, ...extra })));
   }
 
-  photo(who: Who, uniqueId: string, caption?: string) {
-    return this.received(who, () => this.deliver(this.update(who, { caption, photo: [{ file_id: `file-${uniqueId}`, file_unique_id: uniqueId }] })));
+  photo(who: Who, uniqueId: string, caption?: string, extra: Record<string, unknown> = {}) {
+    return this.received(who, () => this.deliver(this.update(who, { caption, photo: [{ file_id: `file-${uniqueId}`, file_unique_id: uniqueId }], ...extra })));
+  }
+
+  voice(who: Who, heard: string, extra: Record<string, unknown> = {}) {
+    this.heard = heard;
+    const id = `voice-${this.updateId}`;
+    return this.received(who, () => this.deliver(this.update(who, { voice: { file_id: id, file_unique_id: id, mime_type: 'audio/ogg' }, ...extra })));
+  }
+
+  /** Anything with no text and no file the bot reads: a sticker, a video, a location. */
+  other(who: Who, message: Record<string, unknown>) {
+    return this.received(who, () => this.deliver(this.update(who, message)));
   }
 
   tap(who: Who, data: string) {
     const id = ++this.updateId;
     return this.received(who, () => this.deliver({
       update_id: id,
-      callback_query: { id: String(id), from: this.from(who), data, message: { message_id: 1, chat: { id: PEOPLE[who].id, type: 'private' } } },
+      callback_query: { id: String(id), from: this.from(who), data, message: { message_id: 1, chat: { id: this.people[who].id, type: 'private' } } },
     }));
   }
 
   inbox(who: Who) {
-    return this.sent.filter((s) => s.chatId === PEOPLE[who].id);
+    return this.sent.filter((s) => s.chatId === this.people[who].id);
   }
 
   /** Press a button the person can actually see (the newest message that has it). */

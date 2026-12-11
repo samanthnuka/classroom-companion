@@ -231,7 +231,7 @@ others were not.
 
 | Step | Model | Code |
 |---|---|---|
-| Teacher message | Intent, title, instructions, what was *said* about the deadline, names, which open task | Picks the class (only theirs), calculates the date, matches names to the roster, shows a draft to confirm |
+| Teacher message | Intent, title, instructions, what was *said* about the deadline, names, which open task | Picks the class (only theirs; each one when the teacher addresses both, as in "8A and 8B: …"), calculates the date, matches names to the roster, shows a draft to confirm |
 | Student message | One of ten intents, which task, a short note | Acts only at confidence 0.6 or more; otherwise offers buttons. Applies state rules |
 | Reminder | One line of wording with `{name}` | Decides who and when. Rejects wording with dates or times; falls back to a fixed line |
 | Morning briefing | A short introduction | Builds the list. Rejects an introduction that names someone not on it |
@@ -396,7 +396,8 @@ feed the Activity tab. Names and message text stay in the database and are not p
 - Targeting particular students needs a full or unique first name.
 - The Talk to list looks at current work only. It does not score a student's history of missed
   deadlines.
-- Teachers cannot attach files to a task, and one task goes to one class.
+- Teachers cannot attach files to a task.
+- "8A and 8B" makes one task per class; each is sent and changed separately.
 - A teacher with two subjects in one class gets the first subject on tasks made with the form.
 - Demo time jumps record reminders at the pretend time. Jump forwards in order, or reset.
 - Free tiers: 20 queued messages go per run and the rest follow a minute at a time. A busy day can
