@@ -218,12 +218,14 @@ describe('the whole pilot school in conversation', () => {
     await send('vikram', 'Forgets the due date');
     await say('kavita', 'Sets a task', '8B: lab report, submit day after', /Draft for 8B/);
     await send('kavita', 'Sets a task');
-    await say('farah', 'One task for both sections', '8A and 8B: learn the poem by Friday', /Draft for 8A[\s\S]*Draft for 8B/);
-    await tapOn('farah', 'One task for both sections', 'Draft for 8A', 'Send to students', /Assigned to 31/);
-    await tapOn('farah', 'One task for both sections', 'Draft for 8B', 'Send to students', /Assigned to 31/);
-    await say('pooja', 'One task for both sections', 'both sections: write the nibandh by Friday', /Draft for 8A[\s\S]*Draft for 8B/);
-    await tapOn('pooja', 'One task for both sections', 'Draft for 8A', 'Send to students', /Assigned to 31/);
-    await tapOn('pooja', 'One task for both sections', 'Draft for 8B', 'Send to students', /Assigned to 31/);
+    // The same homework for two sections is two tasks, each chosen and sent by itself.
+    for (const [who, words] of [['farah', '8A and 8B: learn the poem by Friday'], ['pooja', 'both sections: write the nibandh by Friday']] as const) {
+      for (const cls of ['8A', '8B']) {
+        await say(who, 'Same homework, one section at a time', words, /Each section gets its own task/);
+        await press(who, 'Same homework, one section at a time', cls, new RegExp(`Draft for ${cls}`));
+        await send(who, 'Same homework, one section at a time');
+      }
+    }
     for (let i = 0; i < 14; i++) await w.tick(); // 248 task messages, 20 a minute
 
     // ---- students -----------------------------------------------------------------
@@ -293,10 +295,6 @@ describe('the whole pilot school in conversation', () => {
     await say('farah', 'Picks the class', 'learn the poem by Friday', /Which class/);
     await press('farah', 'Picks the class', '8A', /Draft for 8A/);
     await press('farah', 'Picks the class', 'Discard', /Discarded/);
-    await say('farah', 'Picks both classes', 'learn the poem by Friday', /Which class/);
-    await press('farah', 'Picks both classes', 'Both', /Draft for 8A[\s\S]*Draft for 8B/);
-    await tapOn('farah', 'Picks both classes', 'Draft for 8A', 'Discard', /Discarded/);
-    await tapOn('farah', 'Picks both classes', 'Draft for 8B', 'Discard', /Discarded/);
     await say('farah', 'Asks about a class', 'how is 8B doing?', /Talk to|Nobody/);
     await say('pooja', 'Uses the commands', '/switch', /only have one role/);
     for (const [who] of TEACHERS) await say(who, 'Asks who is at risk', 'Who is at risk this week?', /Talk to:/);

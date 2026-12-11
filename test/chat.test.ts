@@ -24,18 +24,27 @@ describe('classes named together', () => {
     return { w, say };
   };
 
-  it('drafts one task for each class the teacher addresses', async () => {
+  it('never makes one task for two classes: it asks which one', async () => {
     const { w, say } = await twoSections();
-    const cards = await say('8A and B: learn the poem', '8A and B');
-    expect(text(cards)).toMatch(/Draft for 8A[\s\S]*Draft for 8B/);
-    expect(await w.rows('SELECT id FROM assignments')).toHaveLength(2);
+    for (const message of ['8A and B: learn the poem', 'both sections: learn the poem']) {
+      const [reply] = await say(message, '8A and 8B');
+      expect(reply.text).toContain('Each section gets its own task');
+      expect(reply.buttons.map((b) => b.text)).toEqual(['8A', '8B']);
+    }
+    const card = text(await w.press('farah', '8A'));
+    expect(card).toContain('Draft for 8A');
+    expect(card).not.toContain('Draft for 8B');
+    expect(await w.rows('SELECT id FROM assignments')).toHaveLength(1);
+    // A "Both" button left in an old chat does nothing.
+    expect(text(await w.tap('farah', 'cls:0'))).toContain('Each section gets its own task');
+    expect(await w.rows('SELECT id FROM assignments')).toHaveLength(1);
   });
 
   it('does not read a textbook exercise as two classes', async () => {
     const { w, say } = await twoSections();
     const reply = await say('Do exercise 8A and 8B from the book');
     expect(reply[0].text).toBe('Which class is this for?');
-    expect(reply[0].buttons.map((b) => b.text)).toEqual(['8A', '8B', 'Both']);
+    expect(reply[0].buttons.map((b) => b.text)).toEqual(['8A', '8B']);
     expect(await w.rows('SELECT id FROM assignments')).toHaveLength(0);
   });
 
@@ -61,8 +70,8 @@ describe('classes named together', () => {
   it('asks, rather than refuses, when the classes come at the end', async () => {
     const { w, say } = await twoSections();
     const reply = await say('learn the poem - 8A and 8B', '8A and 8B');
-    expect(reply[0].text).toBe('Which class is this for?');
-    expect(text(await w.press('farah', 'Both'))).toMatch(/Draft for 8A[\s\S]*Draft for 8B/);
+    expect(reply[0].text).toContain('Which class is this for?');
+    expect(reply[0].buttons.map((b) => b.text)).toEqual(['8A', '8B']);
   });
 });
 
@@ -182,7 +191,9 @@ describe('a question about one class', () => {
       await w.say('farah', `${cls}: read chapter 3 by tomorrow`);
       await w.press('farah', 'Send to students');
     }
-    expect(text(await w.say('farah', 'who has not replied?'))).toContain('62 not joined yet');
+    const all = text(await w.say('farah', 'who has not replied?'));
+    // Each section is listed by itself.
+    expect(all).toMatch(/━━ 8A ━━[\s\S]*31 not joined yet[\s\S]*━━ 8B ━━[\s\S]*31 not joined yet/);
     const one = text(await w.say('farah', 'who has not replied in 8-b?'));
     expect(one.startsWith('8B only')).toBe(true);
     expect(one).toContain('31 not joined yet');

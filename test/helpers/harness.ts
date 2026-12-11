@@ -81,6 +81,13 @@ export class World {
         this.sent.push({ chatId: body.chat_id, messageId, text: body.text, buttons });
         return Response.json({ ok: true, result: { message_id: messageId } });
       }
+      if (method === 'editMessageText') {
+        const old = this.sent.find((s) => s.chatId === body.chat_id && s.messageId === body.message_id);
+        if (!old) return Response.json({ ok: false, error_code: 400, description: 'Bad Request: message to edit not found' });
+        old.text = body.text;
+        old.buttons = (body.reply_markup?.inline_keyboard ?? []).flat().map((b: any) => ({ text: b.text, data: b.callback_data, url: b.web_app?.url }));
+        return Response.json({ ok: true, result: { message_id: old.messageId } });
+      }
       if (method === 'sendPhoto' || method === 'sendDocument' || method === 'sendVoice') {
         this.sent.push({ chatId: body.chat_id, messageId: ++this.messageId, text: `[${method} ${body.photo ?? body.document ?? body.voice}] ${body.caption}`, buttons: [] });
       }
@@ -162,11 +169,14 @@ export class World {
     return this.received(who, () => this.deliver(this.update(who, message)));
   }
 
-  tap(who: Who, data: string) {
+  tap(who: Who, data: string, messageId = 1) {
     const id = ++this.updateId;
+    // As Telegram does, send the buttons of the tapped message along with it.
+    const on = this.sent.find((s) => s.messageId === messageId);
+    const reply_markup = on && { inline_keyboard: [on.buttons.map((b) => ({ text: b.text, callback_data: b.data }))] };
     return this.received(who, () => this.deliver({
       update_id: id,
-      callback_query: { id: String(id), from: this.from(who), data, message: { message_id: 1, chat: { id: this.people[who].id, type: 'private' } } },
+      callback_query: { id: String(id), from: this.from(who), data, message: { message_id: messageId, reply_markup, chat: { id: this.people[who].id, type: 'private' } } },
     }));
   }
 
@@ -179,7 +189,7 @@ export class World {
     const message = [...this.inbox(who)].reverse().find((s) => s.buttons.some((b) => b.text.includes(label)));
     const button = message?.buttons.find((b) => b.text.includes(label));
     if (!button?.data) throw new Error(`${who} has no button "${label}". Last message: ${this.inbox(who).at(-1)?.text}`);
-    return this.tap(who, button.data);
+    return this.tap(who, button.data, message!.messageId);
   }
 
   async join(who: Who) {

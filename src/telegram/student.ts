@@ -4,6 +4,7 @@
 
 import { many, one } from '../lib/db';
 import { formatWhen } from '../lib/time';
+import { words } from '../lib/text';
 import { nowIso } from '../lib/db';
 import type { StudentProfile } from '../domain/access';
 import { OPEN_STATUSES, studentStatusText, type WorkStatus } from '../domain/status';
@@ -189,10 +190,6 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
   }
   return applyIntent(ctx, student, target, meant, read?.note ?? text.slice(0, 160), text, file, pending.key, !!asked, pages);
 }
-
-// Words that say nothing about which task is meant.
-const SMALL = new Set('a an and are at be by date do due for homework i in is it last my of on submit task the this to we what when work'.split(' '));
-const words = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((x) => x && !SMALL.has(x));
 
 /** The one open task whose name or subject the message uses: "when is the poem due?" */
 function byName(open: OpenWork[], message: string): OpenWork | undefined {

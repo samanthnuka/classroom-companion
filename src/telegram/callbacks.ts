@@ -87,8 +87,12 @@ export async function handleCallback(ctx: Ctx, data: string): Promise<unknown> {
       const deadline = { type: 'relative', days: [1, 2, 7].includes(id) ? id : 1 } as DeadlineSpec;
       return teacher.createFromIntent(ctx, { ...pending.intent, deadline }, pending.original, pending.key, pending.classId);
     }
+    case 'who': return teacher.pickStudent(ctx, id, Number(b));
+    case 'sec': return teacher.switchSection(ctx, id, Number(b));
     case 'cls': {
-      if (id !== 0 && !teaches(ctx.p, id)) return deny(ctx.db, ctx.p, `class ${id}`);
+      // An old "Both" button: every section gets its own task now.
+      if (!id) return say(ctx, 'Each section gets its own task. Send it again and choose one.');
+      if (!teaches(ctx.p, id)) return deny(ctx.db, ctx.p, `class ${id}`);
       const pending = await takeState(ctx, 'pick_class');
       if (!pending) return say(ctx, 'That was a while ago. Send the task again please.');
       return teacher.createFromIntent(ctx, pending.intent, pending.original, pending.key, id);

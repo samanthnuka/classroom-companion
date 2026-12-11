@@ -19,7 +19,7 @@ right time, and turns forty messages into one short list.
 | In the bot chat | In the Mini App |
 |---|---|
 | Teacher types or says a task, a change, a question | Today: who needs attention, what to review |
-| Draft card → **Send** | Tasks: every student's status, submissions, feedback history |
+| Draft card: tick students, or keep the whole class → **Send** | Tasks: every student's status, submissions, feedback history |
 | Student gets the task: **Got it / I'm stuck / I'll show it in class** | Student: to do, done, feedback |
 | Student replies in plain words, sends photos, files, voice | Coordinator: classes at a glance, add classes, people, quiet hours |
 | Reminders, alerts, feedback, morning briefing; swipe to reply on an alert | A task form that works with no language model |
@@ -160,6 +160,11 @@ refusal is logged as `access_denied`.
 - Siblings on one phone: `/switch`. Replying to a task, reminder or feedback message always acts on
   the child it was about. Text typed after a teacher taps *Give feedback* or *Reply* stays the
   teacher's, whatever `/switch` says.
+- One account holding several teachers (a one-phone demo) also gets *Only <teacher>* in `/switch`.
+  It then sees and changes that teacher's classes and subjects, nothing else.
+- **Sections never share a task.** The same homework for 8A and 8B is two tasks. A teacher of both is
+  asked which, can move the draft between the two before sending, and sees them listed apart. A
+  change that could apply to either asks which one.
 - Lost phone or wrong person: reset the link in the Mini App; the old link stops working.
 - The Mini App sends Telegram's signed `initData`; the server checks the HMAC and age (24 hours).
 
@@ -233,7 +238,7 @@ others were not.
 
 | Step | Model | Code |
 |---|---|---|
-| Teacher message | Intent, title, instructions, what was *said* about the deadline, names, which open task | Picks the class (only theirs; each one when the teacher addresses both, as in "8A and 8B: …", and says if a listed class is not theirs), calculates the date, matches names to the roster, shows a draft to confirm |
+| Teacher message | Intent, title, instructions, what was *said* about the deadline, names, which open task | Picks one section (only theirs; asks which when two are named, and says if a listed class is not theirs), calculates the date, matches names to the roster, shows a draft where the teacher can tick students |
 | Student message | One of eleven intents, which task, a short note | Acts only at confidence 0.6 or more; otherwise offers buttons. Applies state rules |
 | Reminder | One line of wording with `{name}` | Decides who and when. Rejects wording with dates or times; falls back to a fixed line |
 | Morning briefing | A short introduction | Builds the list. Rejects an introduction that names someone not on it |
@@ -395,11 +400,12 @@ feed the Activity tab. Names and message text stay in the database and are not p
 
 - "Seen" means the student tapped, replied or opened the app. Telegram gives bots no read receipts.
 - A direct reply that fails to send is not retried (the action is still saved).
-- Targeting particular students needs a full or unique first name.
+- Typing names into a task needs a full or unique first name. Ticking them on the draft does not.
+- A section of more than 80 students is narrowed in the app, not on the draft card.
 - The Talk to list looks at current work only. It does not score a student's history of missed
   deadlines.
 - Teachers cannot attach files to a task.
-- "8A and 8B" makes one task per class; each is sent and changed separately.
+- The same homework for two sections has to be asked for twice, once for each.
 - A change applies to everyone who has the task, not to named students (the card says so).
 - A teacher with two subjects in one class gets the first subject on tasks made with the form.
 - Demo time jumps record reminders at the pretend time. Jump forwards in order, or reset.

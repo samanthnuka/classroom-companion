@@ -50,6 +50,10 @@ export function sendMessage(env: Env, chatId: number, text: string, buttons?: Bu
   });
 }
 
+export function editMessage(env: Env, chatId: number, messageId: number, text: string, buttons?: Button[][]) {
+  return tg(env, 'editMessageText', { chat_id: chatId, message_id: messageId, text: clip(text), reply_markup: keyboard(buttons) });
+}
+
 const SEND_FILE = { photo: ['sendPhoto', 'photo'], document: ['sendDocument', 'document'], voice: ['sendVoice', 'voice'] } as const;
 
 /** Re-sends a file Telegram already holds, so a teacher can look at it without leaving the chat. */

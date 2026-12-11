@@ -87,7 +87,10 @@ api.get('/me', (c) => {
 // ================================ teacher ================================
 
 api.get('/teacher/today', async (c) => {
-  const p = c.get('p');
+  // `?class=` narrows the list to one section. A class that is not theirs matches nothing.
+  const all = c.get('p');
+  const only = Number(c.req.query('class'));
+  const p = only ? { ...all, teaching: all.teaching.filter((t) => t.classId === only) } : all;
   // The success measure for the morning list: which teachers open it, on which days.
   if (p.teaching.length) await record(c.env.DB, { type: 'triage_viewed', actorUserId: p.user.id, schoolId: p.teaching[0].schoolId, detail: 'app' });
   return c.json(await buildTriage(c.env.DB, p));

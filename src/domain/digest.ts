@@ -44,10 +44,26 @@ export function digestList(t: Triage): string {
   return lines.join('\n');
 }
 
+const NOTHING = 'No active assignments right now. Send me one to get started.';
+
+/** The briefing. With more than one section, each gets its own block: they are never mixed. */
 export async function composeDigest(env: Env, p: Principal, now: Date = new Date(), triage?: Triage): Promise<string> {
+  const ids = teachingClassIds(p);
+  if (ids.length < 2) return classDigest(env, p, now, triage);
+  const blocks: { name: string; text: string }[] = [];
+  for (const id of ids) {
+    const teaching = p.teaching.filter((t) => t.classId === id);
+    blocks.push({ name: teaching[0].className, text: await classDigest(env, { ...p, teaching }, now) });
+  }
+  if (blocks.every((b) => b.text === NOTHING)) return NOTHING;
+  return blocks.map((b) => `━━ ${b.name} ━━\n${b.text === NOTHING ? 'Nothing open.' : b.text}`).join('\n\n');
+}
+
+/** One section's briefing. */
+async function classDigest(env: Env, p: Principal, now: Date, triage?: Triage): Promise<string> {
   const classIds = teachingClassIds(p);
   const t = triage ?? (await buildTriage(env.DB, p, now));
-  if (!t.total) return 'No active assignments right now. Send me one to get started.';
+  if (!t.total) return NOTHING;
   const list = digestList(t);
   if (!t.needsYou.length) return list;
 

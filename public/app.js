@@ -154,7 +154,10 @@ function demoCard() {
 }
 
 VIEWS['teacher.today'] = async () => {
-  const t = await api('/teacher/today');
+  // A teacher of two sections sees one at a time.
+  const classes = state.me.teacher;
+  if (classes.length > 1 && !classes.some((c) => c.classId === state.todayClass)) state.todayClass = classes[0].classId;
+  const t = await api(classes.length > 1 ? `/teacher/today?class=${state.todayClass}` : '/teacher/today');
   fab();
   const person = (p) => h('div', { class: 'card' },
     h('div', { class: 'row' }, h('h3', null, p.name), chip(p.className)),
@@ -170,6 +173,8 @@ VIEWS['teacher.today'] = async () => {
   const { handedIn, stuck, asked } = t.recent;
   const recent = [handedIn && `${handedIn} handed in`, stuck && `${stuck} got stuck`, asked && `${asked} asked a question`].filter(Boolean);
   return [
+    classes.length > 1 ? h('div', { class: 'actions' }, classes.map((c) =>
+      button(c.className, () => { state.todayClass = c.classId; return show(); }, c.classId === state.todayClass ? '' : 'ghost'))) : null,
     h('div', { class: 'stats' },
       [[t.needsYou.length, 'to talk to'], [t.toReview.length, 'to review'], [t.onTrack, 'on track']]
         .map(([n, l]) => h('div', { class: 'stat card' }, h('b', null, n), h('span', null, l)))),

@@ -14,9 +14,9 @@ import { CONFIDENCE_FLOOR, interpretTeacher, type TeacherIntent } from '../llm/u
 import { transcribe } from '../llm/client';
 import { openApp } from '../messaging/render';
 import { inQuietHours } from '../lib/time';
-import { downloadFile, type Button } from './api';
+import { downloadFile, editMessage, type Button } from './api';
 import { clearState, peekState, say, setState, sourceKey, takeState, type Ctx, type Incoming } from './context';
-import { listNames } from '../lib/text';
+import { listNames, words } from '../lib/text';
 
 /** Always shown with the teacher's own class, never someone else's. */
 export const teacherExample = (className = '8B') => `“${className}: exercise 4.2 q1 to q8, bring it day after. Those who did the extra sheet can skip q8.”`;
@@ -114,11 +114,13 @@ export async function handleTeacher(ctx: Ctx, m: Incoming) {
     return createFromIntent(ctx, intent, original, sourceKey(ctx, m.messageId), forcedClass);
   }
 
-  const target = intent.assignment_number ? open[intent.assignment_number - 1] : open.length === 1 ? open[0] : undefined;
   if (!open.length) return say(ctx, 'There are no open tasks to change.');
+  const guess = intent.assignment_number ? open[intent.assignment_number - 1] : undefined;
+  const { target, choices } = taskMeant(ctx, original, open, guess);
   if (!target) {
+    if (!choices.length) return say(ctx, 'I could not find that task in that class. /today shows what is open.');
     await setState(ctx, 'pick_change', { intent });
-    return say(ctx, 'Which task do you mean?', open.slice(0, 8).map((a) => [{ text: `${a.class_name}: ${a.title}`.slice(0, 60), data: `chg:${a.id}` }]));
+    return say(ctx, 'Which task do you mean?', choices.slice(0, 8).map((a) => [{ text: `${a.class_name}: ${a.title}`.slice(0, 60), data: `chg:${a.id}` }]));
   }
   return proposeChange(ctx, intent, target.id);
 }
@@ -142,22 +144,21 @@ function classesListed(message: string): string[] {
   });
 }
 
-/** `classId` 0 is the "Both" button: every class this teacher has. */
+/** `classId` is the section the teacher tapped. A task is always for exactly one section. */
 export async function createFromIntent(ctx: Ctx, intent: TeacherIntent, original: string, key: string, classId?: number) {
   const classes = uniqueClasses(ctx);
   // Which classes are addressed is read from the teacher's own words, not from the model.
   const listed = classesListed(original);
   const mine = BOTH.test(original) ? classes : classes.filter((c) => listed.includes(classKey(c.className)));
   const notMine = listed.filter((key) => !classes.some((c) => classKey(c.className) === key));
-  const several = classId === 0 ? classes : classId || intent.student_names.length || mine.length < 2 ? [] : mine;
-  // With several classes the questions below are asked once, then each class gets its own card.
+  // Two sections never share a task, even for the same homework: ask which one.
+  const several = !classId && mine.length > 1;
   let grant = classId ? classes.find((c) => c.classId === classId)
-    : several.length > 1 ? several[0]
-    : notMine.length && mine.length === 1 ? mine[0] : undefined;
+    : !several && notMine.length && mine.length === 1 ? mine[0] : undefined;
 
   // "8A and 8B" somewhere we did not read it as an address: ask which, rather than refuse.
   const unclearList = !grant && classes.length > 1 && /\band\b|&|,|\+|\/|\bboth\b|\ball\b/i.test(intent.class_name ?? '');
-  if (!grant && intent.class_name && !unclearList) {
+  if (!grant && !several && intent.class_name && !unclearList) {
     grant = classes.find((c) => classKey(c.className) === classKey(intent.class_name!));
     if (!grant) {
       // The class was named but is not theirs: refuse, and keep a record of the attempt.
@@ -166,24 +167,23 @@ export async function createFromIntent(ctx: Ctx, intent: TeacherIntent, original
       return say(ctx, `You don’t teach ${intent.class_name}, so I can’t post there. Your class${classes.length > 1 ? 'es' : ''}: ${classes.map((c) => c.className).join(', ')}.`);
     }
   }
-  if (!grant && !unclearList) {
+  if (!grant && !several && !unclearList) {
     const bySubject = intent.subject ? ctx.p.teaching.filter((t) => t.subject?.toLowerCase() === intent.subject!.toLowerCase()) : [];
     if (classes.length === 1) grant = classes[0];
     else if (bySubject.length === 1) grant = bySubject[0];
   }
   if (!grant) {
     await setState(ctx, 'pick_class', { intent, original, key });
-    return say(ctx, 'Which class is this for?', [[
-      ...classes.map((c) => ({ text: c.className, data: `cls:${c.classId}` })),
-      { text: classes.length === 2 ? 'Both' : 'All of them', data: 'cls:0' },
-    ]]);
+    const choice = several ? mine : classes;
+    const why = several || unclearList ? 'Each section gets its own task, so choose one. Send it again for the other.\n\n' : '';
+    return say(ctx, `${why}Which class is this for?`, [choice.map((c) => ({ text: c.className, data: `cls:${c.classId}` }))]);
   }
 
   if (!intent.title && !intent.instructions) return say(ctx, `What should they do? For example: ${teacherExample(grant.className)}`);
 
   const due = resolveDeadline(intent.deadline as DeadlineSpec | null, ctx.now, grant.timezone);
   if (!due.ok) {
-    await setState(ctx, 'need_due', { intent, original, key, classId: several.length > 1 ? classId : grant.classId });
+    await setState(ctx, 'need_due', { intent, original, key, classId: grant.classId });
     const why = due.reason === 'past' ? 'That time has already passed.' : due.reason === 'too_far' ? 'That date is very far away.' : '';
     return say(ctx, `${why} When is it due? Tap one, or type it (e.g. “Monday 6pm”).`.trim(), [
       [{ text: 'Tomorrow', data: 'due:1' }, { text: 'In 2 days', data: 'due:2' }, { text: 'In a week', data: 'due:7' }],
@@ -194,9 +194,7 @@ export async function createFromIntent(ctx: Ctx, intent: TeacherIntent, original
   // "Only for Aarav and Diya": names are matched to the roster by code, never guessed.
   let targetIds: number[] | null = null;
   if (intent.student_names.length) {
-    const roster = await many<{ id: number; name: string }>(
-      ctx.db, `SELECT s.id, s.name FROM students s JOIN enrolments e ON e.student_id = s.id AND e.active = 1 WHERE e.class_id = ?`, grant.classId,
-    );
+    const roster = await classRoster(ctx, grant.classId);
     const ids: number[] = [];
     const unknown: string[] = [];
     for (const wanted of intent.student_names) {
@@ -209,39 +207,58 @@ export async function createFromIntent(ctx: Ctx, intent: TeacherIntent, original
     targetIds = ids;
   }
 
-  let warning = notMine.length ? `⚠️ You don’t teach ${notMine.join(' or ')}, so there is no draft for it.` : undefined;
-  for (const g of several.length > 1 ? several : [grant]) {
-    // A task is filed under a subject this teacher actually teaches there, whatever the model guessed.
-    const theirs = ctx.p.teaching.filter((t) => t.classId === g.classId && t.subject).map((t) => t.subject!);
-    const subject = theirs.find((s) => s.toLowerCase() === intent.subject?.toLowerCase()) ?? theirs[0] ?? intent.subject ?? null;
-    const { assignment } = await createDraft(ctx.db, {
-      schoolId: g.schoolId,
-      classId: g.classId,
-      teacherId: ctx.p.user.id,
-      subject,
-      title: intent.title ?? intent.instructions!.slice(0, 60),
-      instructions: intent.instructions ?? intent.title!,
-      dueAt: due.dueAt.toISOString(),
-      targetIds,
-      sourceKey: several.length > 1 ? `${key}:${g.classId}` : key,
-    });
-    await showDraft(ctx, assignment.id, !!intent.deadline?.said_next, warning);
-    warning = undefined; // said once
-  }
+  const warning = notMine.length ? `⚠️ You don’t teach ${notMine.join(' or ')}, so there is no draft for it.` : undefined;
+  // A task is filed under a subject this teacher actually teaches there, whatever the model guessed.
+  const theirs = ctx.p.teaching.filter((t) => t.classId === grant.classId && t.subject).map((t) => t.subject!);
+  const subject = theirs.find((s) => s.toLowerCase() === intent.subject?.toLowerCase()) ?? theirs[0] ?? intent.subject ?? null;
+  const { assignment } = await createDraft(ctx.db, {
+    schoolId: grant.schoolId,
+    classId: grant.classId,
+    teacherId: ctx.p.user.id,
+    subject,
+    title: intent.title ?? intent.instructions!.slice(0, 60),
+    instructions: intent.instructions ?? intent.title!,
+    dueAt: due.dueAt.toISOString(),
+    targetIds,
+    sourceKey: key,
+  });
+  return showDraft(ctx, assignment.id, !!intent.deadline?.said_next, warning);
 }
 
-export async function showDraft(ctx: Ctx, assignmentId: number, saidNext = false, warning?: string) {
+const classRoster = (ctx: Ctx, classId: number) => many<{ id: number; name: string; user_id: number | null }>(
+  ctx.db, `SELECT s.id, s.name, s.user_id FROM students s JOIN enrolments e ON e.student_id = s.id AND e.active = 1 WHERE e.class_id = ? ORDER BY s.name`, classId,
+);
+
+/** Telegram allows 100 buttons on a message; a bigger class is picked in the app. */
+const MOST_NAMES = 80;
+
+/** First names, with an initial or the full name only where two students share one. */
+function buttonNames(roster: { name: string }[]): string[] {
+  const first = roster.map((r) => r.name.split(' ')[0]);
+  const shared = (list: string[], v: string) => list.indexOf(v) !== list.lastIndexOf(v);
+  const initial = roster.map((r, i) => (shared(first, first[i]) ? `${first[i]} ${r.name.split(' ')[1]?.[0] ?? ''}` : first[i]));
+  return roster.map((r, i) => (shared(initial, initial[i]) ? r.name : initial[i]));
+}
+
+/** The sections where this teacher takes the draft's subject: the only places it can be moved to. */
+function sections(ctx: Ctx, a: { subject: string | null }): TeachingGrant[] {
+  const seen = new Map<number, TeachingGrant>();
+  for (const t of ctx.p.teaching) if ((t.subject ?? '').toLowerCase() === (a.subject ?? '').toLowerCase()) seen.set(t.classId, t);
+  return [...seen.values()].sort((x, y) => x.className.localeCompare(y.className));
+}
+
+/** The draft and who it is for. `redraw` updates the card in place after a tap on it. */
+export async function showDraft(ctx: Ctx, assignmentId: number, saidNext = false, warning?: string, redraw = false) {
   const a = await getAssignment(ctx.db, assignmentId);
   if (!a || a.status !== 'draft') return say(ctx, 'That draft is no longer open.');
   const grant = ctx.p.teaching.find((t) => t.classId === a.class_id)!;
   const tz = grant.timezone;
   const targets: number[] = a.target_ids ? JSON.parse(a.target_ids) : [];
-  const roster = await many<{ id: number; name: string; user_id: number | null }>(
-    ctx.db, `SELECT s.id, s.name, s.user_id FROM students s JOIN enrolments e ON e.student_id = s.id AND e.active = 1 WHERE e.class_id = ?`, a.class_id,
-  );
-  const who = targets.length ? roster.filter((r) => targets.includes(r.id)) : roster;
-  const notJoined = who.filter((r) => r.user_id == null).length;
+  const roster = await classRoster(ctx, a.class_id);
+  const picked = roster.filter((r) => targets.includes(r.id));
+  const notJoined = (picked.length ? picked : roster).filter((r) => r.user_id == null).length;
   const clash = await sameDayWorkload(ctx.db, a.class_id, a.due_at, tz, a.id);
+  const choosable = roster.length > 1 && roster.length <= MOST_NAMES;
 
   const lines = [
     `📝 Draft for ${grant.className}${a.subject ? ` · ${a.subject}` : ''}`,
@@ -250,18 +267,81 @@ export async function showDraft(ctx: Ctx, assignmentId: number, saidNext = false
     a.instructions,
     '',
     `⏰ Due ${formatWhen(a.due_at, tz)}`,
-    `👥 ${targets.length ? listNames(who.map((r) => r.name), 8) : `Whole class (${who.length})`}${notJoined ? ` — ${notJoined} not joined yet` : ''}`,
+    `👥 ${picked.length ? listNames(picked.map((r) => r.name), 8) : `Whole class (${roster.length})`}${notJoined ? ` — ${notJoined} not joined yet` : ''}`,
   ];
   if (clash.length) {
     lines.push(`⚠️ ${grant.className} already has ${clash.length} other task${clash.length > 1 ? 's' : ''} due that day: ${clash.map((c) => `${c.title}${c.teacher ? ` (${c.teacher})` : ''}`).join(', ')}`);
   }
   if (warning) lines.push(warning);
+  if (choosable) lines.push('', picked.length ? 'Tap a name to add or remove it.' : 'For only some students, tap their names below.');
+
+  const buttons: Button[][] = [];
+  const tabs = sections(ctx, a);
+  if (tabs.length > 1) buttons.push(tabs.map((t) => ({ text: `${t.classId === a.class_id ? '● ' : ''}${t.className}`, data: `sec:${a.id}:${t.classId}` })));
+  buttons.push([{ text: `✅ Send to students (${picked.length ? `${picked.length} picked` : `all ${roster.length}`})`, data: `pub:${a.id}` }]);
   const edit = appUrl(ctx, `assignment=${a.id}`);
-  const buttons: Button[][] = [
-    [{ text: '✅ Send to students', data: `pub:${a.id}` }, { text: '✖ Discard', data: `disc:${a.id}` }],
-    [{ text: '📅 +1 day', data: `plus:${a.id}:1` }, ...(saidNext ? [{ text: '📅 I meant a week later', data: `plus:${a.id}:7` }] : []), ...(edit ? [{ text: '✏️ Edit', webApp: edit }] : [])],
-  ];
-  return say(ctx, lines.join('\n'), buttons);
+  buttons.push([
+    { text: '📅 +1 day', data: `plus:${a.id}:1` },
+    ...(saidNext ? [{ text: '📅 I meant a week later', data: `plus:${a.id}:7` }] : []),
+    ...(edit ? [{ text: '✏️ Edit', webApp: edit }] : []),
+    { text: '✖ Discard', data: `disc:${a.id}` },
+  ]);
+  if (picked.length) buttons.push([{ text: '👥 Whole class instead', data: `who:${a.id}:0` }]);
+  if (choosable) {
+    const names = buttonNames(roster);
+    const chips = roster.map((r, i) => ({ text: `${targets.includes(r.id) ? '✓ ' : ''}${names[i]}`, data: `who:${a.id}:${r.id}` }));
+    for (let i = 0; i < chips.length; i += 3) buttons.push(chips.slice(i, i + 3));
+  }
+  const text = lines.join('\n');
+  if (redraw && ctx.tapped) {
+    try {
+      return await editMessage(ctx.env, ctx.chatId, ctx.tapped, text, buttons);
+    } catch {
+      // The old card could not be changed: send a fresh one instead.
+    }
+  }
+  return say(ctx, text, buttons);
+}
+
+async function openDraft(ctx: Ctx, assignmentId: number) {
+  await requireTeacherAssignment(ctx.db, ctx.p, assignmentId);
+  const a = (await getAssignment(ctx.db, assignmentId))!;
+  return a.status === 'draft' ? a : null;
+}
+
+/** Ticks or unticks one student on a draft; 0 goes back to the whole class. */
+export async function pickStudent(ctx: Ctx, assignmentId: number, studentId: number) {
+  const a = await openDraft(ctx, assignmentId);
+  if (!a) return say(ctx, 'That one is already sent.');
+  if (!studentId) {
+    await run(ctx.db, `UPDATE assignments SET target_ids = NULL WHERE id = ? AND status = 'draft'`, a.id);
+  } else {
+    // Only a student of this section can be on its list.
+    const inClass = await one(ctx.db, `SELECT 1 AS x FROM enrolments WHERE class_id = ? AND student_id = ? AND active = 1`, a.class_id, studentId);
+    if (!inClass) return deny(ctx.db, ctx.p, `student ${studentId} for class ${a.class_id}`);
+    // One statement, so two quick taps cannot overwrite each other.
+    await run(
+      ctx.db,
+      `UPDATE assignments SET target_ids = CASE
+          WHEN EXISTS (SELECT 1 FROM json_each(COALESCE(target_ids, '[]')) WHERE value = ?1)
+            THEN (SELECT NULLIF(json_group_array(value), '[]') FROM json_each(target_ids) WHERE value <> ?1)
+          ELSE json_insert(COALESCE(target_ids, '[]'), '$[#]', ?1) END
+        WHERE id = ?2 AND status = 'draft'`,
+      studentId, a.id,
+    );
+  }
+  return showDraft(ctx, a.id, false, undefined, true);
+}
+
+/** Moves a draft to the teacher's other section. It stays one task for one section. */
+export async function switchSection(ctx: Ctx, assignmentId: number, classId: number) {
+  const a = await openDraft(ctx, assignmentId);
+  if (!a) return say(ctx, 'That one is already sent.');
+  const to = sections(ctx, a).find((t) => t.classId === classId);
+  if (!to) return deny(ctx.db, ctx.p, `class ${classId}`);
+  if (to.classId === a.class_id) return;
+  await run(ctx.db, `UPDATE assignments SET class_id = ?, target_ids = NULL WHERE id = ? AND status = 'draft'`, to.classId, a.id);
+  return showDraft(ctx, a.id, false, undefined, true);
 }
 
 export async function moveDraft(ctx: Ctx, assignmentId: number, days: number) {
@@ -373,13 +453,41 @@ export async function feedbackDecision(ctx: Ctx, decision: 'completed' | 'needs_
   return say(ctx, replies[r]);
 }
 
-/** "How is 8B doing?" is answered for 8B. The class is read from the teacher's own words. */
-async function askedAbout(ctx: Ctx, message: string, className: string | null) {
-  const classes = uniqueClasses(ctx);
-  const named = classes.filter((c) => {
+/** The teacher's classes that a message names: "how is 8B doing?" */
+function classesSaid(ctx: Ctx, message: string): TeachingGrant[] {
+  return uniqueClasses(ctx).filter((c) => {
     const [, grade, section] = /^(\d+)([A-Z])$/.exec(classKey(c.className)) ?? [];
     return !!grade && new RegExp(String.raw`\b${grade}\s?-?\s?${section}\b(?!\.?m)`, 'i').test(message);
   });
+}
+
+/**
+ * Which task a change or cancellation is for. Two sections often have the same homework, so
+ * the teacher is asked unless the words settle on one section: the model's guess never
+ * carries a change from 8A over to 8B.
+ */
+function taskMeant<T extends { class_name: string; title: string }>(ctx: Ctx, message: string, open: T[], guess: T | undefined) {
+  const said = new Set(words(message));
+  const score = (a: T) => {
+    const hits = words(a.title).filter((w) => said.has(w));
+    // A bare number only breaks a tie: "extend by 4 days" is not about "Lesson 4".
+    return hits.some((w) => !/^\d+$/.test(w)) ? hits.length : 0;
+  };
+  const mentioned = open.filter((a) => score(a) > 0);
+  const classes = classesSaid(ctx, message).map((c) => c.className);
+  let choices = mentioned.length ? mentioned : open;
+  if (classes.length === 1) choices = choices.filter((a) => a.class_name === classes[0]);
+  if (new Set(choices.map((a) => a.class_name)).size > 1) return { target: undefined, choices };
+  const best = Math.max(0, ...choices.map(score));
+  const top = choices.filter((a) => score(a) === best);
+  const target = top.length === 1 ? top[0] : guess && top.includes(guess) ? guess : undefined;
+  return { target, choices: top };
+}
+
+/** "How is 8B doing?" is answered for 8B. The class is read from the teacher's own words. */
+async function askedAbout(ctx: Ctx, message: string, className: string | null) {
+  const classes = uniqueClasses(ctx);
+  const named = classesSaid(ctx, message);
   if (named.length === 1 && classes.length > 1) return briefing(ctx, named[0]);
   const key = className ? classKey(className) : '';
   if (!named.length && key && !ctx.p.coordinatorOf.length && !classes.some((c) => classKey(c.className) === key)) {
