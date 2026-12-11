@@ -279,7 +279,7 @@ describe('the whole pilot school in conversation', () => {
     await press('kavita', 'Discards, delays and cancels', 'Yes, cancel it', /Cancelled/);
     const late = roster.map((r) => r.name).find((name) => w.inbox(name).some((m) => m.text.includes('Cell worksheet') && m.buttons.some((b) => b.text === 'Got it ✅')))!;
     await tapOn(late, 'Taps a button on cancelled work', 'Cell worksheet', 'Got it', /already submitted or closed/);
-    await say('kavita', 'Says thanks', 'thanks', /Tell me things like/);
+    await say('kavita', 'Says thanks', 'thanks', /\/today shows/);
     await say('kavita', 'Says thanks', '/new', /Tell me things like/);
     await say('anita', 'Names two students', 'only Aarav and Diya: redo question 5 by tomorrow', /Aarav Sharma, Diya Reddy/);
     await send('anita', 'Names two students');

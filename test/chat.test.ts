@@ -49,6 +49,15 @@ describe('classes named together', () => {
     expect(card.text).toContain('You don’t teach 8A, so there is no draft for it.');
   });
 
+  it('answers a bare thanks briefly, without the model', async () => {
+    const w = await new World().setup();
+    await w.join('anita');
+    for (const word of ['thanks', 'Thank you mam', 'ok', '👍']) {
+      expect(text(await w.say('anita', word))).toBe('👍 /today shows who to talk to.');
+    }
+    expect(w.modelCalls).toHaveLength(0);
+  });
+
   it('asks, rather than refuses, when the classes come at the end', async () => {
     const { w, say } = await twoSections();
     const reply = await say('learn the poem - 8A and 8B', '8A and 8B');

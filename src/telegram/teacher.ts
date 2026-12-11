@@ -43,6 +43,8 @@ async function openAssignments(ctx: Ctx) {
   );
 }
 
+const COURTESY = /^(thanks?( you)?|thx|ok(ay)?|noted|great|good|super|nice|👍|🙏)( (sir|mam|ma'?am|ji))?[\s.!👍🙏]*$/i;
+
 export async function handleTeacher(ctx: Ctx, m: Incoming) {
   // A coordinator who teaches nothing has one thing to ask in chat: how the classes are doing.
   if (!ctx.p.teaching.length && ctx.p.coordinatorOf.length) return schoolBriefing(ctx);
@@ -72,6 +74,9 @@ export async function handleTeacher(ctx: Ctx, m: Incoming) {
     await sendTeacherNote(ctx.db, (await getWork(ctx.db, scope.id))!, text, ctx.p.user.id, sourceKey(ctx, m.messageId));
     return say(ctx, `Sent to the student.${await quietNote(ctx)}`);
   }
+  // A bare "thanks" or "ok" needs no model and no list of examples.
+  if (state?.state !== 'need_due' && COURTESY.test(text)) return say(ctx, '👍 /today shows who to talk to.');
+
   let original = text;
   let forcedClass: number | undefined;
   if (state?.state === 'need_due') {
