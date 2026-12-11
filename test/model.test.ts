@@ -73,6 +73,16 @@ describe('bad model output', () => {
     expect(w.inbox('aarav').at(-1)!.text).toContain('Aarav, just checking you saw this');
   });
 
+  it('never lets the model tell a student who has not replied that they are stuck', async () => {
+    // Seen on the live bot: the silent student was sent "I see you're stuck".
+    const w = await classroom();
+    w.model = (system, user) => (system.startsWith('Write one short') ? { text: "Hey {name}, I see you're stuck. Your teacher knows you're trying!" } : fakeModel(system, user));
+    vi.setSystemTime(new Date('2026-12-14T16:00:00+05:30'));
+    await w.tick();
+    expect(w.inbox('aarav').at(-1)!.text).toContain('Aarav, just checking you saw this');
+    expect(w.modelCalls.find((c) => c.system.startsWith('Write one short'))!.user).toContain('has not replied at all');
+  });
+
   it('drops a summary that names a student who is not in the facts', async () => {
     const w = await classroom();
     await w.join('diya');

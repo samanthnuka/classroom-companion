@@ -159,17 +159,30 @@ export const REMINDER_FALLBACK: Record<ReminderWording, string> = {
 };
 
 const DATEISH = /\d{1,2}[:.]\d{2}|\b(today|tonight|tomorrow|yesterday|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|\b\d+\s*(am|pm|hours?|days?)\b/i;
+// Only a student who said they are stuck may be told so.
+const SAYS_STUCK = /\b(stuck|blocked|confus\w*)\b|knows you(['’]re| are)\b/i;
+
+/** What each situation means. Sent as words: with only a label, the model told a silent student "I see you're stuck". */
+const SITUATION: Record<ReminderWording, string> = {
+  silent: 'The student has not replied at all since getting the task. Ask them to tap a button so their teacher knows they saw it.',
+  due_soon: 'The student has already replied and the task is due soon. Ask how it is going.',
+  overdue: 'The due time has passed. Ask them to send what they have, or say what stopped them.',
+  blocked: 'The student said they are stuck. Say their teacher knows and invite them to say which part is confusing. Do not push them to submit.',
+  revision: 'The teacher asked for a small redo. Ask them to send it when ready.',
+};
 
 /** The model words the nudge once per assignment; code adds the name and the due date. */
 export async function writeReminder(env: Env, kind: ReminderWording, subject: string | null, title: string): Promise<string> {
   const res = await askJson(env, {
     purpose: 'reminder_wording',
-    system: `Write one short, kind reminder (at most 25 words) from a homework bot to a 13-14 year old student. Use the placeholder {name} exactly once. Do not mention any day, date or time. No guilt or threats, at most one emoji. For "blocked", encourage them and say the teacher knows; do not push them to submit. Reply as JSON: {"text": "..."}`,
-    user: `Situation: ${kind}\nTask: ${subject ?? ''} ${title}`,
+    system: `Write one short, kind reminder (at most 25 words) from a homework bot to a 13-14 year old student. Use the placeholder {name} exactly once. Say nothing about the student beyond the situation given. Do not mention any day, date or time. No guilt or threats, at most one emoji. Reply as JSON: {"text": "..."}`,
+    user: `Situation: ${kind}. ${SITUATION[kind]}\nTask: ${subject ?? ''} ${title}`,
     schema: z.object({
       text: z.string().trim().min(10).max(220)
         .refine((t) => t.split('{name}').length === 2, 'must contain {name} exactly once')
-        .refine((t) => !DATEISH.test(t), 'must not mention dates or times'),
+        .refine((t) => !DATEISH.test(t), 'must not mention dates or times')
+        .refine((t) => !/\bblocked\b/i.test(t), 'say "stuck", never "blocked"')
+        .refine((t) => kind === 'blocked' || !SAYS_STUCK.test(t), 'must not say the student is stuck'),
     }),
   });
   return res.ok ? res.data.text : REMINDER_FALLBACK[kind];
