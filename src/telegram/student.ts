@@ -12,6 +12,7 @@ import { CONFIDENCE_FLOOR, interpretStudent, type StudentIntent } from '../llm/u
 import { transcribe } from '../llm/client';
 import { studentButtons, openApp } from '../messaging/render';
 import { downloadFile, type Button } from './api';
+import { asksForList } from './phrases';
 import { clearState, peekState, say, setState, sourceKey, takeState, type Ctx, type Incoming, type IncomingFile } from './context';
 
 export interface OpenWork {
@@ -125,6 +126,7 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
     text = heard;
   }
   if (!text) return say(ctx, 'Send me a message, photo, file or voice note about your homework.');
+  if (asksForList(text)) return studentToday(ctx, student);
 
   const res = await readMessage(ctx, student, open, text);
   const read = res.ok ? res.data : null;

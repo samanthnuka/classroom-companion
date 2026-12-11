@@ -172,6 +172,23 @@ describe('after some or all of the work is handed in', () => {
   });
 });
 
+describe('messages the live model reads wrongly', () => {
+  it('lists the work when asked what is pending, with one task or two', async () => {
+    const w = await new World().setup();
+    await w.join('anita');
+    await w.join('aarav');
+    await w.say('anita', '8B maths: do exercise 4.2 q1 to q8, bring it day after.');
+    await w.press('anita', 'Send to students');
+    // What the live model did with one open task: a question for the teacher.
+    w.model = () => ({ intent: 'question', item: 1, note: 'asks for list of homework tasks', confidence: 0.9 });
+    for (const ask of ['what is my homework?', 'what is pending?']) {
+      expect(text(await w.say('aarav', ask))).toContain('Aarav, your work:');
+    }
+    expect(await w.rows('SELECT id FROM work WHERE flag IS NOT NULL')).toHaveLength(0);
+    expect(w.modelCalls.filter((c) => c.system.startsWith('You classify'))).toHaveLength(0);
+  });
+});
+
 describe('a teacher who also coordinates', () => {
   it('gets who to talk to and how each class is doing from one /today', async () => {
     const w = await new World().setup();
