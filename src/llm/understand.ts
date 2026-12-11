@@ -270,20 +270,26 @@ export async function writeReminder(env: Env, kind: ReminderWording, subject: st
   return res.ok ? res.data.text : REMINDER_FALLBACK[kind];
 }
 
-/** Two sentences over facts computed by code. Rejected if it names a student who is not in the facts. */
+const names = (name: string) => new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+
+/**
+ * Two sentences over facts computed by code. Rejected if it names a student who is not in the
+ * facts, leaves out the most urgent one, or (seen on the live model) tells the teacher to go and
+ * talk to "the teacher".
+ */
 export async function writeDigestSummary(
   env: Env,
   input: { facts: string; namesInFacts: string[]; otherNames: string[]; actorUserId: number; schoolId?: number },
 ): Promise<string | null> {
   const res = await askJson(env, {
     purpose: 'digest_summary',
-    system: `You brief a busy school teacher. Using only the facts given, say in at most 50 words who to talk to first and why. Do not add names, numbers or advice that are not in the facts. Reply as JSON: {"summary": "..."}`,
+    system: `You brief a busy school teacher about their own students. The facts list students, most urgent first, one per line. In at most 50 words, say which students the teacher should talk to first and why, naming the student on the first line first. The reader is the teacher: never tell them to talk to a teacher. Do not add names, numbers or advice that are not in the facts. Reply as JSON: {"summary": "..."}`,
     user: input.facts,
     schema: z.object({
-      summary: z.string().trim().min(10).max(450).refine(
-        (s) => !input.otherNames.some((n) => !input.namesInFacts.includes(n) && new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(s)),
-        'mentions a student who is not in the facts',
-      ),
+      summary: z.string().trim().min(10).max(450)
+        .refine((s) => names(input.namesInFacts[0]).test(s), 'must name the student on the first line')
+        .refine((s) => !/\b(talk|speak)\s+(to|with)\s+(the|your|their)\s+teacher\b/i.test(s), 'the reader is the teacher')
+        .refine((s) => !input.otherNames.some((n) => !input.namesInFacts.includes(n) && names(n).test(s)), 'mentions a student who is not in the facts'),
     }),
     actorUserId: input.actorUserId,
     schoolId: input.schoolId,

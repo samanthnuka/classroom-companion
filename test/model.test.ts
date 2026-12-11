@@ -93,6 +93,19 @@ describe('bad model output', () => {
     expect(reply[0].text).not.toContain('parents');
   });
 
+  it('keeps a summary that opens the right conversation, and drops one that does not', async () => {
+    const w = await classroom();
+    await w.say('aarav', 'stuck, not understanding');
+    const heard = async (summary: string) => {
+      w.model = (system, user) => (system.startsWith('You brief') ? { summary } : fakeModel(system, user));
+      return (await w.say('anita', '/today'))[0].text;
+    };
+    expect(await heard('Talk to Aarav first: he is stuck on the exercise.')).toMatch(/^Talk to Aarav first/);
+    // Seen on the live bot: the reader is the teacher.
+    expect(await heard('Talk to the teacher first, because Aarav is confused about the pages.')).toMatch(/^Talk to:/);
+    expect(await heard('Someone is confused about which pages to read.')).toMatch(/^Talk to:/);
+  });
+
   it('never gives the model another class or a student roster for a student message', async () => {
     const w = await classroom();
     await w.join('kabir');

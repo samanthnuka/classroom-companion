@@ -59,6 +59,6 @@ export function fakeModel(system: string, user: string): unknown {
   if (system.startsWith('You turn one Telegram message from a school teacher')) return teacher(between(user));
   if (system.startsWith('You classify one message')) return student(between(user));
   if (system.startsWith('Write one short, kind reminder')) return { text: reminders[/Situation: (\w+)/.exec(user)?.[1] ?? 'silent'] };
-  if (system.startsWith('You brief a busy school teacher')) return { summary: 'Start with the first name on the list below.' };
+  if (system.startsWith('You brief a busy school teacher')) return { summary: `Start with ${user.split(/[ :]/)[0]}, the first name on the list below.` };
   throw new Error('fake model: unknown prompt');
 }
