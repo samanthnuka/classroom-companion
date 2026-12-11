@@ -38,10 +38,16 @@ function toast(msg) {
   toastTimer = setTimeout(() => el.classList.remove('show'), 3500);
 }
 
+/** Sign-in, and which teacher is on screen ("*" is all of them). The server only ever narrows by it. */
+const authHeaders = () => ({
+  authorization: `tma ${tg?.initData ?? ''}`,
+  ...(state.hat ? { 'x-teacher': encodeURIComponent(state.hat.startsWith('teacher:') ? state.hat.slice(8) : '*') } : {}),
+});
+
 async function api(path, { method = 'GET', body } = {}) {
   const res = await fetch(`/api${path}`, {
     method,
-    headers: { authorization: `tma ${tg?.initData ?? ''}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+    headers: { ...authHeaders(), ...(body ? { 'content-type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
@@ -82,9 +88,16 @@ function eventDetail(e) {
 }
 
 // ----------------------------------------------------------------- shell ---
+/** "Farah Khan (English · 8A + 8B)" */
+const teacherLabel = (t) => `${t.name} (${[t.subjects, t.classes.map((c) => c.className).join(' + ')].filter(Boolean).join(' · ')})`;
+
 function hats(me) {
+  const teachers = me.teachers ?? [];
   return [
-    ...(me.teacher.length ? [{ key: 'teacher', label: 'Teacher' }] : []),
+    // An account that holds several teachers lists each one, and "all of them" for the whole picture.
+    ...(teachers.length > 1
+      ? [{ key: 'teacher:*', label: 'Teacher: all of them' }, ...teachers.map((t) => ({ key: `teacher:${t.name}`, label: `Teacher: ${teacherLabel(t)}` }))]
+      : teachers.length ? [{ key: 'teacher:*', label: 'Teacher' }] : []),
     ...me.coordinator.map((c) => ({ key: `coordinator:${c.schoolId}`, label: `Coordinator · ${c.schoolName}` })),
     ...me.students.map((s) => ({ key: `student:${s.studentId}`, label: `${s.name} (student)` })),
   ];
@@ -98,16 +111,26 @@ const TABS = {
 const role = () => state.hat.split(':')[0];
 const hatId = () => Number(state.hat.split(':')[1]);
 
+/** The teacher on screen, or null for all of them. */
+const shownTeacher = () => (role() === 'teacher' && state.hat !== 'teacher:*' ? state.me.teachers.find((t) => t.name === state.hat.slice(8)) ?? null : null);
+/** Their classes: one teacher's, or every class on the account. */
+const myClasses = () => shownTeacher()?.classes ?? state.me.teacher;
+/** One phone holding several teachers: a task needs one of them chosen, because the subject is theirs. */
+const needsTeacher = () => role() === 'teacher' && state.hat === 'teacher:*' && (state.me.teachers?.length ?? 0) > 1;
+
 function chrome() {
   const me = state.me;
   const list = hats(me);
   const subtitle = {
-    teacher: me.teacher.map((t) => `${t.className}${t.subject ? ` ${t.subject}` : ''}`).join(' · '),
+    teacher: shownTeacher() ? `${shownTeacher().name} · ${[shownTeacher().subjects, shownTeacher().classes.map((c) => c.className).join(' + ')].filter(Boolean).join(' · ')}`
+      : me.teacher.map((t) => `${t.className}${t.subject ? ` ${t.subject}` : ''}`).join(' · '),
     student: me.students.find((s) => s.studentId === hatId())?.className ?? '',
     coordinator: 'School overview',
   }[role()];
+  const option = (x) => h('option', { value: x.key, selected: x.key === state.hat }, x.label);
+  const group = (label, kind) => { const own = list.filter((x) => x.key.startsWith(kind)); return own.length ? h('optgroup', { label }, own.map(option)) : null; };
   const switcher = h('select', { 'aria-label': 'Role', onchange: (e) => { state.hat = e.target.value; state.tab = TABS[role()][0][0]; state.detail = null; show(); } },
-    list.map((x) => h('option', { value: x.key, selected: x.key === state.hat }, x.label)));
+    group('Teachers', 'teacher:'), group('Coordinator', 'coordinator:'), group('Students', 'student:'));
   // h() skips null children; replaceChildren() would print the word "null".
   $('header').replaceChildren(h('div', null, h('h1', null, 'Classroom Companion'), h('div', { class: 'sub' }, subtitle)), ...(list.length > 1 ? [switcher] : []));
   $('tabs').replaceChildren(...TABS[role()].map(([key, label]) =>
@@ -132,6 +155,7 @@ tg?.BackButton?.onClick?.(() => { state.detail = null; show(); });
 const backLink = () => (tg?.BackButton ? null : button('← Back', () => { state.detail = null; return show(); }, 'ghost'));
 
 function fab() {
+  if (needsTeacher()) return;
   const b = button('+ New task', () => open({ type: 'form' }), 'fab');
   document.body.append(b);
 }
@@ -155,7 +179,7 @@ function demoCard() {
 
 VIEWS['teacher.today'] = async () => {
   // A teacher of two sections sees one at a time.
-  const classes = state.me.teacher;
+  const classes = myClasses();
   if (classes.length > 1 && !classes.some((c) => c.classId === state.todayClass)) state.todayClass = classes[0].classId;
   const t = await api(classes.length > 1 ? `/teacher/today?class=${state.todayClass}` : '/teacher/today');
   fab();
@@ -178,6 +202,7 @@ VIEWS['teacher.today'] = async () => {
     h('div', { class: 'stats' },
       [[t.needsYou.length, 'to talk to'], [t.toReview.length, 'to review'], [t.onTrack, 'on track']]
         .map(([n, l]) => h('div', { class: 'stat card' }, h('b', null, n), h('span', null, l)))),
+    needsTeacher() ? h('p', { class: 'muted' }, 'This phone holds several teachers. To add a task, choose one at the top.') : null,
     t.total ? h('p', { class: 'muted' }, `Last 24 h: ${recent.join(' · ') || 'nothing new from students'}`) : null,
     t.noReply.length ? h('p', { class: 'muted' }, `No reply yet, nothing due soon: ${t.noReply.join(', ')}`) : null,
     t.notJoined.length ? h('details', { class: 'muted' }, h('summary', null, `${t.notJoined.length} not joined yet`), h('p', null, t.notJoined.join(', '))) : null,
@@ -212,7 +237,7 @@ function submissionView(s) {
     const actions = h('div', { class: 'actions' });
     holder.append(actions);
     actions.append(button(s.kind === 'photo' ? 'Preview photo' : 'Load file', async () => {
-      const res = await fetch(`/api/submissions/${s.id}/file`, { headers: { authorization: `tma ${tg?.initData ?? ''}` } });
+      const res = await fetch(`/api/submissions/${s.id}/file`, { headers: authHeaders() });
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? 'Could not load the file');
       const file = await res.blob(); // the server labels only plain images and audio as such
       const url = URL.createObjectURL(file);
@@ -555,7 +580,9 @@ async function start() {
     $('view').replaceChildren(empty('You are not linked to a school yet. Send your invite code to the bot first.'));
     return;
   }
-  const acting = state.me.actingAs?.startsWith('student:') ? state.me.actingAs : null;
+  // Start on whoever the chat is set to (/switch), else the first choice.
+  const acting = state.me.actingAs?.startsWith('student:') ? state.me.actingAs
+    : state.me.actingAs?.startsWith('teacher:') ? state.me.actingAs : null;
   state.hat = list.find((x) => x.key === acting)?.key ?? list[0].key;
   state.tab = TABS[role()][0][0];
 

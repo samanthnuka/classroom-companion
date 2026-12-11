@@ -160,7 +160,9 @@ refusal is logged as `access_denied`.
 - Siblings on one phone: `/switch`. Replying to a task, reminder or feedback message always acts on
   the child it was about. Text typed after a teacher taps *Give feedback* or *Reply* stays the
   teacher's, whatever `/switch` says.
-- One account holding several teachers (a one-phone demo) also gets *Only <teacher>* in `/switch`.
+- One account holding several teachers (a one-phone demo) also gets *Only <teacher>* in `/switch`. The Mini App's
+  role list has the same choice: one entry per teacher, plus "all of them". The app tells the API which one it shows
+  (`x-teacher`); the header only narrows what the account already holds, and a task needs one teacher chosen.
   It then sees and changes that teacher's classes and subjects, nothing else.
 - **Sections never share a task.** The same homework for 8A and 8B is two tasks. A teacher of both is
   asked which, can move the draft between the two before sending, and sees them listed apart. A

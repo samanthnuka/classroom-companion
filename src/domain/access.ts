@@ -57,6 +57,15 @@ export function asChosen(p: Principal): Principal {
   return teaching.length ? { ...p, teaching, coordinatorOf: [], only: name! } : p;
 }
 
+/**
+ * The app's "Teacher: <name>" view: this person's own grants under that one teacher's name, and
+ * nothing else. It only ever narrows. A name that is not one of theirs leaves nothing at all.
+ */
+export function asTeacher(p: Principal, name: string): Principal {
+  const teaching = p.teaching.filter((t) => t.displayName === name);
+  return { ...p, teaching, coordinatorOf: [], only: teaching.length ? name : undefined };
+}
+
 export async function loadPrincipal(db: D1Database, user: UserRow): Promise<Principal> {
   const staff = await many<{
     role: string; class_id: number | null; subject: string | null; display_name: string;

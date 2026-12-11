@@ -8,7 +8,7 @@ import { getSetting, many, marks, nowIso, one, run } from '../lib/db';
 import { log, record } from '../lib/log';
 import { formatWhen, fromLocalInput, inQuietHours, toLocalInput } from '../lib/time';
 import {
-  AccessDenied, asChosen, deny, loadPrincipal, ownsStudent, requireClassManager, requireCoordinator, requireOwnWork,
+  AccessDenied, asChosen, asTeacher, deny, loadPrincipal, ownsStudent, requireClassManager, requireCoordinator, requireOwnWork,
   requireTeacherAssignment, requireTeacherClass, requireTeacherWork, managedFilter, manages, teachingClassIds, coordinates,
   type Principal, type UserRow,
 } from '../domain/access';
@@ -26,7 +26,7 @@ import { downloadFile } from '../telegram/api';
 import { DEMO_JUMPS, describeRun } from '../telegram/demo';
 import { validateInitData } from './auth';
 
-type App = { Bindings: Env; Variables: { p: Principal } };
+type App = { Bindings: Env; Variables: { p: Principal; full: Principal } };
 export const api = new Hono<App>();
 
 api.use('*', async (c, next) => {
@@ -39,10 +39,20 @@ api.use('*', async (c, next) => {
   await run(c.env.DB, `INSERT OR IGNORE INTO users (tg_id, chat_id, tg_name, tg_username, created_at) VALUES (?,?,?,?,?)`,
     tgUser.id, tgUser.id, name, tgUser.username ?? null, nowIso());
   const user = (await one<UserRow>(c.env.DB, 'SELECT * FROM users WHERE tg_id = ?', tgUser.id))!;
-  c.set('p', asChosen(await loadPrincipal(c.env.DB, user)));
+  const full = await loadPrincipal(c.env.DB, user);
+  // The app says which teacher it is showing ("*" is all of them, whatever the chat is set to).
+  // Without it, the chat's /switch decides. A name only narrows what this person already has.
+  const shown = c.req.header('x-teacher');
+  c.set('full', full);
+  c.set('p', shown == null ? asChosen(full) : shown === '*' ? full : asTeacher(full, decodeName(shown)));
   await next();
   if (c.req.method !== 'GET') await flushOutbox(c.env);
 });
+
+/** A name from a header, which carries only plain characters: the app sends it URL-encoded. */
+function decodeName(raw: string) {
+  try { return decodeURIComponent(raw); } catch { return ''; }
+}
 
 class BadRequest extends Error {}
 
@@ -72,15 +82,27 @@ const inviteLinker = async (db: D1Database) => {
 };
 
 api.get('/me', (c) => {
-  const p = c.get('p');
+  // The whole account, not the part one view shows: the role list is built from this.
+  const p = c.get('full');
   // One entry per class, naming every subject this account takes there.
   const subjects = (classId: number) => [...new Set(p.teaching.filter((t) => t.classId === classId).map((t) => t.subject).filter(Boolean))].join(', ') || null;
   const classes = new Map(p.teaching.map((t) => [t.classId, { classId: t.classId, className: t.className, schoolName: t.schoolName, subject: subjects(t.classId), name: t.displayName, timezone: t.timezone }]));
+  // One entry per teacher on this account, for the "Teacher: <name>" choices.
+  const names = [...new Set(p.teaching.map((t) => t.displayName))].sort((a, b) => a.localeCompare(b));
+  const teachers = names.map((name) => {
+    const own = p.teaching.filter((t) => t.displayName === name);
+    return {
+      name,
+      subjects: [...new Set(own.map((t) => t.subject).filter(Boolean))].join(', ') || null,
+      classes: [...new Map(own.map((t) => [t.classId, { classId: t.classId, className: t.className }])).values()].sort((x, y) => x.className.localeCompare(y.className)),
+    };
+  });
   return c.json({
     demo: demoMode(c.env),
     telegramName: p.user.tg_name,
     coordinator: p.coordinatorOf.map(({ schoolId, schoolName }) => ({ schoolId, schoolName })),
     teacher: [...classes.values()],
+    teachers,
     students: p.students.map(({ studentId, name, className, schoolName }) => ({ studentId, name, className, schoolName })),
     actingAs: p.user.acting_as,
   });
@@ -182,6 +204,10 @@ api.post('/teacher/assignments', async (c) => {
     studentIds: z.array(z.number().int()).max(60).optional(), requestId,
   }));
   const cls = await requireTeacherClass(db, p, input.classId);
+  // The subject is the teacher's. If this view holds two teachers of the class, nobody has chosen one.
+  if (new Set(p.teaching.filter((t) => t.classId === cls.id).map((t) => t.displayName)).size > 1) {
+    throw new BadRequest('More than one of your teachers takes this class. Choose the teacher at the top first.');
+  }
   const grant = p.teaching.find((t) => t.classId === cls.id)!;
 
   let targetIds: number[] | null = null;

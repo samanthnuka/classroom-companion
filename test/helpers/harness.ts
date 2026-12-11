@@ -205,10 +205,10 @@ export class World {
     return params.toString();
   }
 
-  async api<T = any>(who: Who, path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST') {
+  async api<T = any>(who: Who, path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST', headers: Record<string, string> = {}) {
     const res = await this.counted(`${method} ${path}`, () => app.request(`/api${path}`, {
       method,
-      headers: { authorization: `tma ${this.initData(who)}`, 'content-type': 'application/json' },
+      headers: { authorization: `tma ${this.initData(who)}`, 'content-type': 'application/json', ...headers },
       body: body === undefined ? undefined : JSON.stringify(body),
     }, this.env));
     return { status: res.status, body: (await res.json().catch(() => null)) as T };
