@@ -241,7 +241,7 @@ DETAIL.assignment = async ({ id, focus }) => {
     const evidence = !w.linked ? 'Not joined yet' : w.status !== 'assigned' ? null : w.seen ? 'Saw it, no reply' : w.delivered ? 'Delivered, no sign they saw it' : 'Not delivered yet';
     return h('div', { class: 'card', id: `w${w.workId}` },
       h('div', { class: 'row' }, h('h3', null, w.name),
-        h('span', null, w.overdue ? chip('Overdue', 'red') : null, ' ', chip(w.statusLabel, STATUS_COLOUR[w.status]))),
+        h('span', null, w.overdue ? chip('Overdue', 'red') : w.late ? chip('Late', 'amber') : null, ' ', chip(w.statusLabel, STATUS_COLOUR[w.status]))),
       evidence ? h('div', { class: 'muted' }, evidence) : null,
       w.note && !['completed', 'cancelled', 'excused'].includes(w.status)
         ? h('div', { class: 'muted' }, w.status === 'submitted' ? `Said earlier: “${w.note}”` : `“${w.note}”`) : null,
@@ -385,6 +385,8 @@ VIEWS['teacher.activity'] = async () => {
 };
 
 // --------------------------------------------------------------- student ---
+const CLOSED = 'This one is already submitted or closed.';
+
 function workCard(w, actions) {
   const noteBox = h('textarea', { placeholder: 'What is confusing?', hidden: true });
   const answerBox = h('textarea', { placeholder: 'Type your answer', hidden: true });
@@ -400,18 +402,17 @@ function workCard(w, actions) {
     actions ? [
       noteBox, answerBox,
       h('div', { class: 'actions' },
-        w.status === 'assigned' ? button('Got it ✅', async () => { await act('acknowledge'); return done('Noted'); }) : null,
-        w.status !== 'submitted' ? button('Working on it', async () => { await act('progress'); return done('Good going'); }, 'ghost') : null,
+        w.status === 'assigned' ? button('Got it ✅', async () => done((await act('acknowledge')).ok ? 'Noted' : 'Already noted')) : null,
+        w.status !== 'submitted' ? button('Working on it', async () => done((await act('progress')).ok ? 'Good going' : CLOSED), 'ghost') : null,
         w.status !== 'submitted' ? button("I'm stuck", async () => {
           if (noteBox.hidden) { noteBox.hidden = false; noteBox.focus(); return toast('Say what is confusing, then tap again.'); }
-          await act('block', noteBox.value.trim());
-          return done('Your teacher has been told');
+          return done((await act('block', noteBox.value.trim())).ok ? 'Your teacher has been told' : CLOSED);
         }, 'ghost') : null,
         button(w.status === 'submitted' ? 'Add more' : 'Type answer', async () => {
           if (answerBox.hidden) { answerBox.hidden = false; answerBox.focus(); return; }
           if (!answerBox.value.trim()) return toast('Type your answer first.');
-          await api(`/student/work/${w.workId}/submit`, { method: 'POST', body: { text: answerBox.value, requestId } });
-          return done('Submitted ✅');
+          const { result } = await api(`/student/work/${w.workId}/submit`, { method: 'POST', body: { text: answerBox.value, requestId } });
+          return done(result === 'closed' ? CLOSED : result === 'duplicate' ? 'You already sent that' : 'Submitted ✅');
         }, 'ghost')),
     ] : null);
 }

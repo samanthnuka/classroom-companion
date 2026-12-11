@@ -142,6 +142,7 @@ api.get('/teacher/assignments/:id', async (c) => {
     work: work.map((w) => ({
       workId: w.id, name: w.name, linked: w.user_id != null, status: w.status, statusLabel: statusText(w.status as WorkStatus, w.flag),
       overdue: isOverdue(w.status, a.due_at), delivered: !!w.delivered_at, seen: !!w.seen_at, note: w.note, flag: w.flag,
+      late: !!w.submitted_at && w.submitted_at > a.due_at && ['submitted', 'completed', 'needs_revision'].includes(w.status),
       submissions: submissions.filter((s) => s.work_id === w.id).map((s) => ({ id: s.id, kind: s.kind, text: s.text, mime: s.mime, fileName: s.file_name, hasFile: !!s.has_file, at: when(s.created_at) })),
       feedback: feedback.filter((f) => f.work_id === w.id).map((f) => ({ text: f.text, decision: f.decision, at: when(f.created_at) })),
     })),
@@ -347,7 +348,7 @@ api.get('/student/:studentId/work', async (c) => {
       WHERE w.student_id = ? AND a.status <> 'draft' ORDER BY a.due_at DESC LIMIT 40`,
     studentId,
   );
-  const submissions = await many<any>(db, `SELECT sub.id, sub.work_id, sub.kind, sub.text, sub.mime, sub.file_id IS NOT NULL AS has_file, sub.created_at
+  const submissions = await many<any>(db, `SELECT sub.id, sub.work_id, sub.kind, sub.text, sub.mime, sub.file_name, sub.file_id IS NOT NULL AS has_file, sub.created_at
     FROM submissions sub JOIN work w ON w.id = sub.work_id WHERE w.student_id = ? ORDER BY sub.id`, studentId);
   const feedback = await many<any>(db, `SELECT f.work_id, f.text, f.decision, f.created_at FROM feedback f JOIN work w ON w.id = f.work_id WHERE w.student_id = ? ORDER BY f.id`, studentId);
   const when = (v: string) => formatWhen(v, me.timezone);
@@ -355,7 +356,7 @@ api.get('/student/:studentId/work', async (c) => {
   const items = rows.map((w) => ({
     workId: w.id, title: w.title, subject: w.subject, instructions: w.instructions, teacher: w.teacher, due: when(w.due_at), dueAt: w.due_at,
     status: w.status, statusLabel: studentStatusText(w.status as WorkStatus), overdue: isOverdue(w.status, w.due_at),
-    submissions: submissions.filter((s) => s.work_id === w.id).map((s) => ({ id: s.id, kind: s.kind, text: s.text, mime: s.mime, hasFile: !!s.has_file, at: when(s.created_at) })),
+    submissions: submissions.filter((s) => s.work_id === w.id).map((s) => ({ id: s.id, kind: s.kind, text: s.text, mime: s.mime, fileName: s.file_name, hasFile: !!s.has_file, at: when(s.created_at) })),
     feedback: feedback.filter((f) => f.work_id === w.id).map((f) => ({ text: f.text, decision: f.decision, at: when(f.created_at) })),
   }));
   const todo = items.filter((i) => isOpen(i.status)).sort((a, b) => a.dueAt.localeCompare(b.dueAt));
@@ -392,7 +393,8 @@ api.get('/submissions/:id/file', async (c) => {
   );
   if (!s || !(manages(p, s) || ownsStudent(p, s.student_id))) return deny(c.env.DB, p, `file ${c.req.param('id')}`);
   const file = s.file_id ? await downloadFile(c.env, s.file_id) : null;
-  if (!file) return c.json({ error: 'The file is not available from Telegram right now. Ask the student to send it again.' }, 404);
+  // Telegram only lets a bot download files up to 20 MB.
+  if (!file) return c.json({ error: 'Telegram would not hand over the file (bots can fetch up to 20 MB). Ask for a smaller photo or file.' }, 404);
   return new Response(file.bytes, {
     headers: {
       'content-type': s.mime ?? 'application/octet-stream',

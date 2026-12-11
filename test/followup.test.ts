@@ -91,4 +91,14 @@ describe('the briefing and the views', () => {
     expect(byName['8B'].invited).not.toContain('Anita Rao');
     expect(byName['8A'].invited.split(', ')).toHaveLength(4);
   });
+
+  it('marks work handed in after the due time', async () => {
+    const w = await classroom();
+    vi.setSystemTime(new Date('2026-12-17T10:00:00+05:30')); // due was 16 Dec
+    await w.say('aarav', '1) x = 7');
+    const [{ id }] = await w.rows<{ id: number }>('SELECT id FROM assignments');
+    const detail = (await w.api('anita', `/teacher/assignments/${id}`)).body;
+    expect(detail.work.find((x: any) => x.name === 'Aarav Sharma')).toMatchObject({ workId: await workId(w, 'Aarav Sharma'), late: true });
+    expect(detail.work.find((x: any) => x.name === 'Diya Reddy').late).toBe(false);
+  });
 });
