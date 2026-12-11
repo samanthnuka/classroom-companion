@@ -43,7 +43,9 @@ export async function confirmLink(ctx: Ctx, code: string) {
   const name = invite.display_name.split(' ')[0];
   // Linking moves the chat to the new role. If there was another one, say so, or the next
   // message is read as the wrong person's.
-  const moved = persona(ctx.p).type === 'unknown' ? ''
+  const staffNow = isStaff(ctx.p) || invite.kind !== 'student';
+  const childrenNow = new Set([...ctx.p.students.map((s) => s.studentId), ...(invite.student_id ? [invite.student_id] : [])]).size;
+  const moved = Number(staffNow) + childrenNow < 2 ? ''
     : `\n\nYou have more than one role here. This chat is now ${invite.kind === 'student' ? `${name}'s` : 'in teacher / coordinator mode'}. Send /switch to change.`;
   if (invite.kind === 'student') {
     return say(
