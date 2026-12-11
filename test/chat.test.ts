@@ -1,5 +1,5 @@
 // Chat behaviour that takes more than one message: classes named together, pages and photos,
-// and a shared phone.
+// a shared phone, the coordinator's question, and the messages that used to get no answer.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeModel } from './helpers/fake-model';
 import { MONDAY_10AM, PEOPLE, World } from './helpers/harness';
@@ -105,5 +105,17 @@ describe('pages and photos', () => {
 
     const asked = await w.say('anita', 'Who is at risk this week?');
     expect(asked.at(-1)!.buttons.map((b) => b.text)).toContain('Open the list');
+  });
+});
+
+describe('a teacher who also coordinates', () => {
+  it('gets who to talk to and how each class is doing from one /today', async () => {
+    const w = await new World().setup();
+    w.add('principal', { ...PEOPLE.anita, invite: 'Meera' });
+    await w.join('principal');
+    await w.join('anita');
+    const [brief] = await w.say('anita', '/today');
+    expect(brief.text).toContain('🏫 Greenfield Public School');
+    expect(brief.text).toMatch(/8A[^\n]*not joined[\s\S]*8B[^\n]*not joined/);
   });
 });

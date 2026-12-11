@@ -23,6 +23,7 @@ right time, and turns forty messages into one short list.
 | Student gets the task: **Got it / I'm stuck / I'll show it in class** | Student: to do, done, feedback |
 | Student replies in plain words, sends photos, files, voice | Coordinator: classes at a glance, add classes, people, quiet hours |
 | Reminders, alerts, feedback, morning briefing; swipe to reply on an alert | A task form that works with no language model |
+| Student asks what is pending; coordinator asks how each class is doing | |
 
 Why: teachers are on their phones between classes and students already live in chat. A message is the
 fastest way to say something; a screen is the fastest way to understand where thirty students are.
@@ -64,7 +65,8 @@ and is never counted as on track. The same view says what students did in the la
 The coordinator sees counts per class, not individual pupils' work. A class is marked **Falling
 behind** when under 60% of the work that came due in the last 7 days has been handed in. Excused
 work is left out, work sent back for a redo counts as not handed in, and pupils who have not joined
-are counted.
+are counted. In chat, `/today` (or any message from a coordinator who teaches no class) gives the
+same counts.
 
 The list is computed by rules from stored facts ([src/domain/triage.ts](src/domain/triage.ts)).
 The model only writes a one-or-two-line introduction, which is dropped if it names a student who

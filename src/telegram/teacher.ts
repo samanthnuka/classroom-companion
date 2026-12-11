@@ -8,6 +8,7 @@ import { addDays, formatWhen, localParts, resolveDeadline, type DeadlineSpec } f
 import { deny, managedFilter, requireTeacherAssignment, requireTeacherWork, type TeachingGrant } from '../domain/access';
 import { createDraft, getAssignment, sameDayWorkload, updateAssignment, cancelAssignment, publishAssignment } from '../domain/assignments';
 import { composeDigest } from '../domain/digest';
+import { schoolSummary } from '../domain/school';
 import { giveFeedback, getWork, sendTeacherNote } from '../domain/work';
 import { CONFIDENCE_FLOOR, interpretTeacher, type TeacherIntent } from '../llm/understand';
 import { transcribe } from '../llm/client';
@@ -43,6 +44,8 @@ async function openAssignments(ctx: Ctx) {
 }
 
 export async function handleTeacher(ctx: Ctx, m: Incoming) {
+  // A coordinator who teaches nothing has one thing to ask in chat: how the classes are doing.
+  if (!ctx.p.teaching.length && ctx.p.coordinatorOf.length) return schoolBriefing(ctx);
   let text = m.text;
 
   if (m.file) {
@@ -78,9 +81,7 @@ export async function handleTeacher(ctx: Ctx, m: Incoming) {
   }
 
   const classes = uniqueClasses(ctx);
-  if (!classes.length) {
-    return say(ctx, 'You are set up as a coordinator. Manage classes, teachers and students in the app.', [openApp(ctx.publicUrl)]);
-  }
+  if (!classes.length) return help(ctx);
 
   const open = await openAssignments(ctx);
   const tz = tzOf(ctx);
@@ -338,7 +339,13 @@ export async function feedbackDecision(ctx: Ctx, decision: 'completed' | 'needs_
 
 export async function briefing(ctx: Ctx) {
   await record(ctx.db, { type: 'triage_viewed', actorUserId: ctx.p.user.id, schoolId: ctx.p.teaching[0]?.schoolId, detail: 'chat' });
-  return say(ctx, await composeDigest(ctx.env, ctx.p, ctx.now), [openApp(ctx.publicUrl, 'Open the list')]);
+  const mine = await composeDigest(ctx.env, ctx.p, ctx.now);
+  const school = ctx.p.coordinatorOf.length ? `\n\n${await schoolSummary(ctx.db, ctx.p.coordinatorOf, ctx.now)}` : '';
+  return say(ctx, mine + school, [openApp(ctx.publicUrl, 'Open the list')]);
+}
+
+export async function schoolBriefing(ctx: Ctx) {
+  return say(ctx, await schoolSummary(ctx.db, ctx.p.coordinatorOf, ctx.now), [openApp(ctx.publicUrl, 'Open school view')]);
 }
 
 export function help(ctx: Ctx) {

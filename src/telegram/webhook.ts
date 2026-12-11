@@ -132,7 +132,8 @@ async function handleMessage(ctx: Ctx, message: TgMessage) {
     if (command === '/switch') return showSwitch(ctx);
     if (command === '/today' || command === '/risk') {
       if (who.type === 'student') return studentToday(ctx, who.student);
-      return ctx.p.teaching.length ? teacher.briefing(ctx) : help(ctx);
+      if (ctx.p.teaching.length) return teacher.briefing(ctx);
+      return ctx.p.coordinatorOf.length ? teacher.schoolBriefing(ctx) : help(ctx);
     }
     if (command === '/new') return who.type === 'staff' ? teacher.help(ctx) : help(ctx);
     if (command === '/remind') return who.type === 'staff' ? remindMenu(ctx) : help(ctx);

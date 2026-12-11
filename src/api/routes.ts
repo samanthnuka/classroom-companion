@@ -15,6 +15,7 @@ import {
 import { cancelAssignment, createDraft, getAssignment, publishAssignment, sameDayWorkload, updateAssignment } from '../domain/assignments';
 import { addStudents, createClass, createInvite, moveStudent, reinviteStudent } from '../domain/onboarding';
 import { runReminders } from '../domain/reminders';
+import { classOverview } from '../domain/school';
 import { isOpen, isOverdue, statusText, studentStatusText, type WorkStatus } from '../domain/status';
 import { buildTriage } from '../domain/triage';
 import { acknowledge, addSubmission, giveFeedback, getWork, markSeen, receivedInClass, reportBlocked, reportProgress, sendTeacherNote } from '../domain/work';
@@ -424,25 +425,7 @@ api.get('/coordinator/schools/:id', async (c) => {
   const weekAgo = new Date(Date.now() - 7 * 86400_000).toISOString();
 
   // Counts only: a coordinator sees how classes are doing, not what children wrote.
-  const classes = await many<any>(
-    db,
-    `SELECT c.id AS classId, c.name,
-            (SELECT COUNT(*) FROM enrolments e WHERE e.class_id = c.id AND e.active = 1) AS students,
-            (SELECT COUNT(*) FROM enrolments e JOIN students s ON s.id = e.student_id WHERE e.class_id = c.id AND e.active = 1 AND s.user_id IS NOT NULL) AS linked,
-            (SELECT COUNT(*) FROM assignments a WHERE a.class_id = c.id AND a.status = 'published' AND a.due_at > ?1) AS openTasks,
-            (SELECT COUNT(*) FROM work w JOIN assignments a ON a.id = w.assignment_id WHERE a.class_id = c.id AND a.status = 'published' AND a.due_at > ?2 AND a.due_at <= ?1 AND w.status NOT IN ('excused','cancelled')) AS pastDue,
-            (SELECT COUNT(*) FROM work w JOIN assignments a ON a.id = w.assignment_id WHERE a.class_id = c.id AND a.status = 'published' AND a.due_at > ?2 AND a.due_at <= ?1 AND w.status IN ('submitted','completed')) AS pastDueDone,
-            (SELECT COUNT(*) FROM work w JOIN assignments a ON a.id = w.assignment_id WHERE a.class_id = c.id AND a.status = 'published' AND a.due_at <= ?1 AND a.due_at > ?2 AND w.status IN ('assigned','acknowledged','in_progress','blocked','needs_revision')) AS overdue,
-            (SELECT COUNT(*) FROM work w JOIN assignments a ON a.id = w.assignment_id WHERE a.class_id = c.id AND a.status = 'published' AND w.status = 'blocked') AS stuck,
-            (SELECT COUNT(DISTINCT w.student_id) FROM work w JOIN assignments a ON a.id = w.assignment_id WHERE a.class_id = c.id AND a.status = 'published' AND a.due_at > ?1 AND w.status = 'assigned' AND w.flag IS NULL
-                AND EXISTS (SELECT 1 FROM students s WHERE s.id = w.student_id AND s.user_id IS NOT NULL)) AS silent,
-            (SELECT group_concat(display_name || COALESCE(' (' || subject || ')', ''), ', ') FROM staff t WHERE t.class_id = c.id AND t.role = 'teacher') AS teachers,
-            (SELECT group_concat(display_name || COALESCE(' (' || subject || ')', ''), ', ') FROM invites i
-              WHERE i.class_id = c.id AND i.kind = 'teacher' AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ?1
-                AND NOT EXISTS (SELECT 1 FROM staff t WHERE t.class_id = i.class_id AND t.display_name = i.display_name)) AS invited
-       FROM classes c WHERE c.school_id = ?3 ORDER BY c.name`,
-    now, weekAgo, schoolId,
-  );
+  const classes = await classOverview(db, schoolId);
   const health = await one<any>(
     db,
     `SELECT (SELECT COUNT(*) FROM outbox WHERE school_id = ?1 AND status = 'pending') AS pendingMessages,
@@ -460,11 +443,7 @@ api.get('/coordinator/schools/:id', async (c) => {
   const link = await inviteLinker(db);
   return c.json({
     school: { name: school.name, quietStart: school.quiet_start, quietEnd: school.quiet_end },
-    classes: classes.map((x) => ({
-      ...x,
-      completionRate: x.pastDue ? Math.round((100 * x.pastDueDone) / x.pastDue) : null,
-      fallingBehind: x.pastDue >= 2 && x.pastDueDone / x.pastDue < 0.6,
-    })),
+    classes,
     staffInvites: invites.map((i) => ({ name: i.display_name, kind: i.kind, subject: i.subject, className: i.class_name, code: i.code, link: link(i.code) })),
     health: { ...health, lastJobRun: lastTick ? formatWhen(lastTick, school.timezone) : null },
   });
