@@ -3,13 +3,13 @@
 import type { Env } from '../env';
 import { getSetting, nowIso, one, run } from '../lib/db';
 import { log, record } from '../lib/log';
-import { AccessDenied, loadPrincipal, ownsStudent, persona, type UserRow } from '../domain/access';
+import { AccessDenied, loadPrincipal, ownsStudent, persona, requireTeacherWork, type UserRow } from '../domain/access';
 import { normaliseCode } from '../domain/onboarding';
 import { flushOutbox } from '../messaging/outbox';
 import { openApp } from '../messaging/render';
 import { sendMessage, tg } from './api';
 import { handleCallback } from './callbacks';
-import { clearState, peekState, say, type Ctx, type Incoming, type IncomingFile } from './context';
+import { clearState, peekState, say, setState, type Ctx, type Incoming, type IncomingFile } from './context';
 import { remindMenu } from './demo';
 import { handleCode, help, NOT_LINKED, showSwitch, welcome } from './onboarding';
 import { handleStudent, studentToday } from './student';
@@ -141,10 +141,22 @@ async function handleMessage(ctx: Ctx, message: TgMessage) {
   // account) routes to that student, whatever /switch says.
   let studentId: number | null = null;
   if (incoming.replyToMessageId) {
-    const row = await one<{ student_id: number | null; user_id: number | null }>(
-      ctx.db, `SELECT student_id, user_id FROM outbox WHERE chat_id = ? AND tg_message_id = ?`, ctx.chatId, incoming.replyToMessageId,
+    const row = await one<{ student_id: number | null; user_id: number | null; work_id: number | null; kind: string; payload: string }>(
+      ctx.db, `SELECT student_id, user_id, work_id, kind, payload FROM outbox WHERE chat_id = ? AND tg_message_id = ?`, ctx.chatId, incoming.replyToMessageId,
     );
     if (row?.student_id && row.user_id == null) studentId = row.student_id;
+
+    // Swiping to reply on an alert means the same as tapping its button.
+    const spoken = !incoming.file || incoming.file.kind === 'voice';
+    if (row?.kind === 'teacher_alert' && row.work_id && row.user_id === ctx.p.user.id && spoken) {
+      const reason = String(JSON.parse(row.payload || '{}').reason);
+      const state = reason === 'submission' ? 'feedback' : ['blocked', 'still_blocked', 'question', 'cant_upload'].includes(reason) ? 'reply' : null;
+      if (state) {
+        await requireTeacherWork(ctx.db, ctx.p, row.work_id);
+        await setState(ctx, state, { workId: row.work_id });
+        return teacher.handleTeacher(ctx, incoming);
+      }
+    }
   }
   const state = await peekState(ctx);
   if (!studentId && state?.data.studentId && ['awaiting_answer', 'blocked_note'].includes(state.state)) studentId = state.data.studentId;

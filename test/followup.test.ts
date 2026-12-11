@@ -46,3 +46,26 @@ describe('after the teacher answers a stuck student', () => {
     expect(await sentKinds(w)).toEqual(['blocked_checkin']);
   });
 });
+
+describe('replying to an alert by swiping', () => {
+  it('passes the reply to the student who is stuck, not to the task writer', async () => {
+    const w = await classroom();
+    await w.say('aarav', 'stuck on question 5');
+    const alert = alerts(w)[0];
+    const calls = w.modelCalls.length;
+    const answer = await w.say('anita', 'Look at example 3', { reply_to_message: { message_id: alert.messageId } });
+    expect(answer[0].text).toContain('Sent to the student');
+    expect(w.inbox('aarav').at(-1)!.text).toContain('Look at example 3');
+    expect(w.modelCalls).toHaveLength(calls);
+  });
+
+  it('treats a reply to a submission alert as feedback', async () => {
+    const w = await classroom();
+    await w.say('aarav', '1) x = 7  2) x = 9');
+    const alert = w.inbox('anita').find((m) => m.text.includes('submitted'))!;
+    const asked = await w.say('anita', 'Neat work', { reply_to_message: { message_id: alert.messageId } });
+    expect(asked[0].text).toContain('Mark it as?');
+    await w.press('anita', 'Complete');
+    expect(w.inbox('aarav').at(-1)!.text).toContain('Neat work');
+  });
+});
