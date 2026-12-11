@@ -3,7 +3,7 @@
 
 import { demoMode } from '../env';
 import { deny, managedFilter } from '../domain/access';
-import { runReminders, type ReminderLine } from '../domain/reminders';
+import { KIND_LABEL, runReminders, type ReminderKind, type ReminderLine } from '../domain/reminders';
 import { flushOutbox } from '../messaging/outbox';
 import { formatWhen } from '../lib/time';
 import { say, type Ctx } from './context';
@@ -12,7 +12,9 @@ export const DEMO_JUMPS = [0, 5, 20, 30, 72];
 
 export function describeRun(lines: ReminderLine[]): string {
   if (!lines.length) return 'No open work to check.';
-  const row = (l: ReminderLine) => `• ${l.student} — ${l.title.slice(0, 32)} [${l.status}]: ${l.detail}`;
+  // For a queued reminder the detail is its kind, a code the report puts into words.
+  const why = (l: ReminderLine) => (l.outcome === 'sent' ? KIND_LABEL[l.detail as ReminderKind] : l.detail);
+  const row = (l: ReminderLine) => `• ${l.student} — ${l.title.slice(0, 32)} [${l.status}]: ${why(l)}`;
   const sent = lines.filter((l) => l.outcome === 'sent');
   const skipped = lines.filter((l) => l.outcome === 'skipped');
   // A full class gives the same reason dozens of times: individual cases first, then one line each.

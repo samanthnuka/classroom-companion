@@ -17,6 +17,16 @@ export type ReminderKind = 'overdue' | 'due_soon_silent' | 'blocked_checkin' | '
 // Most urgent first: when the fatigue limit applies, this decides which one wins.
 const PRIORITY: ReminderKind[] = ['overdue', 'due_soon_silent', 'blocked_checkin', 'due_soon', 'revision', 'silent_nudge'];
 
+/** What staff read in the reminder report. */
+export const KIND_LABEL: Record<ReminderKind, string> = {
+  overdue: 'overdue reminder',
+  due_soon_silent: 'due-soon nudge, still no reply',
+  blocked_checkin: 'stuck check-in, teacher alerted',
+  due_soon: 'due-soon reminder',
+  revision: 'redo reminder',
+  silent_nudge: '“did you see this?” nudge',
+};
+
 const WORDING: Record<ReminderKind, ReminderWording> = {
   overdue: 'overdue',
   due_soon_silent: 'silent',
@@ -146,7 +156,7 @@ export async function runReminders(env: Env, opts: { asOf?: Date; only?: { sql: 
   for (const c of candidates) {
     const d = decide({ ...c, unsent: waiting.has(c.work_id) }, now);
     if ('skip' in d) line(c, 'skipped', d.skip);
-    else if (already.has(`${c.work_id}|${d.send}|${c.due_at}`)) line(c, 'skipped', `already sent the ${d.send} reminder`);
+    else if (already.has(`${c.work_id}|${d.send}|${c.due_at}`)) line(c, 'skipped', `already sent: ${KIND_LABEL[d.send]}`);
     else if (inQuietHours(now, c.quiet_start, c.quiet_end, c.timezone)) line(c, 'skipped', `quiet hours: ${d.send} will be reconsidered at ${c.quiet_end}`);
     else due.push({ c, kind: d.send });
   }

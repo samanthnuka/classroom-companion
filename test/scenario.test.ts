@@ -45,6 +45,9 @@ describe('minimum live scenario', () => {
     const byStudent = Object.fromEntries(run.body.lines.filter((l: any) => l.outcome === 'sent').map((l: any) => [l.student, l.detail]));
     expect(byStudent).toEqual({ 'Aarav Sharma': 'blocked_checkin', 'Diya Reddy': 'silent_nudge' });
     expect(run.body.summary).toContain('• 29 students, not linked yet'); // one line, not 29
+    expect(run.body.summary).toContain('Diya Reddy — ');
+    expect(run.body.summary).toContain('“did you see this?” nudge');
+    expect(run.body.summary).not.toContain('_'); // no internal names in front of a teacher
     expect(w.inbox('aarav').slice(before.aarav)[0].text).toContain('your teacher knows you are stuck');
     expect(w.inbox('diya').slice(before.diya)[0].text).toContain('did you see this one');
     expect(w.inbox('anita').slice(before.anita)[0].text).toContain('is still stuck');
@@ -52,6 +55,7 @@ describe('minimum live scenario', () => {
     // Running it again sends nothing twice.
     const again = await w.api('anita', '/demo/remind', { hours: 5 });
     expect(again.body.lines.filter((l: any) => l.outcome === 'sent')).toHaveLength(0);
+    expect(again.body.summary).not.toContain('_');
 
     const triage = (await w.api('anita', '/teacher/today')).body;
     expect(triage.needsYou.map((p: any) => [p.name, p.items[0].code])).toEqual([['Aarav Sharma', 'stuck']]);
