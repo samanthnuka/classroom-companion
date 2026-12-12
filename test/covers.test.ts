@@ -297,6 +297,35 @@ describe('when it ends, the students are told', () => {
   });
 });
 
+describe('the row on People for a cover that stands', () => {
+  // Meera reads "until Tue 15 Dec, or sooner if Anita Rao is back" and "...or Nisha Menon joins" off this row, in the words the students were given.
+  const coverOf = async (w: World) => (await people(w)).teachers.find((t: any) => t.name === 'Prakash Menon').grants.find((g: any) => g.cover);
+
+  it('says whose subject it is, and that the teacher being away is what ends it', async () => {
+    const w = await away();
+    await ask(w);
+    await answer(w, 'prakash', true);
+    expect(await coverOf(w)).toMatchObject({ className: '8B', subject: 'Maths', absent: 'Anita Rao', incoming: null, until: null });
+  });
+
+  it('also says who is coming when the departed teacher was replaced', async () => {
+    const w = await school();
+    await task(w, 'anita', '8B', 'Fractions');
+    expect((await post(w, 'meera', `/coordinator/teachers/${await grant(w, 'Anita Rao')}/replace`, { name: 'Nisha Menon', confirm: true })).status).toBe(200);
+    await ask(w);
+    await answer(w, 'prakash', true);
+    expect(await coverOf(w)).toMatchObject({ className: '8B', subject: 'Maths', incoming: 'Nisha Menon' });
+  });
+
+  it('a section he teaches for himself is not a cover', async () => {
+    const w = await away();
+    await ask(w);
+    await answer(w, 'prakash', true);
+    const own = (await people(w)).teachers.find((t: any) => t.name === 'Prakash Menon').grants.find((g: any) => g.className === '8A');
+    expect(own).toMatchObject({ cover: false, absent: null, incoming: null });
+  });
+});
+
 describe('the gap card', () => {
   it('appears as soon as a teacher is away, even with no task open, and covers can be lined up', async () => {
     const w = await school();

@@ -351,24 +351,32 @@ export async function peopleOverview(db: D1Database, schoolId: number, link: (co
     ? new Map((await settingsWithPrefix(db, 'coveruntil:')).map((r) => [r.key, r.value]))
     : new Map<string, string>();
 
-  const coverFlags = new Map(covers.map((f) => [f.key, JSON.parse(f.value) as CoverFlag]));
-  const teachers = new Map<string, { id: number; userId: number; name: string; grants: { staffId: number; classId: number; className: string; subject: string | null; cover: boolean; until: string | null }[] }>();
-  for (const g of staff) {
-    const key = `${g.user_id}|${g.display_name}`;
-    const t = teachers.get(key) ?? { id: g.id, userId: g.user_id, name: g.display_name, grants: [] };
-    const flag = g.subject ? coverFlags.get(coverKey(g.class_id, g.subject, g.user_id)) : undefined;
-    t.grants.push({ staffId: g.id, classId: g.class_id, className: g.class_name, subject: g.subject, cover: !!flag, until: flag?.until ?? null });
-    teachers.set(key, t);
-  }
-
-  const moved = new Map(transfers.map((r) => [Number(r.key.slice('transferred:'.length)), JSON.parse(r.value) as Transfer]));
   const subjectOf = (s: string | null) => (s ?? '').toLowerCase();
-
   const away = inactive
     .map((r) => ({ key: r.key.slice(INACTIVE_PREFIX.length), rec: JSON.parse(r.value) as InactiveRecord }))
     .filter((r) => r.rec.schoolId === schoolId);
   const awayIn = (classId: number, subject: string) =>
     away.find((a) => a.rec.grants.some((g) => g.classId === classId && subjectOf(g.subject) === subjectOf(subject)))?.rec.name ?? null;
+
+  const coverFlags = new Map(covers.map((f) => [f.key, JSON.parse(f.value) as CoverFlag]));
+  const teachers = new Map<string, {
+    id: number; userId: number; name: string;
+    /** For a cover: whose subject it is while they stand in (away), and who has been invited to take it on (incoming), so the row can say what ends it. */
+    grants: { staffId: number; classId: number; className: string; subject: string | null; cover: boolean; until: string | null; absent: string | null; incoming: string | null }[];
+  }>();
+  for (const g of staff) {
+    const key = `${g.user_id}|${g.display_name}`;
+    const t = teachers.get(key) ?? { id: g.id, userId: g.user_id, name: g.display_name, grants: [] };
+    const flag = g.subject ? coverFlags.get(coverKey(g.class_id, g.subject, g.user_id)) : undefined;
+    t.grants.push({
+      staffId: g.id, classId: g.class_id, className: g.class_name, subject: g.subject, cover: !!flag, until: flag?.until ?? null,
+      absent: flag ? awayIn(g.class_id, g.subject!) : null,
+      incoming: flag ? invites.find((i) => i.class_name === g.class_name && subjectOf(i.subject) === subjectOf(g.subject))?.display_name ?? null : null,
+    });
+    teachers.set(key, t);
+  }
+
+  const moved = new Map(transfers.map((r) => [Number(r.key.slice('transferred:'.length)), JSON.parse(r.value) as Transfer]));
 
   // A teacher who is away leaves a gap even when no task is open yet, so the coordinator can line cover up in advance.
   const known = new Set(gaps.map((g) => `${g.classId}|${subjectOf(g.subject)}`));

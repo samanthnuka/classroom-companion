@@ -1749,6 +1749,12 @@ VIEWS['coordinator.alerts'] = async (ctx) => {
   ];
 };
 
+/** What ends a cover: its last day if it has one, or sooner if the teacher is back or a new one joins. The same words the teacher was asked in. */
+const coverEnds = (g) => {
+  const who = [g.absent && `${g.absent} is back`, g.incoming && `${g.incoming} joins`].filter(Boolean).join(' or ') || 'a teacher joins';
+  return g.until ? `${calDay(g.until)}, or sooner if ${who}` : who;
+};
+
 const peopleUi = { sub: 'students', filter: 'all', q: '', open: null, act: null, notice: null, shown: 15 };
 const todayLocal = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const shortDay = (day) => new Date(`${String(day).slice(0, 10)}T12:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
@@ -2000,7 +2006,7 @@ function teachersTab(data) {
       h('div', { class: 'row' }, h('div', { class: 'person' }, avatar(t.name), h('div', null, h('div', { class: 'who' }, t.name), h('div', { class: 'muted small' }, [...new Set(t.grants.map((g) => g.subject).filter(Boolean))].join(', ') || 'Teacher'))),
         button(isOpen ? 'Close' : 'Manage', () => { peopleUi.open = isOpen ? null : key; peopleUi.act = null; show(); }, 'ghost sm')),
       h('div', { class: 'quick' }, sections(t)),
-      covers.map((g) => h('div', { class: 'row', style: 'margin-top:10px' }, h('div', { class: 'muted small' }, `Covering ${g.subject} in ${g.className} until ${g.until ? `${calDay(g.until)}, or sooner if a teacher joins` : 'a teacher joins'}`),
+      covers.map((g) => h('div', { class: 'row', style: 'margin-top:10px' }, h('div', { class: 'muted small' }, `Covering ${g.subject} in ${g.className} until ${coverEnds(g)}`),
         confirmButton('End cover', 'Tap again to end', async () => { await api('/coordinator/covers/end', { method: 'POST', body: { teacherId: g.staffId } }); toast('Cover ended'); return show(); }, 'ghost sm'))),
       isOpen ? h('div', { class: 'panel' }, h('div', { class: 'actions', style: 'margin-top:0' },
         own.length ? [choose('replace', 'Replace'), choose('inactive', 'Make inactive'), choose('delete', 'Delete', 'danger sm')] : h('span', { class: 'muted small' }, 'Only covers another section.')), form) : null);
