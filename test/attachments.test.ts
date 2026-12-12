@@ -188,7 +188,7 @@ describe('a teacher answers a student, with or without a file', () => {
   }
 
   it('can send feedback that is only a file, and the student can open it (and nobody else can)', async () => {
-    const { w, work } = await submitted();
+    const { w, work, id } = await submitted();
     const file = await upload(w, 'anita', 'corrected.jpg', 4000, 'image/jpeg');
     const sent = await post(w, 'anita', `/teacher/work/${work}/feedback`, { text: '', decision: 'needs_revision', attachmentIds: [file], requestId: rid('fb') });
     expect(sent.status, JSON.stringify(sent.body)).toBe(200);
@@ -205,6 +205,10 @@ describe('a teacher answers a student, with or without a file', () => {
     expect(await opens(w, 'kavita', back.files[0].id)).toBe(404); // the Science teacher of the same class
     expect(await opens(w, 'meera', back.files[0].id)).toBe(404); // the coordinator
     expect(await opens(w, 'anita', back.files[0].id)).toBe(200);
+
+    // The teacher's own screen shows what was attached to the feedback, and can open it.
+    const row = (await w.api<any>('anita', `/teacher/assignments/${id}`)).body.work.find((r: any) => r.workId === work);
+    expect(row.feedback).toMatchObject([{ text: '', decision: 'needs_revision', files: [{ id: back.files[0].id, name: 'corrected.jpg', kind: 'photo' }] }]);
   });
 
   it('can send feedback with words and a file, and words alone as always', async () => {

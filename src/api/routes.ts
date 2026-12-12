@@ -227,8 +227,9 @@ api.get('/teacher/assignments/:id', async (c) => {
            FROM submissions sub JOIN work w ON w.id = sub.work_id WHERE w.assignment_id = ? ORDER BY sub.id`, id,
   );
   const feedback = await many<any>(
-    db, `SELECT f.work_id, f.text, f.decision, f.created_at FROM feedback f JOIN work w ON w.id = f.work_id WHERE w.assignment_id = ? ORDER BY f.id`, id,
+    db, `SELECT f.work_id, f.source_key, f.text, f.decision, f.created_at FROM feedback f JOIN work w ON w.id = f.work_id WHERE w.assignment_id = ? ORDER BY f.id`, id,
   );
+  const onFeedback = await workFiles(db, feedback.map((f) => f.work_id), 'feedback'); // what the teacher attached to it
   const when = (v: string | null) => (v ? formatWhen(v, grant.timezone) : null);
   return c.json({
     assignment: {
@@ -241,7 +242,7 @@ api.get('/teacher/assignments/:id', async (c) => {
       overdue: isOverdue(w.status, a.due_at), delivered: !!w.delivered_at, seen: !!w.seen_at, note: w.note, flag: w.flag,
       late: !!w.submitted_at && w.submitted_at > a.due_at && ['submitted', 'completed', 'needs_revision'].includes(w.status),
       submissions: submissions.filter((s) => s.work_id === w.id).map((s) => ({ id: s.id, kind: s.kind, text: s.text, mime: s.mime, fileName: s.file_name, hasFile: !!s.has_file, at: when(s.created_at) })),
-      feedback: feedback.filter((f) => f.work_id === w.id).map((f) => ({ text: f.text, decision: f.decision, at: when(f.created_at) })),
+      feedback: feedback.filter((f) => f.work_id === w.id).map((f) => ({ text: f.text, decision: f.decision, at: when(f.created_at), files: onFeedback.get(`${w.id}|${f.source_key}`) ?? [] })),
     })),
   });
 });
