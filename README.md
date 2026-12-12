@@ -541,7 +541,7 @@ from nodejs.org is fine.
 
 ```bash
 npm install
-npm test            # unit and scenario tests
+npm test            # unit and scenario tests (and a scan of public/app.js for screens that would print "null")
 npm run e2e         # the interview scenario on the real Workers runtime, no accounts needed
 npm run typecheck
 ```
@@ -696,6 +696,9 @@ feed the Activity tab. Names and message text stay in the database and are not p
   the automated tests. A pilot needs each person on their own phone, and that has not been tried.
 - The Mini App's file picker and file links were tried in desktop Chrome and Telegram Web, not in a phone's
   in-app browser. On a phone, check **Attach files** and opening a file once.
+- The Mini App has no browser-based test. The screens were looked at in desktop Chrome through the live bot, and
+  `test/app-dom.test.ts` scans the code for one known mistake (a null handed to the DOM prints the word "null"). A
+  test that clicks through every screen in a simulated browser would be the next step.
 
 **Production next:** a queue for sending, migrations, per-school settings and onboarding import,
 names replaced before model calls, alerting on `model_failure` and `send_failed`, retention rules.
