@@ -16,6 +16,7 @@ import { coverFlagsOf, coverKey, endCovers, findGaps, INACTIVE_PREFIX, releaseAl
 import { noticeStudents } from '../messaging/outbox';
 import { createInvite, inviteStatement, newCode } from './onboarding';
 import type { StaffRow } from './access';
+import { moveKey, noticeLeft } from './transfer';
 import { excuseOpenWork } from './work';
 
 const clean = (s: string, max = 80) => s.trim().replace(/\s+/g, ' ').slice(0, max);
@@ -27,12 +28,12 @@ export type StudentState = 'active' | 'inactive' | 'transferred';
 export interface Transfer { schoolId: number; on: string; note: string | null; className: string | null }
 export const transferKey = (studentId: number) => `transferred:${studentId}`;
 
-interface Facts { school_id: number; name: string; class_id: number | null; class_name: string | null }
+interface Facts { school_id: number; name: string; class_id: number | null; class_name: string | null; enrolment_id: number | null }
 
 const factsOf = (db: D1Database, studentId: number) =>
   one<Facts>(
     db,
-    `SELECT s.school_id, s.name, e.class_id, c.name AS class_name FROM students s
+    `SELECT s.school_id, s.name, e.class_id, c.name AS class_name, e.id AS enrolment_id FROM students s
        LEFT JOIN enrolments e ON e.student_id = s.id AND e.active = 1 LEFT JOIN classes c ON c.id = e.class_id WHERE s.id = ?`,
     studentId,
   );
@@ -43,6 +44,7 @@ export async function inactivateStudent(db: D1Database, studentId: number, actor
   if (!s || s.class_id == null) return 'not_active';
   await run(db, `UPDATE enrolments SET active = 0, ended_at = ? WHERE student_id = ? AND active = 1`, nowIso(), studentId);
   await excuseOpenWork(db, studentId);
+  await noticeLeft(db, { studentId, name: s.name, schoolId: s.school_id, classId: s.class_id, className: s.class_name ?? '', enrolmentId: s.enrolment_id!, why: 'inactive' });
   await record(db, { type: 'student_inactivated', schoolId: s.school_id, classId: s.class_id, studentId, actorUserId, detail: `${s.name} (${s.class_name})` });
   return 'ok';
 }
@@ -95,6 +97,7 @@ export async function transferStudent(
       .bind(transferKey(studentId), JSON.stringify({ schoolId: s.school_id, on: input.on, note, className: last } satisfies Transfer)),
   ]);
   await excuseOpenWork(db, studentId);
+  if (s.class_id != null) await noticeLeft(db, { studentId, name: s.name, schoolId: s.school_id, classId: s.class_id, className: s.class_name ?? '', enrolmentId: s.enrolment_id!, why: 'transferred' });
   await record(db, { type: 'student_transferred', schoolId: s.school_id, classId: s.class_id, studentId, actorUserId, detail: `${s.name}${last ? ` (${last})` : ''}${note ? ` · ${note}` : ''}` });
   return 'ok';
 }
@@ -118,7 +121,7 @@ export async function deleteStudent(db: D1Database, studentId: number, actorUser
     db.prepare('DELETE FROM invites WHERE student_id = ?').bind(studentId),
     db.prepare('DELETE FROM enrolments WHERE student_id = ?').bind(studentId),
     db.prepare('UPDATE users SET acting_as = NULL WHERE acting_as = ?').bind(`student:${studentId}`),
-    db.prepare('DELETE FROM settings WHERE key = ?').bind(transferKey(studentId)),
+    db.prepare('DELETE FROM settings WHERE key IN (?, ?)').bind(transferKey(studentId), moveKey(studentId)),
     db.prepare('DELETE FROM students WHERE id = ?').bind(studentId),
     eventStatement(db, { type: 'student_deleted', schoolId: s.school_id, classId: s.class_id, actorUserId, detail: `${s.name}${s.class_name ? ` (${s.class_name})` : ''}` }),
   ]);

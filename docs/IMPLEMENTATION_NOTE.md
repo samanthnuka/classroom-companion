@@ -11,6 +11,8 @@ School → classes (sections). A Telegram account is a **user**; **staff grants*
 
 Every check is server-side in one file, for the API and every bot button. Students reach only their own work. Teachers manage tasks they set, or in their subject in that section, so co-teachers cannot edit each other's. Coordinators see their school's counts and rosters, never student work or files. They add, move, make inactive, transfer or delete students, add, replace or deactivate teachers, and ask a teacher to cover a subject that has none; nothing moves until that teacher accepts, and the section's students are told. The Mini App's identity is verified from Telegram's signed data.
 
+**A student who moves section** keeps what they handed in (their old open work is closed). In the new section they get its earlier tasks that were for the whole section and fell due in the last 30 days (40 at most), put on their list as **catch-up**, not overdue, and not chased by reminders. A task is left out when its subject matches and its title is the same as, or too like to tell from, something they already handed in (by words and numbers; unclear counts as like), and the teacher is shown which were left out and why. Every teacher of both sections is told once; the new teacher sees the student near the top of Talk to and a read-only list of their earlier work in that subject. All by rules, no model, no query per student.
+
 ## State model
 Assignment: draft → published → cancelled. Work: assigned, acknowledged, in progress, blocked, submitted, needs revision, completed, cancelled, excused. Overdue is derived, not stored. Questions and upload problems are flags beside the state. All changes are compare-and-set.
 

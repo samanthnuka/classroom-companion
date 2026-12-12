@@ -326,7 +326,7 @@ async function scenario() {
   const row = (await api('Anita', `/teacher/assignments/${made.body.assignmentId}`)).body.work.find((w: any) => w.name === 'Aarav Sharma');
   check('the teacher sees it, and can open it', row?.submissions?.[0]?.kind === 'photo' && (await fetch(`${APP}/api/submissions/${row.submissions[0].id}/file`, { headers: { authorization: `tma ${initData('Anita')}` } })).status === 200);
 
-  heading('2. A teacher is away: a cover is asked for, and only a yes hands the section over');
+  heading('9. A teacher is away: a cover is asked for, and only a yes hands the section over');
   await join('Prakash', 'Prakash Menon');
   const staffOf = async (name: string) => (await api('Meera', `/coordinator/schools/${school}/people`)).body.teachers.find((t: any) => t.name === name).grants[0].staffId;
   check('Anita is made inactive', (await api('Meera', `/coordinator/teachers/${await staffOf('Anita Rao')}/inactivate`, {})).status === 200);
@@ -344,6 +344,32 @@ async function scenario() {
   check('and its students are told', sent.some((m) => m.chat_id === PEOPLE.Aarav && m.text.includes('Prakash Menon will take Maths')));
   check('and Meera is told it is done', sent.some((m) => m.chat_id === PEOPLE.Meera && m.text.includes('accepted Maths for 8B')));
   check('a second answer finds it closed', (await api('Prakash', `/covers/requests/${waiting[0].id}/accept`, {})).body.result === 'closed');
+
+  heading('10. A student is moved to the other section: carried forward, teachers told, nothing done twice');
+  const eightA = (await api('Prakash', '/teacher/classes')).body.classes.find((c: any) => c.className === '8A').classId;
+  const set = (title: string) => api('Prakash', '/teacher/assignments', { classId: eightA, title, instructions: `${title}, please.`, dueLocal: '2026-12-29T18:00', requestId: `e2e-move-${title}` });
+  check('8A already has two Maths tasks: one like what Aarav finished in 8B, and one new', (await set('Exercise 4.2 homework')).status === 200 && (await set('Geometry chapter 3')).status === 200);
+  const mark = sent.length;
+  const moved = await api('Meera', `/coordinator/students/${me}/move`, { classId: eightA });
+  check('Meera moves Aarav from 8B to 8A', moved.status === 200);
+  await sleep(500);
+  const told = sent.slice(mark);
+  const once = (who: Who, part: string) => told.filter((m) => m.chat_id === PEOPLE[who] && m.text.includes(part)).length;
+  check('Prakash teaches both sections and is told once, as the teacher of both', once('Prakash', 'Aarav Sharma has joined 8A from 8B') === 1 && told.some((m) => m.chat_id === PEOPLE.Prakash && m.text.includes('You teach both sections')));
+  check('Vikram, who teaches 8A, is told', once('Vikram', 'Aarav Sharma has joined 8A from 8B') === 1);
+  check('Meera is not sent it', once('Meera', 'has joined 8A') === 0);
+  const list = (await api('Aarav', `/student/${me}/work`)).body;
+  const titles = list.todo.map((w: any) => w.title);
+  check('Aarav gets the new Maths task in 8A', titles.includes('Geometry chapter 3'));
+  check('and not the one like what he already did', !titles.includes('Exercise 4.2 homework'));
+  check('what he handed in in 8B stays on his record', list.done.some((w: any) => w.title === 'Read chapter 5' && w.status === 'submitted') && list.done.some((w: any) => w.title.startsWith('Do exercise') || w.status === 'completed'));
+  check('he gets the new task the usual way, and one welcome that says what was left out', told.some((m) => m.chat_id === PEOPLE.Aarav && m.text.includes('new Maths homework') && m.text.includes('Geometry chapter 3')) && told.filter((m) => m.chat_id === PEOPLE.Aarav && m.text.includes('welcome to 8A') && m.text.includes('I left out 1 task')).length === 1);
+  const talk = (await api('Prakash', '/teacher/today')).body.needsYou;
+  check('Prakash has him in his Talk to list as a student who moved in', talk.some((p: any) => p.name === 'Aarav Sharma' && p.items.some((i: any) => i.code === 'moved_in' && i.label === 'Moved in from 8B')));
+  const hist = await api('Prakash', `/teacher/students/${me}/history`);
+  check('Prakash can see what he did before, in Maths, and what was left out', hist.status === 200 && hist.body.from === '8B' && hist.body.skipped.some((k: any) => k.title === 'Exercise 4.2 homework') && hist.body.earlier.length >= 1);
+  check('and nobody else can: Anita, no longer teaching, is refused', (await api('Anita', `/teacher/students/${me}/history`)).status === 404);
+  check('Diya, still in 8B, is refused too', (await api('Diya', `/teacher/students/${me}/history`)).status === 404);
 }
 
 async function main() {

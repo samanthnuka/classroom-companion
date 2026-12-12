@@ -6,6 +6,7 @@ import { many, nowIso, one, run } from '../lib/db';
 import { record } from '../lib/log';
 import { backfillStudent } from './assignments';
 import { endCovers, releaseAlerts } from './covers';
+import { carryForward, doneBefore } from './transfer';
 import { excuseOpenWork } from './work';
 
 const ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'; // no 0/O or 1/I
@@ -174,21 +175,34 @@ export async function reinviteStudent(db: D1Database, studentId: number): Promis
   return createInvite(db, { schoolId: s.school_id, kind: 'student', classId: s.class_id, studentId, displayName: s.name });
 }
 
-/** Move within the school. History stays with the old class; unfinished old work is excused. */
+/**
+ * Move within the school. History stays with the old class; unfinished old work is closed. In the new
+ * section they get its earlier tasks to catch up on, except work like what they have already done, and
+ * every teacher of both sections is told (see transfer.ts).
+ */
 export async function moveStudent(db: D1Database, studentId: number, newClassId: number, actorUserId: number): Promise<boolean> {
-  const s = await one<{ school_id: number; class_id: number; name: string }>(
+  const s = await one<{ school_id: number; class_id: number; name: string; class_name: string }>(
     db,
-    `SELECT s.school_id, s.name, e.class_id FROM students s JOIN enrolments e ON e.student_id = s.id AND e.active = 1 WHERE s.id = ?`,
+    `SELECT s.school_id, s.name, e.class_id, c.name AS class_name FROM students s JOIN enrolments e ON e.student_id = s.id AND e.active = 1
+       JOIN classes c ON c.id = e.class_id WHERE s.id = ?`,
     studentId,
   );
   const target = await one<{ school_id: number; name: string }>(db, 'SELECT school_id, name FROM classes WHERE id = ?', newClassId);
   if (!s || !target || target.school_id !== s.school_id || s.class_id === newClassId) return false;
 
-  await run(db, `UPDATE enrolments SET active = 0, ended_at = ? WHERE student_id = ? AND active = 1`, nowIso(), studentId);
-  await run(db, `INSERT INTO enrolments (student_id, class_id, started_at) VALUES (?,?,?)`, studentId, newClassId, nowIso());
+  // What they have done is read first: it is what keeps the same work from being given twice.
+  const done = await doneBefore(db, studentId);
+  const at = nowIso();
+  // One batch: they are never in no section, or in two.
+  const [, inserted] = await db.batch<{ id: number }>([
+    db.prepare(`UPDATE enrolments SET active = 0, ended_at = ? WHERE student_id = ? AND active = 1`).bind(at, studentId),
+    db.prepare(`INSERT INTO enrolments (student_id, class_id, started_at) VALUES (?,?,?) RETURNING id`).bind(studentId, newClassId, at),
+  ]);
 
   await excuseOpenWork(db, studentId, s.class_id);
-  await backfillStudent(db, studentId);
-  await record(db, { type: 'student_moved', schoolId: s.school_id, classId: newClassId, studentId, actorUserId, detail: `${s.name} → ${target.name}` });
+  await carryForward(db, {
+    studentId, name: s.name, schoolId: s.school_id, fromId: s.class_id, fromName: s.class_name, toId: newClassId, toName: target.name,
+    enrolmentId: inserted.results[0].id, actorUserId, done,
+  });
   return true;
 }

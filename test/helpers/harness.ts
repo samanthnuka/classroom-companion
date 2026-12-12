@@ -151,6 +151,8 @@ export class World {
 
   async setup() {
     await runSetup(this.env, 'seed', ORIGIN);
+    // The classes have been running for a month: a task that fell due earlier fell due while the students were already in the class.
+    await this.env.DB.prepare('UPDATE enrolments SET started_at = ?').bind(new Date(Date.now() - 30 * 86_400_000).toISOString()).run();
     return this;
   }
 

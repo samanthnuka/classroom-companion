@@ -2,10 +2,12 @@
 // It separates the cases a WhatsApp group cannot: could not get it, no sign of seeing it,
 // saw it but silent, stuck, done on paper. Computed entirely by rules from stored facts.
 
-import { many, nowIso } from '../lib/db';
+import { many, marks, nowIso } from '../lib/db';
 import { formatWhen } from '../lib/time';
+import { POLICY } from '../policy';
 import { managedFilter, type Principal } from './access';
-import { isOpen, SHOW_IN_CLASS, STATUS_LABEL, type WorkStatus } from './status';
+import { isOpen, OPEN_STATUSES, SHOW_IN_CLASS, STATUS_LABEL, type WorkStatus } from './status';
+import { isCatchUp } from './transfer';
 
 export interface TriageItem {
   workId: number;
@@ -36,7 +38,13 @@ interface Row {
   submitted_at: string | null; blocked_at: string | null; flag_at: string | null;
   assignment_id: number; title: string; due_at: string; student_id: number; student_name: string;
   user_id: number | null; reachable: number | null; class_name: string; timezone: string;
+  /** When the student joined this section (null when they are not in it now), and the section they came from if that was recent. */
+  enrolled_at?: string | null;
+  moved_from?: string | null;
 }
+
+/** A student who has just moved into the section ranks just under "stuck": they are new, behind, and nobody has met them yet. */
+export const MOVED_IN_SCORE = 97;
 
 const HOUR = 3600_000;
 const DUE_SOON_FOR_TRIAGE_HOURS = 30; // "tomorrow" as seen at 7 am
@@ -61,6 +69,8 @@ export function reasonFor(r: Row, now: Date): { code: string; label: string; sco
   if (r.user_id == null) return { code: 'not_linked', label: 'Cannot receive it: has not joined yet', score: overdue ? 95 : 75 };
   if (r.reachable === 0) return { code: 'unreachable', label: 'Cannot receive it: has blocked the bot', score: 90 };
   if (overdue) {
+    // Fell due before they joined this section: that is what the "moved in" line is about, not an overdue task.
+    if (isCatchUp(r.due_at, r.enrolled_at)) return null;
     if (r.status !== 'assigned') return { code: 'overdue', label: `Overdue (${STATUS_LABEL[r.status].toLowerCase()})`, score: 80 };
     return r.seen_at
       ? { code: 'overdue_silent', label: 'Overdue: saw it, never replied', score: 84 }
@@ -83,18 +93,26 @@ export async function buildTriage(db: D1Database, p: Principal, now: Date = new 
     db,
     `SELECT w.id AS work_id, w.status, w.flag, w.note, w.delivered_at, w.seen_at, w.submitted_at, w.blocked_at, w.flag_at,
             a.id AS assignment_id, a.title, a.due_at, s.id AS student_id, s.name AS student_name, s.user_id, u.reachable,
-            c.name AS class_name, sc.timezone
+            c.name AS class_name, sc.timezone, en.started_at AS enrolled_at,
+            CASE WHEN en.started_at > ? THEN (SELECT c2.name FROM enrolments e2 JOIN classes c2 ON c2.id = e2.class_id
+                  WHERE e2.student_id = en.student_id AND e2.id < en.id AND e2.class_id <> en.class_id ORDER BY e2.id DESC LIMIT 1) END AS moved_from
        FROM work w
        JOIN assignments a ON a.id = w.assignment_id AND a.status = 'published'
        JOIN students s ON s.id = w.student_id
        JOIN classes c ON c.id = a.class_id
        JOIN schools sc ON sc.id = a.school_id
        LEFT JOIN users u ON u.id = s.user_id
+       LEFT JOIN enrolments en ON en.student_id = w.student_id AND en.class_id = a.class_id AND en.active = 1
       WHERE ${mine.sql}
         AND w.status NOT IN ('cancelled','excused')
-        AND (a.due_at > ? OR w.status IN ('submitted','blocked') OR w.flag IS NOT NULL)`,
+        AND (a.due_at > ? OR w.status IN ('submitted','blocked') OR w.flag IS NOT NULL
+             -- what a student who has just moved in is catching up on, however long ago it fell due
+             OR (w.status IN (${marks(OPEN_STATUSES.length)}) AND a.due_at <= en.started_at AND en.started_at > ?))`,
+    nowIso(new Date(now.getTime() - POLICY.movedInDays * 24 * HOUR)),
     ...mine.params,
     nowIso(new Date(now.getTime() - 7 * 24 * HOUR)),
+    ...OPEN_STATUSES,
+    nowIso(new Date(now.getTime() - POLICY.movedInDays * 24 * HOUR)),
   );
 
   const people = new Map<number, TriagePerson>();
@@ -104,6 +122,7 @@ export async function buildTriage(db: D1Database, p: Principal, now: Date = new 
   const fine = new Set<number>(); // has a task with nothing to chase
   const waiting = new Set<number>(); // a task due soon has not reached them yet
   const since = nowIso(new Date(now.getTime() - 24 * HOUR));
+  const movers = new Map<number, Mover>();
   for (const r of rows) {
     if (r.submitted_at && r.submitted_at >= since) recent.handedIn++;
     if (r.status === 'blocked' && r.blocked_at && r.blocked_at >= since) recent.stuck++;
@@ -112,8 +131,16 @@ export async function buildTriage(db: D1Database, p: Principal, now: Date = new 
       toReview.push({ workId: r.work_id, assignmentId: r.assignment_id, name: r.student_name, className: r.class_name, title: r.title, submittedAt: r.submitted_at });
       continue;
     }
+    // Moved in from another section: what fell due before they came is theirs to catch up on, and is told as one line below.
+    const catching = isOpen(r.status) && isCatchUp(r.due_at, r.enrolled_at);
+    if (r.moved_from && r.enrolled_at) {
+      const m = movers.get(r.student_id) ?? { studentId: r.student_id, name: r.student_name, className: r.class_name, from: r.moved_from, at: r.enrolled_at, open: 0 };
+      if (catching) m.open++;
+      movers.set(r.student_id, m);
+    }
     const reason = reasonFor(r, now);
     if (!reason) {
+      if (catching) continue;
       // Not urgent yet, but neither silence nor a message still on its way counts as on track.
       if (r.status !== 'assigned') fine.add(r.student_id);
       else if (r.delivered_at) quiet.set(r.student_id, r.student_name);
@@ -134,6 +161,7 @@ export async function buildTriage(db: D1Database, p: Principal, now: Date = new 
       at: reason.code === 'stuck' ? r.blocked_at : ['question', 'not_received', 'cant_upload'].includes(reason.code) ? r.flag_at : null,
     });
   }
+  addMovedIn(movers, people, now);
   // The first item is the one the briefing names, so the most urgent goes first.
   for (const person of people.values()) person.items.sort((a, b) => b.score - a.score);
   const needsYou = [...people.values()].sort((a, b) => b.score - a.score || b.items.length - a.items.length || a.name.localeCompare(b.name));
@@ -143,4 +171,27 @@ export async function buildTriage(db: D1Database, p: Principal, now: Date = new 
   const noReply = [...quiet].filter(([id]) => !people.has(id)).map(([, name]) => name).sort();
   const notJoined = [...absent.values()].sort();
   return { needsYou, toReview, noReply, notJoined, onTrack, total: rows.length, recent };
+}
+
+interface Mover { studentId: number; name: string; className: string; from: string; at: string; open: number }
+
+/**
+ * Students who have just moved into one of this teacher's sections come near the top of "Talk to": they are
+ * new to the class, behind on what it has done, and nobody here has met them. It stays while they still have
+ * earlier work open that this teacher gives, and for a couple of days anyway, then it goes by itself.
+ * Worked out from the rows already read, so it costs no query of its own.
+ */
+function addMovedIn(movers: Map<number, Mover>, people: Map<number, TriagePerson>, now: Date) {
+  for (const m of movers.values()) {
+    const fresh = new Date(m.at).getTime() > now.getTime() - POLICY.movedInSettleDays * 86_400_000;
+    if (!m.open && !fresh) continue;
+    let person = people.get(m.studentId);
+    if (!person) people.set(m.studentId, (person = { studentId: m.studentId, name: m.name, className: m.className, score: 0, items: [] }));
+    person.score = Math.max(person.score, MOVED_IN_SCORE);
+    person.items.push({
+      workId: 0, assignmentId: 0, code: 'moved_in', score: MOVED_IN_SCORE, at: m.at, note: null, due: '',
+      label: `Moved in from ${m.from}`,
+      title: m.open ? `${m.open === 1 ? '1 earlier task' : `${m.open} earlier tasks`} to catch up` : 'new to the class, nothing earlier to catch up on',
+    });
+  }
 }

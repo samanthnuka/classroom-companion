@@ -9,7 +9,7 @@ import type { Button } from '../telegram/api';
 export type OutboxKind =
   | 'assignment' | 'change' | 'cancel' | 'reminder' | 'feedback'
   | 'teacher_alert' | 'teacher_note' | 'digest' | 'vacancy' | 'file'
-  | 'cover_request' | 'cover_reply' | 'cover_start' | 'cover_end';
+  | 'cover_request' | 'cover_reply' | 'cover_start' | 'cover_end' | 'student_moved' | 'catch_up';
 
 export interface RenderContext {
   kind: OutboxKind;
@@ -182,6 +182,46 @@ export function render(c: RenderContext): Rendered | null {
         : p.how === 'joined' ? `${p.name} has joined as your new ${p.subject} teacher. ${p.cover}'s cover is over.`
         : `${p.cover} no longer covers ${p.subject} for ${p.className}. Your school will tell you who takes it next.`;
       return { text: `📣 ${who}, ${p.subject} in ${p.className}\n\n${line}\n\nYour ${p.subject} homework stays as it is.` };
+    }
+
+    // To a student who moved section: the new section's earlier tasks, put on their list, in one message.
+    case 'catch_up': {
+      const p = c.payload;
+      const items: { subject: string | null; title: string; dueAt: string }[] = p.items ?? [];
+      const list = items.map((i) => `• ${i.subject ? `${i.subject}: ` : ''}${i.title} (was due ${formatWhen(i.dueAt, c.tz)})`).join('\n');
+      const more = p.late > items.length ? `\n…and ${p.late - items.length} more in the app.` : '';
+      const parts = [
+        p.late ? `Your teachers put ${count(p.late, 'earlier task')} on your list so you can catch up:\n${list}${more}` : null,
+        p.skipped ? `I left out ${count(p.skipped, 'task')} that ${p.skipped === 1 ? 'looks' : 'look'} like work you already did in ${p.from}.` : null,
+      ].filter(Boolean).join('\n\n');
+      const close = p.late
+        ? 'These were set before you came, so none of them is late. Your teachers know you are new and will help you plan what to do first.'
+        : 'Your teachers know you are new and will help you settle in.';
+      return { text: `👋 ${who}, welcome to ${p.to}!\n\n${parts}\n\n${close}`, buttons: [openApp(c.publicUrl)] };
+    }
+
+    // To every teacher of both sections when a student moves. Counts and titles only, no words of the student's.
+    case 'student_moved': {
+      const p = c.payload;
+      const who = `${p.teacher ?? 'you'}${p.subjects?.length ? ` · ${p.subjects.join(', ')}` : ''}`;
+      if (p.why === 'transferred') {
+        return { text: `📤 ${p.student} has been given a transfer certificate and has left ${p.from}. (For ${who})\n\nTheir unfinished work is closed. What they handed in stays on record.` };
+      }
+      if (p.why === 'inactive') {
+        return { text: `⏸️ ${p.student} is not active in ${p.from} for now. (For ${who})\n\nTheir unfinished work is closed, and comes back if they do.` };
+      }
+      if (!p.joins) {
+        return { text: `📤 ${p.student} has moved from ${p.from} to ${p.to}. (For ${who})\n\nTheir unfinished ${p.from} work is closed.${p.finished ? ` What they handed in (${count(p.finished, 'task')}) stays on record.` : ''}` };
+      }
+      const lines = [
+        `📥 ${p.student} has joined ${p.to} from ${p.from}. (For ${who})`,
+        p.finished ? `In ${p.from} they had finished ${count(p.finished, 'task')} in your subject.` : null,
+        p.added ? `${count(p.added, 'earlier task')} ${p.added === 1 ? 'is' : 'are'} on their list to catch up${p.late ? `, ${p.late} already past due` : ''}.` : 'No earlier task was added to their list.',
+        p.skipped ? `${count(p.skipped, 'task')} left out, because ${p.skipped === 1 ? 'it looks' : 'they look'} like work they already did. If ${p.skipped === 1 ? 'it' : 'one'} should be done again, set it as a new task.` : null,
+        p.leaves ? 'You teach both sections, so you know them already.' : null,
+        'Please check in with them and help them get on track. They are near the top of your Talk to list for now.',
+      ].filter(Boolean);
+      return { text: lines.join('\n\n'), buttons: [openApp(c.publicUrl, 'Open Talk to list')] };
     }
   }
 }

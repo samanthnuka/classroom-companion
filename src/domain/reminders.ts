@@ -49,6 +49,8 @@ export interface Candidate {
   blocked_at: string | null;
   reviewed_at: string | null;
   due_at: string;
+  /** When the student joined this section; null when they are not in it now. */
+  enrolled_at?: string | null;
   assignment_id: number;
   title: string;
   subject: string | null;
@@ -72,6 +74,8 @@ export function decide(c: Candidate, now: Date): Decision {
 
   if (!isOpen(c.status)) return { skip: `${STATUS_LABEL[c.status].toLowerCase()}: nothing to chase` };
   if (c.flag === 'cant_upload') return { skip: 'says it is done but cannot send it: waiting for the teacher' };
+  // Moved in from another section: what was already due before they came is theirs to catch up on, with the teacher. Not a nudge.
+  if (c.enrolled_at && c.due_at <= c.enrolled_at) return { skip: 'fell due before they joined this section: the teacher follows up' };
   if (c.user_id == null) return { skip: 'not linked yet: shown to the teacher instead' };
   if (c.reachable === 0) return { skip: 'blocked the bot: shown to the teacher instead' };
   // Opening the app counts as delivery, but nobody is nudged about a message that is still to come.
@@ -115,13 +119,14 @@ export async function runReminders(env: Env, opts: { asOf?: Date; only?: { sql: 
   const candidates = await many<Candidate>(
     db,
     `SELECT w.id AS work_id, w.student_id, s.name AS student_name, s.user_id, u.reachable, w.status, w.flag, w.delivered_at,
-            w.blocked_at, w.reviewed_at, w.note, a.due_at, a.id AS assignment_id, a.title, a.subject, a.teacher_id, a.school_id, a.class_id,
+            w.blocked_at, w.reviewed_at, w.note, a.due_at, e.started_at AS enrolled_at, a.id AS assignment_id, a.title, a.subject, a.teacher_id, a.school_id, a.class_id,
             sc.timezone, sc.quiet_start, sc.quiet_end
        FROM work w
        JOIN assignments a ON a.id = w.assignment_id AND a.status = 'published'
        JOIN students s ON s.id = w.student_id
        JOIN schools sc ON sc.id = a.school_id
        LEFT JOIN users u ON u.id = s.user_id
+       LEFT JOIN enrolments e ON e.student_id = w.student_id AND e.class_id = a.class_id AND e.active = 1
       WHERE w.status NOT IN ('completed','cancelled','excused') AND a.due_at > ? ${scope}
       -- Work that can still be reminded comes first, so the cap never hides it behind old rows.
       ORDER BY (w.status <> 'submitted' AND a.due_at > ?) DESC, a.due_at LIMIT 1000`,

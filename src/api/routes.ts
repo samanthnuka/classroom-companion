@@ -11,7 +11,7 @@ import { formatWhen, fromLocalInput, inQuietHours, localDayKey, toLocalInput } f
 import {
   AccessDenied, asChosen, asTeacher, bothSections, deny, loadPrincipal, ownsStudent, requireClassManager, requireCoordinatedClass,
   requireCoordinatedCoverRequest, requireCoordinatedInvite, requireCoordinatedRecord, requireCoordinatedStudent, requireCoordinatedTeacher,
-  requireCoordinator, requireCoverRequestFor, requireAttachment, requireOwnWork, requireTeacherAssignment, requireTeacherClass, requireTeacherWork, requireUploads, managedFilter,
+  requireCoordinator, requireCoverRequestFor, requireAttachment, requireOwnWork, requireTeacherAssignment, requireTeacherClass, requireTeacherOfStudent, requireTeacherWork, requireUploads, managedFilter,
   manages, teachingClassIds, coordinates, teacherNameSql, type Principal, type StudentProfile, type UserRow,
 } from '../domain/access';
 import { attach, MAX_BYTES, MAX_FILES, queueTaskFiles, receiveUpload, sendWorkFiles, taskFiles, UploadRefused, workFiles } from '../domain/attachments';
@@ -23,11 +23,12 @@ import {
   coordinatorAlerts, coordinatorScope, markLooked, studentAlerts, studentScope, studentSubjects, teacherAlerts, teacherScope,
 } from '../domain/alerts';
 import { acceptCover, declineCover, endCover, pendingFor, requestCover, withdrawCover } from '../domain/covers';
+import { isCatchUp, studentHistory } from '../domain/transfer';
 import { cancelAssignment, createDraft, getAssignment, publishAssignment, sameDayWorkload, updateAssignment } from '../domain/assignments';
 import { addStudents, createClass, createInvite, moveStudent, reinviteStudent } from '../domain/onboarding';
 import { runReminders } from '../domain/reminders';
 import { classOverview } from '../domain/school';
-import { isOpen, isOverdue, statusText, studentStatusText, type WorkStatus } from '../domain/status';
+import { isOpen, isOverdue, OPEN_STATUSES, statusText, studentStatusText, type WorkStatus } from '../domain/status';
 import { buildTriage } from '../domain/triage';
 import { acknowledge, addPages, addSubmission, giveFeedback, getWork, markSeen, receivedInClass, reportBlocked, reportProgress, sendTeacherNote, type SubmitResult } from '../domain/work';
 import { CASES, runCase } from '../llm/golden';
@@ -346,6 +347,13 @@ api.post('/teacher/assignments/:id/publish', async (c) => {
   return c.json(await publishAssignment(c.env.DB, id, p.user.id));
 });
 
+/** What a student did in their earlier sections, in this teacher's subject: for a student who has moved in. */
+api.get('/teacher/students/:studentId/history', async (c) => {
+  const p = c.get('p');
+  const student = await requireTeacherOfStudent(c.env.DB, p, idParam(c.req.param('studentId')));
+  return c.json(await studentHistory(c.env.DB, p, student));
+});
+
 api.post('/teacher/assignments/:id/cancel', async (c) => {
   const p = c.get('p');
   const { id } = await requireTeacherAssignment(c.env.DB, p, idParam(c.req.param('id')));
@@ -486,15 +494,20 @@ api.get('/student/:studentId/work', async (c) => {
   const me = p.students.find((s) => s.studentId === studentId)!;
   // One subject's tab (an empty `subject` is the work that has none): only what is shown is marked as seen.
   const subject = c.req.query('subject');
-  const rows = await many<any>(
+  // Everything still open comes first, soonest due, then the latest that is done. They are asked for apart so that
+  // a long record of finished work can never push an old open task off the list.
+  const listed = (open: boolean, limit: number) => many<any>(
     db,
-    `SELECT w.id, w.status, w.note, a.id AS assignment_id, a.title, a.subject, a.instructions, a.due_at,
+    `SELECT w.id, w.status, w.note, a.id AS assignment_id, a.title, a.subject, a.instructions, a.due_at, e.started_at AS enrolled_at,
             ${teacherNameSql()} AS teacher
        FROM work w JOIN assignments a ON a.id = w.assignment_id
-      WHERE w.student_id = ? AND a.status <> 'draft' ${subject == null ? '' : `AND lower(COALESCE(a.subject, '')) = lower(?)`}
-      ORDER BY a.due_at DESC LIMIT 40`,
-    studentId, ...(subject == null ? [] : [subject.trim()]),
+       LEFT JOIN enrolments e ON e.student_id = w.student_id AND e.class_id = a.class_id AND e.active = 1
+      WHERE w.student_id = ? AND a.status <> 'draft' AND w.status ${open ? 'IN' : 'NOT IN'} (${marks(OPEN_STATUSES.length)})
+        ${subject == null ? '' : `AND lower(COALESCE(a.subject, '')) = lower(?)`}
+      ORDER BY a.due_at ${open ? '' : 'DESC'} LIMIT ${limit}`,
+    studentId, ...OPEN_STATUSES, ...(subject == null ? [] : [subject.trim()]),
   );
+  const rows = [...await listed(true, 60), ...await listed(false, 30)];
   const submissions = await many<any>(db, `SELECT sub.id, sub.work_id, sub.kind, sub.text, sub.mime, sub.file_name, sub.file_id IS NOT NULL AS has_file, sub.created_at
     FROM submissions sub JOIN work w ON w.id = sub.work_id WHERE w.student_id = ? ORDER BY sub.id`, studentId);
   const feedback = await many<any>(db, `SELECT f.work_id, f.source_key, f.text, f.decision, f.created_at FROM feedback f JOIN work w ON w.id = f.work_id WHERE w.student_id = ? ORDER BY f.id`, studentId);
@@ -506,11 +519,14 @@ api.get('/student/:studentId/work', async (c) => {
   const items = rows.map((w) => ({
     workId: w.id, title: w.title, subject: w.subject, instructions: w.instructions, teacher: w.teacher, due: when(w.due_at), dueAt: w.due_at,
     status: w.status, statusLabel: studentStatusText(w.status as WorkStatus), overdue: isOverdue(w.status, w.due_at),
+    // Set for a task that was already past due when they joined this section: theirs to catch up on, not late.
+    catchUp: isCatchUp(w.due_at, w.enrolled_at),
     files: onTasks.get(w.assignment_id) ?? [],
     submissions: submissions.filter((s) => s.work_id === w.id).map((s) => ({ id: s.id, kind: s.kind, text: s.text, mime: s.mime, fileName: s.file_name, hasFile: !!s.has_file, at: when(s.created_at) })),
     feedback: feedback.filter((f) => f.work_id === w.id).map((f) => ({ text: f.text, decision: f.decision, at: when(f.created_at), files: onFeedback.get(`${w.id}|${f.source_key}`) ?? [] })),
   }));
-  const todo = items.filter((i) => isOpen(i.status)).sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+  // What is due soonest first; what they are catching up on after the deadlines they are working to now.
+  const todo = items.filter((i) => isOpen(i.status)).sort((a, b) => Number(a.catchUp) - Number(b.catchUp) || a.dueAt.localeCompare(b.dueAt));
   await markSeen(db, todo.map((i) => i.workId)); // they are looking at it right now
   return c.json({ todo, done: items.filter((i) => !isOpen(i.status)) });
 });

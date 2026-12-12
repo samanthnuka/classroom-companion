@@ -18,4 +18,12 @@ export const POLICY = {
   minHoursBetweenReminders: 3,
   /** Local time after which the morning briefing is sent to teachers. */
   teacherDigestHour: 7,
+  /** A student who moves section is given the new section's earlier tasks that fell due this recently, except work like what they already did. */
+  catchUpDays: 30,
+  /** ...and never more than this many in one move. */
+  catchUpMax: 40,
+  /** A student who moved in stays near the top of the new teachers' Talk to list for this long at most... */
+  movedInDays: 14,
+  /** ...and for at least this long, after which they leave it as soon as they have nothing left to catch up on. */
+  movedInSettleDays: 2,
 };

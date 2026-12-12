@@ -17,6 +17,7 @@ import { findGaps, requestsInSchool } from './covers';
 import { classOverview } from './school';
 import { isOpen, isOverdue, OPEN_STATUSES, SHOW_IN_CLASS } from './status';
 import { buildTriage } from './triage';
+import { isCatchUp } from './transfer';
 
 export type Tone = 'red' | 'amber' | 'blue' | 'green' | 'grey';
 
@@ -33,6 +34,8 @@ export interface AlertItem {
   action: boolean;
   workId?: number;
   assignmentId?: number;
+  /** For a teacher's "moved in" item: the student it is about. */
+  studentId?: number;
   /** Where the app takes you from a coordinator's item. */
   link?: 'people' | 'classes';
 }
@@ -103,7 +106,7 @@ function summarise(items: AlertItem[]): AlertList {
 // ---- a student ----
 
 interface WorkRow {
-  work_id: number; status: string; assignment_id: number; title: string; subject: string | null; due_at: string;
+  work_id: number; status: string; assignment_id: number; title: string; subject: string | null; due_at: string; enrolled_at: string | null;
   a_status: string; published_at: string; cancelled_at: string | null; teacher: string | null;
 }
 
@@ -121,9 +124,10 @@ export async function studentAlerts(
 
   const work = await many<WorkRow>(
     db,
-    `SELECT w.id AS work_id, w.status, a.id AS assignment_id, a.title, a.subject, a.due_at, a.status AS a_status,
+    `SELECT w.id AS work_id, w.status, a.id AS assignment_id, a.title, a.subject, a.due_at, a.status AS a_status, e.started_at AS enrolled_at,
             COALESCE(a.published_at, a.created_at) AS published_at, a.cancelled_at, ${teacherNameSql('a')} AS teacher
        FROM work w JOIN assignments a ON a.id = w.assignment_id
+       LEFT JOIN enrolments e ON e.student_id = w.student_id AND e.class_id = a.class_id AND e.active = 1
       WHERE w.student_id = ? AND a.status IN ('published','cancelled') AND w.status <> 'excused'
         AND (COALESCE(a.published_at, a.created_at) > ? OR w.status IN (${marks(OPEN_STATUSES.length)}))
       ORDER BY COALESCE(a.published_at, a.created_at) DESC LIMIT 120`,
@@ -158,6 +162,8 @@ export async function studentAlerts(
       continue;
     }
     const overdue = isOverdue(r.status, r.due_at, now);
+    // Past due before they joined this section (they moved in): theirs to catch up on, not late.
+    const catchUp = overdue && isCatchUp(r.due_at, r.enrolled_at);
     const dueSoon = !overdue && ['assigned', 'acknowledged', 'in_progress'].includes(r.status) && new Date(r.due_at).getTime() - now.getTime() <= DUE_SOON_HOURS * 3_600_000;
     // A new task is "new" only until they have answered it, looked at the subject, or something more urgent says it better.
     items.push({
@@ -167,7 +173,9 @@ export async function studentAlerts(
       at: r.published_at, new: r.status === 'assigned' && !overdue && !dueSoon && r.published_at > looked(r.subject), action: false,
     });
     if (overdue) {
-      items.push({ ...base(r), id: `overdue:${r.work_id}`, kind: 'overdue', tone: 'red', title: `Overdue: ${r.title}`, detail: `${what(r)}was due ${formatWhen(r.due_at, tz)}`.trim(), at: r.due_at, new: false, action: true });
+      items.push(catchUp
+        ? { ...base(r), id: `overdue:${r.work_id}`, kind: 'overdue', tone: 'amber', title: `Catch up: ${r.title}`, detail: `${what(r)}was due ${formatWhen(r.due_at, tz)}, before you joined ${student.className ?? 'this class'}. Not late.`.trim(), at: r.due_at, new: false, action: true }
+        : { ...base(r), id: `overdue:${r.work_id}`, kind: 'overdue', tone: 'red', title: `Overdue: ${r.title}`, detail: `${what(r)}was due ${formatWhen(r.due_at, tz)}`.trim(), at: r.due_at, new: false, action: true });
     } else if (dueSoon) {
       items.push({ ...base(r), id: `due:${r.work_id}`, kind: 'due_soon', tone: 'amber', title: `Due soon: ${r.title}`, detail: `${what(r)}due ${formatWhen(r.due_at, tz)}`.trim(), at: r.due_at, new: false, action: true });
     }
@@ -230,6 +238,8 @@ export interface SubjectTile {
   teacher: string | null;
   open: number;
   overdue: number;
+  /** Open and already past due when they joined the section: not counted as overdue. */
+  catchUp: number;
   waiting: number;
   done: number;
   next: { title: string; dueAt: string; due: string } | null;
@@ -247,9 +257,10 @@ export async function studentSubjects(db: D1Database, userId: number, student: S
     studentAlerts(db, userId, student, { now }),
     student.classId == null ? Promise.resolve<Teacher[]>([]) : many<Teacher>(
       db, `SELECT subject, display_name FROM staff WHERE class_id = ? AND role = 'teacher' ORDER BY id`, student.classId),
-    many<{ subject: string | null; status: string; title: string; due_at: string }>(
+    many<{ subject: string | null; status: string; title: string; due_at: string; enrolled_at: string | null }>(
       db,
-      `SELECT a.subject, w.status, a.title, a.due_at FROM work w JOIN assignments a ON a.id = w.assignment_id
+      `SELECT a.subject, w.status, a.title, a.due_at, e.started_at AS enrolled_at FROM work w JOIN assignments a ON a.id = w.assignment_id
+        LEFT JOIN enrolments e ON e.student_id = w.student_id AND e.class_id = a.class_id AND e.active = 1
         WHERE w.student_id = ? AND a.status = 'published' AND w.status NOT IN ('excused','cancelled')
         ORDER BY a.due_at DESC LIMIT 300`,
       student.studentId),
@@ -259,7 +270,7 @@ export async function studentSubjects(db: D1Database, userId: number, student: S
   const tile = (subject: string | null) => {
     const key = keyOf(subject);
     let t = tiles.get(key);
-    if (!t) tiles.set(key, (t = { subject, label: subject || 'General', teacher: null, open: 0, overdue: 0, waiting: 0, done: 0, next: null, alerts: 0 }));
+    if (!t) tiles.set(key, (t = { subject, label: subject || 'General', teacher: null, open: 0, overdue: 0, catchUp: 0, waiting: 0, done: 0, next: null, alerts: 0 }));
     return t;
   };
   for (const s of staff) if (s.subject) tile(s.subject);
@@ -277,7 +288,7 @@ export async function studentSubjects(db: D1Database, userId: number, student: S
     const t = tile(r.subject);
     if (isOpen(r.status)) {
       t.open++;
-      if (isOverdue(r.status, r.due_at, now)) t.overdue++;
+      if (isOverdue(r.status, r.due_at, now)) { if (isCatchUp(r.due_at, r.enrolled_at)) t.catchUp++; else t.overdue++; }
       if (!t.next) t.next = { title: r.title, dueAt: r.due_at, due: formatWhen(r.due_at, student.timezone) };
     } else if (r.status === 'submitted') t.waiting++;
     else if (r.status === 'completed') t.done++;
@@ -308,6 +319,7 @@ export async function teacherAlerts(db: D1Database, p: Principal, now: Date = ne
       else if (i.code === 'question') items.push({ ...common, id: `question:${i.workId}`, kind: 'question', tone: 'amber', title: `${person.name} asked a question` });
       else if (i.code === 'not_received') items.push({ ...common, id: `resent:${i.workId}`, kind: 'not_received', tone: 'amber', title: `${person.name} says they never got it` });
       else if (i.code === 'cant_upload') items.push({ ...common, id: `file:${i.workId}`, kind: 'cant_upload', tone: 'blue', title: inClass ? `${person.name} will show it in class` : `${person.name} cannot send the file` });
+      else if (i.code === 'moved_in') items.push({ ...common, id: `moved:${person.studentId}`, kind: 'moved', studentId: person.studentId, tone: 'blue', title: `${person.name} ${i.label.charAt(0).toLowerCase()}${i.label.slice(1)}`, detail: `${i.title} · ${person.className}` });
     }
   }
   for (const r of triage.toReview) {

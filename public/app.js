@@ -211,7 +211,7 @@ function fileList(files) {
 }
 
 const STATUS_COLOUR = { assigned: 'grey', acknowledged: 'blue', in_progress: 'blue', blocked: 'red', submitted: 'amber', needs_revision: 'amber', completed: 'green', cancelled: 'grey', excused: 'grey' };
-const REASON_COLOUR = { stuck: 'red', stuck_answered: 'blue', question: 'amber', not_received: 'amber', not_linked: 'grey', unreachable: 'grey', overdue: 'red', overdue_silent: 'red', overdue_unseen: 'red', overdue_stuck: 'red', not_seen: 'amber', seen_silent: 'amber', cant_upload: 'blue', redo: 'blue' };
+const REASON_COLOUR = { stuck: 'red', stuck_answered: 'blue', question: 'amber', not_received: 'amber', not_linked: 'grey', unreachable: 'grey', overdue: 'red', overdue_silent: 'red', overdue_unseen: 'red', overdue_stuck: 'red', not_seen: 'amber', seen_silent: 'amber', cant_upload: 'blue', redo: 'blue', moved_in: 'blue' };
 const EVENT_LABEL = {
   assignment_created: 'Task drafted', assignment_published: 'Task sent', assignment_updated: 'Task changed', assignment_cancelled: 'Task cancelled',
   work_acknowledged: 'Saw it', work_in_progress: 'Working', work_blocked: 'Stuck', work_submitted: 'Submitted', work_needs_revision: 'Redo requested',
@@ -350,7 +350,7 @@ async function markRead(subject) {
 
 const ALERT_ICON = {
   new_task: '📘', due_soon: '⏰', overdue: '⏰', redo: '🔁', feedback: '💬', reminder: '🔔', change: '✏️', cancelled: '🚫', message: '✉️',
-  stuck: '🛑', question: '❓', not_received: '📭', cant_upload: '📵', review: '📥', vacancy: '⚠️', behind: '📉',
+  stuck: '🛑', question: '❓', not_received: '📭', cant_upload: '📵', review: '📥', vacancy: '⚠️', behind: '📉', moved: '🔀',
 };
 
 /** One notification. With `goTo` it is a button that takes them to the thing. */
@@ -406,7 +406,7 @@ function filterChips(values, current, pick) {
 }
 
 const goStudent = (i) => open({ type: 'subject', subject: i.subject, label: i.subject || 'Other work' });
-const goTeacher = (i) => open({ type: 'assignment', id: i.assignmentId, focus: i.workId });
+const goTeacher = (i) => (i.kind === 'moved' ? open({ type: 'history', id: i.studentId }) : open({ type: 'assignment', id: i.assignmentId, focus: i.workId }));
 const goCoordinator = (i) => {
   state.detail = null;
   if (i.link === 'people') { peopleUi.sub = 'teachers'; state.tab = 'people'; } else state.tab = 'classes';
@@ -531,9 +531,11 @@ VIEWS['teacher.today'] = async (ctx) => {
       h('div', { class: 'row' }, h('span', { class: 'who' }, p.name), chip(p.className)),
       p.items.map((i) => h('div', { class: 'reason' },
         h('div', null, chip(i.label, REASON_COLOUR[i.code])),
-        h('div', { class: 'muted', style: 'margin-top:4px' }, `${i.title} · due ${i.due}`),
+        h('div', { class: 'muted', style: 'margin-top:4px' }, i.code === 'moved_in' ? i.title : `${i.title} · due ${i.due}`),
         h('div', { class: 'actions' },
-          button('Open', () => open({ type: 'assignment', id: i.assignmentId, focus: i.workId }), 'ghost sm'),
+          i.code === 'moved_in'
+            ? button('What they did before', () => open({ type: 'history', id: p.studentId }), 'ghost sm')
+            : button('Open', () => open({ type: 'assignment', id: i.assignmentId, focus: i.workId }), 'ghost sm'),
           ['not_linked', 'unreachable'].includes(i.code) ? button('Get invite link', () => { state.tab = 'class'; return show(); }, 'ghost sm') : null,
           ['not_seen', 'seen_silent', 'overdue', 'overdue_silent', 'overdue_unseen', 'overdue_stuck', 'stuck', 'stuck_answered', 'redo'].includes(i.code)
             ? button('Nudge', async () => toast((await api(`/teacher/work/${i.workId}/nudge`, { method: 'POST' })).message), 'ghost sm') : null,
@@ -723,6 +725,27 @@ DETAIL.assignment = async ({ id, focus }) => {
   return nodes;
 };
 
+/** A student who moved in: what they did before in this teacher's subject, what was put on their list, and what was left out. */
+DETAIL.history = async ({ id }) => {
+  const x = await api(`/teacher/students/${id}/history`);
+  const line = (title, sub, tag) => h('div', { class: 'card', style: 'padding:10px 14px' },
+    h('div', { class: 'row top-aligned' }, h('div', { class: 'grow' }, h('strong', null, title), sub ? h('div', { class: 'muted' }, sub) : null), tag ? chip(tag, 'grey') : null));
+  const none = (text) => h('div', { class: 'card' }, emptyState('📭', text));
+  return [
+    backLink(),
+    h('section', { class: 'hero' },
+      h('h2', null, x.name),
+      h('p', null, x.from ? `Moved into ${x.className} from ${x.from}${x.movedAt ? ` · ${x.movedAt}` : ''}.` : `In ${x.className}.`),
+      h('div', { class: 'chips' }, x.given.length ? chip(`${x.given.length} to catch up`, 'blue') : null, x.skipped.length ? chip(`${x.skipped.length} left out`, 'grey') : null)),
+    sectionTitle('Done before, in your subject', x.earlier.length || null),
+    x.earlier.length ? h('div', { class: 'stack' }, x.earlier.map((e) => line(e.title, [e.subject, e.className, `due ${e.due}`].filter(Boolean).join(' · '), e.status))) : none('Nothing from their other sections in your subject.'),
+    x.given.length ? [sectionTitle('Put on their list to catch up', x.given.length), h('div', { class: 'stack' }, x.given.map((g) => line(g.title, [g.subject, `due ${g.due}`].filter(Boolean).join(' · '))))] : null,
+    x.skipped.length ? [sectionTitle('Left out: looks like work they already did', x.skipped.length),
+      h('div', { class: 'stack' }, x.skipped.map((k) => line(k.title, `Like “${k.because}”, which they did before. Set it again as a new task if they should redo it.`))),
+    ] : null,
+  ];
+};
+
 DETAIL.form = async ({ edit }) => {
   const { classes } = await api('/teacher/classes');
   const requestId = uid();
@@ -891,15 +914,17 @@ function workCard(w, actions, { feature = false, expanded = false, isNew = false
   const act = (action, note) => api(`/student/work/${w.workId}/action`, { method: 'POST', body: { action, ...(note ? { note } : {}) } });
   const done = async (msg) => { toast(msg); await show(); };
   const due = dueIn(w.dueAt);
+  const catchUp = w.catchUp && !['completed', 'cancelled', 'excused', 'submitted'].includes(w.status);
   const next = w.status === 'assigned' ? 'ack' : w.status === 'acknowledged' ? 'work' : 'answer';
   return h('details', { class: `card work ${feature ? 'feature' : ''}`, style: `--h:${look.hue}`, open: expanded || feature },
     h('summary', null,
       h('span', { class: 'badge', 'aria-hidden': 'true' }, look.emoji),
       h('div', { class: 'grow' }, h('h3', null, w.title, isNew ? h('span', { class: 'a-new' }, 'NEW') : null), h('div', { class: 'muted' }, [w.subject, w.teacher].filter(Boolean).join(' · '))),
-      ['completed', 'cancelled', 'excused', 'submitted'].includes(w.status) ? chip(w.statusLabel, STATUS_COLOUR[w.status]) : chip(due.text, due.tone),
+      ['completed', 'cancelled', 'excused', 'submitted'].includes(w.status) ? chip(w.statusLabel, STATUS_COLOUR[w.status]) : catchUp ? chip('Catch up', 'amber') : chip(due.text, due.tone),
       h('span', { class: 'chev', 'aria-hidden': 'true' }, '⌄')),
     h('div', { class: 'body' },
       h('div', { class: 'muted' }, `Due ${w.due}`),
+      catchUp ? h('div', { class: 'muted' }, 'This was set before you joined your class, so it is not late. Do what you can; your teacher will help you plan.') : null,
       h('div', { class: 'pre', style: 'margin-top:8px' }, w.instructions),
       fileList(w.files),
       stepper(w.status),
@@ -942,7 +967,7 @@ VIEWS['student.todo'] = async () => {
   const handedIn = recent.filter((w) => ['submitted', 'completed'].includes(w.status)).length;
   const total = todo.length + recent.length;
   const pct = total ? Math.round((100 * handedIn) / total) : 0;
-  const soonest = todo[0] ? dueIn(todo[0].dueAt) : null;
+  const soonest = todo[0] && !todo[0].catchUp ? dueIn(todo[0].dueAt) : null;
 
   return [
     h('section', { class: 'hero' }, h('div', { class: 'hero-row' },
@@ -972,7 +997,7 @@ VIEWS['student.done'] = async () => {
 function subjectTile(t) {
   const look = subjectLook(t.subject);
   const due = t.next ? dueIn(t.next.dueAt) : null;
-  const status = t.open ? [plural(t.open, 'thing') + ' to do', t.overdue ? h('span', { class: 's-late' }, ` · ${t.overdue} overdue`) : null]
+  const status = t.open ? [plural(t.open, 'thing') + ' to do', t.overdue ? h('span', { class: 's-late' }, ` · ${t.overdue} overdue`) : null, t.catchUp ? ` · ${t.catchUp} to catch up` : null]
     : t.waiting ? `${t.waiting} waiting for your teacher` : t.done ? 'All caught up ✓' : 'Nothing yet';
   return h('button', {
     type: 'button', class: `subject ${t.alerts ? 'has' : ''}`, style: `--h:${look.hue}`,
@@ -1024,14 +1049,15 @@ DETAIL.subject = async ({ subject, label, teacher: named }, ctx) => {
   const newTasks = new Set(feed.items.filter((i) => i.kind === 'new_task' && i.new).map((i) => i.workId));
   const fresh = feed.items.filter((i) => (i.new || i.action) && !onCards.includes(i.kind));
   const earlier = feed.items.filter((i) => !i.new && !i.action && !onCards.includes(i.kind));
-  const late = todo.filter((w) => new Date(w.dueAt).getTime() < Date.now()).length;
+  const late = todo.filter((w) => !w.catchUp && new Date(w.dueAt).getTime() < Date.now()).length;
+  const catching = todo.filter((w) => w.catchUp).length;
   const shown = state.showAll ? finished : finished.slice(0, 5);
   return [
     backLink(),
     h('section', { class: 'hero', style: `--grad:linear-gradient(135deg, hsl(${look.hue} 62% 42%) 0%, hsl(${(look.hue + 40) % 360} 66% 52%) 120%)` },
       h('h2', null, `${look.emoji} ${label}`),
       h('p', null, teacher ? `Taught by ${teacher}` : 'No teacher for this subject right now'),
-      h('div', { class: 'chips' }, todo.length ? chip(`${todo.length} to do`) : chip('Nothing to do'), late ? chip(`${late} overdue`) : null, waiting.length ? chip(`${waiting.length} waiting for your teacher`) : null)),
+      h('div', { class: 'chips' }, todo.length ? chip(`${todo.length} to do`) : chip('Nothing to do'), late ? chip(`${late} overdue`) : null, catching ? chip(`${catching} to catch up`) : null, waiting.length ? chip(`${waiting.length} waiting for your teacher`) : null)),
     fresh.length ? [sectionTitle('🔔 What’s new', fresh.length), h('div', { class: 'stack' }, fresh.slice(0, 6).map((i) => alertRow(i)))] : null,
     todo.length
       ? [sectionTitle('✏️ To do', todo.length), h('div', { class: 'stack' }, todo.map((w, n) => workCard(w, true, { feature: n === 0, isNew: newTasks.has(w.workId) })))]

@@ -74,7 +74,7 @@ async function classDigest(env: Env, p: Principal, now: Date, triage?: Triage): 
   );
   const top = t.needsYou.slice(0, TOP);
   const summary = await writeDigestSummary(env, {
-    facts: top.map((x) => `${x.name}: ${x.items.map((i) => `${i.label} (${i.title}, due ${i.due})`).join('; ')}`).join('\n'),
+    facts: top.map((x) => `${x.name}: ${x.items.map((i) => `${i.label} (${[i.title, i.due && `due ${i.due}`].filter(Boolean).join(', ')})`).join('; ')}`).join('\n'),
     namesInFacts: top.map((x) => x.name.split(' ')[0]),
     otherNames: names.map((n) => n.name.split(' ')[0]),
     actorUserId: p.user.id,

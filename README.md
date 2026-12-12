@@ -55,6 +55,7 @@ priority rules, so these are our decisions. It separates what a WhatsApp group c
 | Order | Why the student is on the list |
 |---|---|
 | 1 | Stuck, and you have not replied |
+| – | **Moved in** from the other section: new to you and behind on what the class has done (just under "stuck"; see below) |
 | 2 | Asked a question |
 | 3 | Cannot receive it: has blocked the bot |
 | 4 | Said they never got it (it has been re-sent) |
@@ -80,6 +81,11 @@ behind** when under 60% of the work that came due in the last 7 days has been ha
 work is left out, work sent back for a redo counts as not handed in, and pupils who have not joined
 are counted. In chat, `/today` (or any message from a coordinator who teaches no class) gives the
 same counts.
+
+**A student who moved in** is put near the top for their new teachers (just under "stuck", above a
+question), with "Moved in from 8A" and how many earlier tasks they still have to catch up on. It stays
+while that earlier work is open and for two days anyway, and goes by itself after two weeks. The earlier
+tasks are not also listed as "overdue": they fell due before the student came.
 
 The list is computed by rules from stored facts ([src/domain/triage.ts](src/domain/triage.ts)).
 The model only writes a one-or-two-line introduction, which is dropped if it names a student who
@@ -174,9 +180,9 @@ transferred, and a teacher is active or inactive.
 | Who | Action | What happens |
 |---|---|---|
 | Student | **Add** | She chooses the section (8A or 8B) while making the code. |
-| Student | **Move** | To the other section. Work still owed in the old one is closed; they get the new section's work. |
-| Student | **Make inactive**, **Make active** | Owes no work and gets no messages, and the bot says the account is not active. Nothing is deleted. Making them active again re-opens what is still due and brings in what they missed. |
-| Student | **Transferred** | A transfer certificate (TC) was given: a date and an optional TC number or note. Like inactive, and the invite code stops working. The record stays. **Re-admit** brings them back with a fresh code. |
+| Student | **Move** | To the other section. Work still owed in the old one is closed; what they handed in stays theirs. They get the new section's earlier tasks to catch up on, **except** work like what they already did. Every teacher of both sections is told. [Details below](#when-a-student-moves-section). |
+| Student | **Make inactive**, **Make active** | Owes no work and gets no messages, and the bot says the account is not active. Nothing is deleted. Making them active again re-opens what is still due and brings in what they missed. The teachers of the section are told when they are made inactive. |
+| Student | **Transferred** | A transfer certificate (TC) was given: a date and an optional TC number or note. Like inactive, and the invite code stops working. The record stays. The teachers of the section are told. **Re-admit** brings them back with a fresh code. |
 | Student | **Delete** | Erases the student and all their work, answers and messages. For a record made by mistake. Needs a second tap. |
 | Teacher | **Add** | Name, subject and sections. One invite code per section. |
 | Teacher | **Replace** | The old teacher loses access at once. The new name gets a code per section and takes over the tasks. |
@@ -207,6 +213,39 @@ question that was waiting.
 The cover ends by itself when a teacher of that subject joins the section or the teacher comes back (made
 active), or Meera ends it, or the covering teacher is made inactive. The students are told each time. A
 covering teacher teaches the subject in both sections, so the Both button appears for them.
+
+### When a student moves section
+
+Moving a student does four things, all by rules (no model):
+
+1. **What they did stays theirs.** Work they handed in or finished stays on their record. What they
+   still owed in the old section is closed, as before.
+2. **They get what the new section has already set.** Every published task for the whole section that
+   fell due in the last **30 days** (at most **40**, the most recent first) is put on their list. Tasks
+   still to come reach them the usual way; the ones that already fell due come in **one** welcome message,
+   not one each, and show as **Catch up** (never "overdue" or "late") in the app.
+3. **Nothing they have done is given again.** A task is left out when it is in the same subject and
+   its title is the same as, or too like to tell from, something they handed in or finished in any section
+   ([src/domain/similar.ts](src/domain/similar.ts)): the same words once filler such as "homework" and
+   "worksheet" is dropped, or one inside the other, or at least half the words in common. Different
+   numbers keep tasks apart ("chapter 5" and "chapter 6", "questions 1 to 8" and "9 to 15"). **When it is
+   unclear it is left out**, because setting a task again takes the teacher a minute and doing one twice costs a
+   child an evening. What was left out, and the task it looked like, is shown to the teacher.
+4. **Every teacher of both sections is told**, once each, in their own subject's numbers: the new
+   teachers how many earlier tasks are on the list (and how many are past due), how many were left out and
+   why, and how many tasks the student finished in that subject before; the old teachers that the student has
+   gone and that what they handed in stays on record. A teacher of both sections gets one message. The
+   coordinator is not sent it.
+
+The new teacher also gets the student near the top of **Talk to** ("Moved in from 8A") and a read-only
+**What they did before** screen: titles and status of the earlier work **in their own subject**, what was put
+on the list and what was left out. It never shows what the student wrote, and only a teacher of the section
+the student is in now can open it. Reminders do not chase the earlier tasks: they fell due before the
+student came, so they are the teacher's to follow up. A student who is made inactive or given a transfer
+certificate also tells the teachers of the section they leave.
+
+Not covered: making a student **active again** after inactive or transferred brings back what they missed as before,
+but does not run this catch-up or tell the teachers.
 
 ## Alerts
 
@@ -359,7 +398,11 @@ The numbers are in one file: [src/policy.ts](src/policy.ts).
 | Past due | One "send what you have, or say what stopped you"; nothing after 48 hours |
 | Submitted, completed, cancelled, excused | Nothing |
 | Not linked, or blocked the bot | Nothing to the student; shown to the teacher |
+| Fell due before the student joined the section (they moved in) | Nothing: the teacher follows up. Tasks set after they joined are chased as usual |
 | The task message is still waiting (quiet hours) | No nudge until it has been sent |
+
+The catch-up numbers are in the same file: `catchUpDays` (30), `catchUpMax` (40), `movedInDays` (14: how long a
+moved student can be on the Talk to list) and `movedInSettleDays` (2: how long they are there even with nothing open).
 
 Limits: at most 2 a day per student across all subjects, at least 3 hours apart, one of each kind
 per due date (a new due date resets this). When limits bite, the most urgent kind wins.
@@ -571,6 +614,12 @@ feed the Activity tab. Names and message text stay in the database and are not p
   joins. It never picks a covering teacher by itself, and it never gives one a section they have not accepted.
 - A request to cover waits as long as it takes: there is no timeout, so Meera takes it back or asks someone
   else if the answer does not come. A covering teacher who is not using the app or the bot sees nothing.
+- The "same task" check compares titles and subjects only, by rules; it never reads what a student wrote or what a
+  task asks. It will miss a task whose title looks nothing like work already done, and leaves out a task whose title
+  merely looks like it (the teacher is told which, and sets it again if it should be repeated).
+- A task is carried to a moved student only if it is for the whole section and fell due in the last 30 days. Tasks
+  set for named students, cancelled tasks and older ones are not, and the 40 most recent are the most that is given.
+- A student who moved in before this change has no "moved in" record and gets none of the above retroactively.
 - Testing used one real Telegram account that switched roles with `/switch`, plus many fake accounts in
   the automated tests. A pilot needs each person on their own phone, and that has not been tried.
 - The Mini App's file picker and file links were tried in desktop Chrome and Telegram Web, not in a phone's

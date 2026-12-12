@@ -220,6 +220,20 @@ export async function requireCoordinatedClass(db: D1Database, p: Principal, clas
 
 export interface StudentRow { id: number; school_id: number; name: string; user_id: number | null }
 
+export interface TaughtStudent { id: number; name: string; school_id: number; class_id: number; class_name: string }
+
+/** A teacher may look at a student only while that student is in a section they teach. */
+export async function requireTeacherOfStudent(db: D1Database, p: Principal, studentId: number): Promise<TaughtStudent> {
+  const row = await one<TaughtStudent>(
+    db,
+    `SELECT s.id, s.name, s.school_id, e.class_id, c.name AS class_name FROM students s
+       JOIN enrolments e ON e.student_id = s.id AND e.active = 1 JOIN classes c ON c.id = e.class_id WHERE s.id = ?`,
+    studentId,
+  );
+  if (!row || !teaches(p, row.class_id)) return deny(db, p, `student ${studentId}`);
+  return row;
+}
+
 export async function requireCoordinatedStudent(db: D1Database, p: Principal, studentId: number): Promise<StudentRow> {
   const row = await one<StudentRow>(db, 'SELECT id, school_id, name, user_id FROM students WHERE id = ?', studentId);
   if (!row || !coordinates(p, row.school_id)) return deny(db, p, `student ${studentId}`);

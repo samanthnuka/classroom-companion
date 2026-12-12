@@ -175,7 +175,12 @@ export async function backfillStudent(db: D1Database, studentId: number) {
       WHERE e.student_id = ? AND e.active = 1`,
     now, now, studentId,
   );
-  await queueAssignmentMessages(db, `w.student_id = ?`, studentId);
+  // Work that fell due before they joined this section (they moved in) is not announced task by task: they get it on their list.
+  await queueAssignmentMessages(
+    db,
+    `w.student_id = ? AND NOT EXISTS (SELECT 1 FROM enrolments en WHERE en.student_id = w.student_id AND en.class_id = a.class_id AND en.active = 1 AND a.due_at <= en.started_at)`,
+    studentId,
+  );
 }
 
 /** Other published work for this class due the same school day (the "two teachers, same night" problem). */
