@@ -477,7 +477,9 @@ const open = (detail) => { if (state.detail) state.trail.push(state.detail); sta
 const replace = (detail) => { state.detail = detail; return show(); };
 const back = () => { state.detail = state.trail.pop() ?? null; return show(); };
 tg?.BackButton?.onClick?.(back);
-const backLink = () => (tg?.BackButton ? null : h('div', { style: 'margin:4px 0 12px' }, button('← Back', back, 'ghost sm')));
+// Telegram's own back button inside Telegram. Its script also defines a BackButton in a plain browser tab, where it does
+// nothing, so the test is whether we are really inside Telegram: the browser dashboard needs the link.
+const backLink = () => (inTelegram && tg?.BackButton ? null : h('div', { style: 'margin:4px 0 12px' }, button('← Back', back, 'ghost sm')));
 
 function fab() {
   document.body.append(button('＋ New task', () => open({ type: 'form' }), 'fab'));
@@ -935,7 +937,7 @@ function studentTile(x, onOpen) {
   return h('button', { type: 'button', class: 'stile', style: `--c:var(--${colour})`, onclick: () => onOpen(x) },
     h('div', { class: 'srow' }, avatar(x.name), h('div', { class: 'grow' },
       h('div', { class: 'sname' }, x.name),
-      h('div', { class: 'muted small' }, x.total ? `${x.done} of ${x.total} done${x.toReview ? ` · ${x.toReview} to review` : ''}` : 'No tasks yet'))),
+      h('div', { class: 'muted small' }, x.total ? `${x.done} of ${x.total} done${x.toReview ? ` · ${x.toReview} to review` : ''}` : x.state === 'new' ? null : 'No tasks yet'))),
     h('div', { class: 'quick' }, chip(label, colour), x.catchUp ? chip(`${x.catchUp} to catch up`, 'blue') : null),
     x.why ? h('div', { class: 'muted small clamp' }, x.why) : null,
     x.total ? bar([[x.done, 'green', 'done'], [x.toReview, 'amber', 'to review'], [x.working, 'blue', 'working'], [x.stuck, 'red', 'stuck'], [notStarted, 'grey', 'not started']], x.total) : null);

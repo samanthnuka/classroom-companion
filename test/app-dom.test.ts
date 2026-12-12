@@ -59,6 +59,14 @@ describe('the Mini App never prints "null"', () => {
     expect(offenders("box.replaceChildren(h('a'), (cond ? h('b') : null))")).toHaveLength(1);
   });
 
+  it('shows the Back link in a browser tab, where Telegram’s own back button is only a stub', () => {
+    // Telegram's script defines a BackButton even outside Telegram, so "has a BackButton" cannot decide it.
+    const source = readFileSync(join(import.meta.dirname, '../public/app.js'), 'utf8');
+    const line = source.split('\n').find((l) => l.startsWith('const backLink ='));
+    expect(line, 'backLink is defined on one line').toBeTruthy();
+    expect(line).toContain('inTelegram');
+  });
+
   it('leaves alone what is safe', () => {
     expect(offenders("box.replaceChildren(h('a'), ...rows.map((r) => h('b', null, r)), ...(more ? [h('c')] : []))")).toEqual([]);
     expect(offenders('box.replaceChildren(...[a, b].flat(Infinity).filter(Boolean))')).toEqual([]);
