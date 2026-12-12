@@ -29,7 +29,7 @@ Optional: add `LLM_API_KEY` to use another model provider instead of Cloudflare'
 ## 4. Connect the bot and create the demo school
 Open `https://classroom-companion.<your-subdomain>.workers.dev/setup`, enter the setup secret, choose
 **First time: connect bot, add demo school**, and run. It creates the tables, points Telegram at the
-Worker, sends one test message through the model and shows the invite links: one per person, two for
+Worker, installs the command menu, sends one test message through the model and shows the invite links: one per person, two for
 a teacher with two classes, students folded under their class. Open the links for the people you want
 to play, each from the Telegram account that should be that person.
 
@@ -40,6 +40,7 @@ send the Worker address. `https://t.me/<your_bot>?startapp` then opens the app.
 ## 6. Check
 - `https://…/healthz` shows `lastJobRun` within the last couple of minutes.
 - Send `/help` to the bot.
+- Send `/dashboard` to get a link that opens the dashboard in a browser. It works once and stops after 10 minutes.
 
 ## Roll back, restart, reset
 - **Roll back:** Worker → **Deployments** → pick the previous version → roll back (or
@@ -58,4 +59,4 @@ send the Worker address. `https://t.me/<your_bot>?startapp` then opens the app.
 | `/healthz` says the database is not initialised | Run `/setup` |
 | "I couldn't read that just now" | Logs → `model_failure`: daily AI allowance used up, or a wrong key if you set one |
 | Setup says "AI check failed" | The text after it names the cause. Buttons and the form still work |
-| Nothing arrives in the evening | Quiet hours (coordinator → Invites & settings) |
+| Nothing arrives in the evening | Quiet hours (coordinator → People → Settings) |
