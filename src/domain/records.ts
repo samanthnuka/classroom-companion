@@ -466,7 +466,7 @@ const NOT_SHOWN = ['access_denied', 'work_submitted', 'record_viewed', 'triage_v
  * Types in neither list fall back to the account that did it.
  */
 const BY_STUDENT = new Set([
-  'work_acknowledged', 'work_in_progress', 'work_blocked', 'submission_received', 'flag_question', 'flag_cant_upload', 'flag_not_received',
+  'work_acknowledged', 'work_in_progress', 'work_blocked', 'stuck_detail', 'submission_received', 'flag_question', 'flag_cant_upload', 'flag_not_received',
   'student_linked', 'invite_declined',
 ]);
 const BY_STAFF = new Set([

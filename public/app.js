@@ -219,7 +219,7 @@ const STATUS_COLOUR = { assigned: 'grey', acknowledged: 'blue', in_progress: 'bl
 const REASON_COLOUR = { stuck: 'red', stuck_answered: 'blue', question: 'amber', not_received: 'amber', not_linked: 'grey', unreachable: 'grey', overdue: 'red', overdue_silent: 'red', overdue_unseen: 'red', overdue_stuck: 'red', not_seen: 'amber', seen_silent: 'amber', cant_upload: 'blue', redo: 'blue', moved_in: 'blue' };
 const EVENT_LABEL = {
   assignment_created: 'Task drafted', assignment_published: 'Task sent', assignment_updated: 'Task changed', assignment_cancelled: 'Task cancelled',
-  work_acknowledged: 'Saw it', work_in_progress: 'Working', work_blocked: 'Stuck', work_submitted: 'Submitted', work_needs_revision: 'Redo requested',
+  work_acknowledged: 'Saw it', work_in_progress: 'Working', work_blocked: 'Stuck', stuck_detail: 'Added detail', work_submitted: 'Submitted', work_needs_revision: 'Redo requested',
   work_completed: 'Completed', submission_received: 'Submission received', feedback_sent: 'Feedback sent', feedback_delivered: 'Feedback delivered',
   reminder_sent: 'Reminder sent', flag_question: 'Question', flag_cant_upload: 'Cannot upload', flag_not_received: 'Asked to resend',
   teacher_replied: 'Teacher replied', student_linked: 'Joined', teacher_linked: 'Teacher joined', send_failed: 'Message failed', student_moved: 'Moved class',

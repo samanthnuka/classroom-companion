@@ -152,6 +152,18 @@ export async function reportProgress(db: D1Database, workId: number, actorUserId
 
 export async function reportBlocked(db: D1Database, workId: number, actorUserId: number, note: string | null) {
   await markSeen(db, [workId]);
+  // Already stuck, and the teacher has not answered yet: what comes now is more detail, not a second "stuck".
+  // It is not another "Stuck" line in the history or another count, and it does not restart the clock that the
+  // check-in and the escalation run on. The teacher still hears anything new that was said.
+  const now = await one<{ status: string; blocked_at: string | null; note: string | null }>(db, `SELECT status, blocked_at, note FROM work WHERE id = ?`, workId);
+  if (now?.status === 'blocked' && now.blocked_at) {
+    if (!note || note === now.note) return true;
+    await run(db, `UPDATE work SET note = ?, flag = NULL, updated_at = ? WHERE id = ?`, note, nowIso(), workId);
+    const w = (await getWork(db, workId))!;
+    await record(db, { type: 'stuck_detail', schoolId: w.school_id, classId: w.class_id, assignmentId: w.assignment_id, studentId: w.student_id, actorUserId });
+    await alertTeacher(db, w, 'blocked', note);
+    return true;
+  }
   const ok = await transition(db, workId, 'block', actorUserId);
   if (!ok) return false;
   await run(db, `UPDATE work SET note = COALESCE(?, note), flag = NULL WHERE id = ?`, note, workId);

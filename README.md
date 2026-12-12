@@ -110,7 +110,10 @@ on top of any of them (a student with work handed in is under To review even if 
 **On track** means they have work, nothing needs the teacher (not stuck, not overdue, nothing to redo), they have
 answered or started what was sent, and nothing is waiting for the teacher to check. The home tile counts pieces of work
 for To review (two things handed in by one student is two pieces; the list says "2 pieces of work from 1 student"),
-and every other count is students. All counts on a screen come from the same list the screen opens
+and every other count is students. Saying it again does not count again: a student who is already stuck and tells the
+bot, in words or by voice note, what part is confusing is the same one student and the same one task. The history gets
+one "Stuck" line and then "Added detail", and the teacher is told what was added
+([test/stuck-detail.test.ts](test/stuck-detail.test.ts)). All counts on a screen come from the same list the screen opens
 (`triageOf` in [src/domain/triage.ts](src/domain/triage.ts)), and two test files hold the rule for every teacher,
 every section and the coordinator: [test/numbers-match-lists.test.ts](test/numbers-match-lists.test.ts) against the
 API, and [test/app-ui.test.ts](test/app-ui.test.ts), which runs the real Mini App in a fake page, taps every tile, chip

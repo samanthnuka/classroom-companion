@@ -14,7 +14,7 @@ import { sendFile } from './api';
 import { openApp } from '../messaging/render';
 import { remindRun } from './demo';
 import { confirmLink, declineLink, switchTo } from './onboarding';
-import { resumePending } from './student';
+import { resumePending, STUCK_DETAIL_PROMPT } from './student';
 import * as teacher from './teacher';
 
 /** Nothing is left for the student to say about work in these states. */
@@ -54,7 +54,7 @@ export async function handleCallback(ctx: Ctx, data: string): Promise<unknown> {
       const ok = await reportBlocked(ctx.db, id, me, null);
       if (!ok) return say(ctx, 'This one is already submitted or closed.');
       await setState(ctx, 'blocked_note', { workId: id, studentId: w.student_id });
-      return say(ctx, "I've told your teacher. What part is confusing? Type it here.");
+      return say(ctx, STUCK_DETAIL_PROMPT);
     }
     case 'inclass': {
       const w = await requireOwnWork(ctx.db, ctx.p, id);

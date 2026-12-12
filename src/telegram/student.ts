@@ -41,6 +41,18 @@ export async function openWork(ctx: Ctx, studentId: number): Promise<OpenWork[]>
 const teacher = (w: OpenWork) => w.teacher_name ?? 'your teacher';
 const label = (w: OpenWork) => `${w.subject ? `${w.subject}: ` : ''}${w.title}`.slice(0, 60);
 
+/** Asked of a stuck student: how to answer (typed or spoken), and what a useful answer sounds like. */
+export const STUCK_DETAIL_PROMPT =
+  "I've told your teacher. What part is confusing? Type it here or send a voice note, for example: “I don't know how to start”, “I don't understand question 3” or “I can't think of what to write”.";
+
+/** What a stuck student adds when asked what part is confusing: the teacher hears it, in their words. */
+async function addDetail(ctx: Ctx, w: OpenWork, said: string) {
+  const detail = said.slice(0, 200);
+  await clearState(ctx);
+  await reportBlocked(ctx.db, w.id, ctx.p.user.id, detail);
+  return say(ctx, `Thanks. I've told ${teacher(w)}: “${detail}”`);
+}
+
 interface Held { text: string; file: IncomingFile; key: string }
 
 // `files` are waiting to be handed in. `pages` are photos that go along with a question.
@@ -83,11 +95,9 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
   // We asked for their work. What comes next is taken as that, unless it plainly says otherwise.
   const asked = state?.state === 'awaiting_answer' && (m.file || m.text) ? waiting : undefined;
   if (asked) await clearState(ctx);
-  if (state?.state === 'blocked_note' && waiting && !m.file && m.text) {
-    await clearState(ctx);
-    await reportBlocked(ctx.db, waiting.id, ctx.p.user.id, m.text.slice(0, 200));
-    return say(ctx, `Thanks. I've told ${teacher(waiting)}: “${m.text.slice(0, 200)}”`);
-  }
+  // We asked what part is confusing: what they say next, typed or spoken, is that detail.
+  const detailFor = state?.state === 'blocked_note' ? waiting : undefined;
+  if (detailFor && !m.file && m.text) return addDetail(ctx, detailFor, m.text);
 
   if (!open.length) {
     return say(ctx, `You have no open work right now, ${student.name.split(' ')[0]} 🎉`, [openApp(ctx.publicUrl, 'See past work')]);
@@ -123,11 +133,14 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
     const audio = await downloadFile(ctx.env, m.file.fileId);
     const heard = audio ? await transcribe(ctx.env, audio.bytes, 'voice.ogg', m.file.mime ?? 'audio/ogg') : null;
     if (!heard) {
+      // We are waiting for words about what is confusing, not for work: the recording is not their answer.
+      if (detailFor) return say(ctx, "I couldn't make out that voice note. Please type what is confusing.");
       // No transcript: keep the voice note itself as the submission rather than lose it.
       if (target) return submit(ctx, target, m.file, '', sourceKey(ctx, m.messageId));
       await holdFile(ctx, student.studentId, { text: '', file: m.file, key: sourceKey(ctx, m.messageId) });
       return say(ctx, 'Got your voice note. Which task is it for?', pickButtons(open));
     }
+    if (detailFor) return addDetail(ctx, detailFor, heard);
     text = heard;
   }
   if (!text) return say(ctx, 'Send me a message, photo, file or voice note about your homework.');
