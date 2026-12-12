@@ -550,6 +550,10 @@ feed the Activity tab. Names and message text stay in the database and are not p
   the model provider may receive.
 - A subject with no teacher holds its alerts until the coordinator approves a cover or a teacher
   joins. It never picks a covering teacher by itself.
+- Testing used one real Telegram account that switched roles with `/switch`, plus many fake accounts in
+  the automated tests. A pilot needs each person on their own phone, and that has not been tried.
+- The Mini App's file picker and file links were tried in desktop Chrome and Telegram Web, not in a phone's
+  in-app browser. On a phone, check **Attach files** and opening a file once.
 
 **Production next:** a queue for sending, migrations, per-school settings and onboarding import,
 names replaced before model calls, alerting on `model_failure` and `send_failed`, retention rules.
