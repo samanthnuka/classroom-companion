@@ -5,7 +5,7 @@
   "description": "Telegram bot + Mini App that tells a teacher who to talk to tomorrow, and why.",
   "type": "module",
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.13.0"
   },
   "scripts": {
     "dev": "wrangler dev --local --test-scheduled",

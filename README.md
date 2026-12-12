@@ -419,7 +419,8 @@ moving the date later cannot leave the instructions saying otherwise.
 
 ## Run it
 
-Requires Node 22.12 or newer.
+Requires Node 22.13 or newer. The tests use `node:sqlite`, which needs no flag from 22.13. The current LTS
+from nodejs.org is fine.
 
 ```bash
 npm install
