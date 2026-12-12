@@ -86,3 +86,62 @@ describe('what they have done', () => {
     expect([...t.words].sort()).toEqual(['exercise', 'fraction']);
   });
 });
+
+describe('the chapter or topic a teacher names', () => {
+  const on = (title: string, topic: string | null) => ({ subject: 'Maths', title, topic });
+
+  it('settles it when both name one and they are not the same: other topic, other work', () => {
+    // The titles are alike enough to be left out, but the teachers said they are about different chapters.
+    expect(compare(on('Practice sheet 3', 'Fractions'), on('Practice sheet 3', 'Decimals'))).toBe('different');
+    expect(compare(on('Fractions worksheet', 'Fractions'), on('Fractions worksheet', 'Geometry'))).toBe('different');
+  });
+
+  it('is not case or spacing sensitive, and counts a plural as the same word', () => {
+    expect(compare(on('Fractions worksheet', ' Linear  Equations '), on('Fractions worksheet', 'linear equation'))).toBe('same');
+  });
+
+  it('makes tasks on the same topic at least alike, when the titles alone would say they are different', () => {
+    expect(compare(on('Revision set A', 'Fractions'), on('Class test prep', 'Fractions'))).toBe('similar');
+    expect(compare(on('Revision set A', null), on('Class test prep', null))).toBe('different');
+  });
+
+  it('still lets the numbers in the titles say they are other pieces of work', () => {
+    expect(compare(on('Exercise 4.2', 'Fractions'), on('Exercise 4.3', 'Fractions'))).toBe('different');
+    expect(compare(on('Chapter 5 questions', 'Fractions'), on('Chapter 6 questions', 'Fractions'))).toBe('different');
+  });
+
+  it('changes nothing when only one of them names a topic', () => {
+    expect(compare(on('Fractions worksheet', 'Fractions'), on('Fractions homework', null))).toBe('same');
+    expect(compare(on('Chapter 5 questions', 'Fractions'), on('Chapter 6 questions', null))).toBe('different');
+  });
+
+  it('never makes another subject the same, whatever the topic', () => {
+    expect(compare({ subject: 'Maths', title: 'Revision set A', topic: 'Light' }, { subject: 'Science', title: 'Revision set A', topic: 'Light' })).toBe('different');
+  });
+
+  it('is used when looking for what a student has done', () => {
+    const done = [on('Revision set A', 'Fractions')];
+    expect(findDone(done, on('Class test prep', 'Fractions'))?.piece.title).toBe('Revision set A');
+    expect(findDone(done, on('Class test prep', 'Geometry'))).toBeNull();
+  });
+});
+
+describe('two topics', () => {
+  const on = (title: string, topic: string | null) => ({ subject: 'Maths', title, topic });
+
+  it('leaves it to the titles when one topic names more than the other', () => {
+    expect(compare(on('Fractions worksheet', 'Fractions'), on('Fractions homework', 'Fractions and decimals'))).toBe('same');
+    expect(compare(on('Revision set A', 'Fractions'), on('Class test prep', 'Fractions and decimals'))).toBe('different');
+  });
+
+  it('tells chapters apart by their numbers', () => {
+    expect(compare(on('Practice sheet 3', 'Chapter 5'), on('Practice sheet 3', 'Chapter 6'))).toBe('different');
+    expect(compare(on('Practice sheet 3', 'Chapter 5'), on('Practice sheet 3', 'chapter 5'))).toBe('same');
+  });
+
+  it('ignores a topic that is only filler', () => {
+    expect(compare(on('Fractions worksheet', 'Practice'), on('Geometry worksheet', 'Homework'))).toBe('different');
+    // Only one real topic is named, so it settles nothing: the titles decide, and they are the same piece of work.
+    expect(compare(on('Fractions worksheet', 'Practice'), on('Fractions homework', 'Geometry'))).toBe('same');
+  });
+});

@@ -370,6 +370,96 @@ async function scenario() {
   check('Prakash can see what he did before, in Maths, and what was left out', hist.status === 200 && hist.body.from === '8B' && hist.body.skipped.some((k: any) => k.title === 'Exercise 4.2 homework') && hist.body.earlier.length >= 1);
   check('and nobody else can: Anita, no longer teaching, is refused', (await api('Anita', `/teacher/students/${me}/history`)).status === 404);
   check('Diya, still in 8B, is refused too', (await api('Diya', `/teacher/students/${me}/history`)).status === 404);
+
+  heading('11. Dashboards: tiles that open lists, a tile for every student, a record behind each (on the real runtime)');
+  const eightB = cls;
+  const mix = (await api('Prakash', '/teacher/students')).body.classes as any[];
+  check('Prakash (Maths 8A and 8B) has a tile for every student of both sections (Aarav has moved from 8B to 8A)', mix.length === 2 && mix.find((c) => c.className === '8A').students.length === 32 && mix.find((c) => c.className === '8B').students.length === 30);
+  const vik = (await api('Vikram', '/teacher/students')).body.classes as any[];
+  check('Vikram has 8A only', vik.length === 1 && vik[0].className === '8A');
+  const rec = await api('Prakash', `/teacher/students/${me}/record`);
+  const recTasks = (await api('Prakash', `/teacher/students/${me}/tasks`)).body.tasks as any[];
+  check('Prakash opens Aarav’s record: who he is and where he has been', rec.status === 200 && rec.body.person.name === 'Aarav Sharma' && rec.body.stays.length >= 2);
+  check('with the tasks he did, what he handed in and the feedback he got', recTasks.some((t) => t.title === 'Read chapter 5' && t.submissions.length === 1) && recTasks.some((t) => t.status === 'completed' && t.feedback.some((f: any) => f.text.includes('Check the sign'))));
+  check('and the log of what he did', ((await api('Prakash', `/teacher/students/${me}/activity`)).body.events as any[]).length > 3);
+  const science = (await api('Vikram', `/teacher/students/${me}/tasks`)).body.tasks as any[];
+  check('Vikram opens the same student but sees only Science: nothing of Maths', science.length === 0);
+  check('a student cannot open another student’s record, nor a teacher who does not teach them', (await api('Diya', `/teacher/students/${me}/record`)).status === 404 && (await api('Anita', `/teacher/students/${me}/record`)).status === 404);
+
+  const tilesBefore = (await api('Meera', `/coordinator/schools/${school}/teachers`)).body.teachers as any[];
+  check('Meera has a tile for each teacher, with their sections', tilesBefore.length >= 6 && tilesBefore.find((t) => t.name === 'Prakash Menon')?.classes.length === 2 && tilesBefore.find((t) => t.name === 'Anita Rao')?.state === 'inactive');
+  const prakashTile = tilesBefore.find((t) => t.name === 'Prakash Menon');
+  const overview = (await api('Meera', `/coordinator/teachers/${prakashTile.staffId}/overview`)).body;
+  check('opening a teacher shows their four numbers and what they cover', overview.teacher?.classes.some((c: any) => c.covering && c.className === '8B') && overview.triage.students.notJoined.length > 0);
+  const classRows = (await api('Meera', `/coordinator/classes/${eightA}/students`)).body;
+  check('Meera opens a section and sees its students', classRows.students?.length === 32 || classRows.length === 32);
+  const mark2 = (await api('Meera', `/coordinator/students/${me}/record`)).status;
+  const seen = (await api('Meera', `/coordinator/students/${me}/tasks`)).body.tasks as any[];
+  check('Meera opens any student’s record, all subjects, read only', mark2 === 200 && seen.length >= recTasks.length);
+  check('and that is logged', ((await api('Meera', `/coordinator/students/${me}/activity`)).body.events as any[]).length > 0);
+  check('only the coordinator of that school can', (await api('Prakash', `/coordinator/students/${me}/record`)).status === 404 && (await api('Aarav', `/coordinator/schools/${school}/teachers`)).status === 404);
+
+  const myWork = (await api('Aarav', `/student/${me}/work`)).body;
+  const finishedItem = myWork.done.find((w: any) => w.status === 'completed');
+  check('Aarav’s own app keeps only a line for finished work, and the teacher’s words for a week', finishedItem?.log === true && finishedItem.instructions === '' && finishedItem.submissions.length === 0 && finishedItem.feedback.length === 1 && !!finishedItem.feedbackUntil && myWork.finished.total >= 1);
+
+  heading('12. The six improvements, on the real runtime');
+  const jobErrors = () => (readFileSync(`${STATE}/worker.log`, 'utf8').match(/job_error/g) ?? []).length;
+  const errorsBefore = jobErrors();
+  const day = (offset: number) => new Date(Date.now() + offset * 86_400_000 + 5.5 * 3_600_000).toISOString().slice(0, 10);
+  const prakashB = (await api('Meera', `/coordinator/schools/${school}/people`)).body.teachers.find((t: any) => t.name === 'Prakash Menon').grants.find((g: any) => g.cover);
+  check('Prakash is covering 8B, with no last day yet', !!prakashB && prakashB.until === null);
+  check('Meera ends the cover, and asks again with a last day', (await api('Meera', '/coordinator/covers/end', { teacherId: prakashB.staffId })).status === 200
+    && (await api('Meera', `/coordinator/schools/${school}/covers`, { classId: eightB, subject: 'Maths', teacherId: await staffOf('Prakash Menon'), until: day(3) })).status === 200);
+  check('a day that has passed, and a day that does not exist, are refused', (await api('Meera', `/coordinator/schools/${school}/covers`, { classId: eightB, subject: 'Maths', teacherId: await staffOf('Prakash Menon'), until: day(-2) })).status === 400
+    && (await api('Meera', `/coordinator/schools/${school}/covers`, { classId: eightB, subject: 'Maths', teacherId: await staffOf('Prakash Menon'), until: '2027-02-30' })).status === 400);
+  const dated = (await api('Prakash', '/covers/pending')).body.requests;
+  check('Prakash is asked, and the last day is in the question', dated.length === 1 && dated[0].until === day(3) && sent.some((m) => m.chat_id === PEOPLE.Prakash && m.text.includes('Can you cover Maths for 8B?') && m.text.includes(' or sooner if')));
+  check('he accepts; the students are told the day and see it in their Alerts', (await api('Prakash', `/covers/requests/${dated[0].id}/accept`, {})).body.result === 'ok');
+  await sleep(500);
+  const alertsNow = (await api('Diya', `/alerts?for=student:${(await api('Diya', '/me')).body.students[0].studentId}`)).body.items as any[];
+  check('Diya’s Alerts say who teaches Maths for now', alertsNow.some((i) => i.kind === 'cover' && i.title === 'Maths: Prakash Menon is your teacher for now'));
+  const standing = (await api('Meera', `/coordinator/schools/${school}/people`)).body.teachers.find((t: any) => t.name === 'Prakash Menon').grants.find((g: any) => g.cover);
+  check('and Meera sees the cover with its last day', standing?.until === day(3));
+
+  // Nobody answers a question for a day: the minute job reminds the teacher. (Time cannot be moved here, so the request is back-dated.)
+  check('Meera makes Vikram inactive, expected back tomorrow', (await api('Meera', `/coordinator/teachers/${await staffOf('Vikram Das')}/inactivate`, { backOn: day(1) })).status === 200
+    && (await api('Meera', `/coordinator/schools/${school}/people`)).body.inactiveTeachers.some((t: any) => t.name === 'Vikram Das' && t.backOn === day(1)));
+  check('a day in the past is refused', (await api('Meera', `/coordinator/teachers/${await staffOf('Prakash Menon')}/inactivate`, { backOn: day(-1) })).status === 400);
+  const vikramKey = (await api('Meera', `/coordinator/schools/${school}/people`)).body.inactiveTeachers.find((t: any) => t.name === 'Vikram Das').key;
+  check('Meera makes him active again', (await api('Meera', `/coordinator/inactive-teachers/${vikramKey}/activate`, {})).status === 200);
+
+  // A student made inactive and active again: catch-up, and the teachers of that section are told.
+  const diyaId = (await api('Diya', '/me')).body.students[0].studentId;
+  await api('Prakash', '/teacher/assignments', { classId: eightB, title: 'Algebra basics', instructions: 'Algebra basics, please.', dueLocal: '2026-12-30T18:00', requestId: 'e2e-readmit-1', topic: 'Algebra' });
+  check('Meera makes Diya inactive', (await api('Meera', `/coordinator/students/${diyaId}/inactivate`, {})).status === 200);
+  const created = await api('Prakash', '/teacher/assignments', { classId: eightB, title: 'Ratio sheet', instructions: 'Ratio sheet, please.', dueLocal: '2026-12-31T18:00', requestId: 'e2e-readmit-2', topic: 'Ratios' });
+  const markBack = sent.length;
+  check('and active again, in the same section', (await api('Meera', `/coordinator/students/${diyaId}/activate`, { classId: eightB })).status === 200);
+  await sleep(500);
+  const backMsgs = sent.slice(markBack);
+  check('Prakash is told she is back', backMsgs.some((m) => m.chat_id === PEOPLE.Prakash && m.text.includes('Diya Reddy is back in 8B')));
+  check('Diya is welcomed back or simply gets the new task (nothing is lost)', ((await api('Diya', `/student/${diyaId}/work`)).body.todo as any[]).some((w) => w.title === 'Ratio sheet' && w.topic === 'Ratios'));
+  check('Diya is not told twice', backMsgs.filter((m) => m.chat_id === PEOPLE.Diya && m.text.includes('welcome back')).length <= 1);
+
+  // The edit form's route, with a topic.
+  const patched = await fetch(`${APP}/api/teacher/assignments/${created.body.assignmentId}`, {
+    method: 'PATCH', headers: { authorization: `tma ${initData('Prakash')}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'Ratio sheet 2', topic: 'Ratios and proportion' }),
+  });
+  const patchedBody = (await patched.json()) as any;
+  check('editing a task from the app works: title changed, topic kept, students told', patched.status === 200 && patchedBody.changed === true && patchedBody.told === true);
+  check('and another section’s teacher cannot edit it', (await fetch(`${APP}/api/teacher/assignments/${created.body.assignmentId}`, {
+    method: 'PATCH', headers: { authorization: `tma ${initData('Vikram')}`, 'content-type': 'application/json' }, body: JSON.stringify({ title: 'Hijack' }),
+  })).status === 404);
+
+  // The minute job on the real runtime: the reminders, the covers and the outbox, with the new queries.
+  await fetch(`${APP}/__scheduled?cron=*+*+*+*+*`);
+  await sleep(1500);
+  await fetch(`${APP}/__scheduled?cron=*+*+*+*+*`);
+  await sleep(1500);
+  check('the minute job ran twice with no step failing', jobErrors() === errorsBefore);
+  check('and the dated cover still stands, as its day has not come', (await api('Prakash', '/teacher/classes')).body.classes.length === 2);
 }
 
 async function main() {

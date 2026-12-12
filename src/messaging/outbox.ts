@@ -10,7 +10,9 @@ import { inQuietHours, quietEndsAt } from '../lib/time';
 import { sendFile, sendMessage, TelegramError } from '../telegram/api';
 import { render, type OutboxKind } from './render';
 
-export const SEND_BATCH = 20; // stays inside the free-plan per-invocation limits
+export const SEND_BATCH = 20; // per minute, by the background job: stays inside the free-plan per-invocation limits
+/** Right after a request, which has queries of its own to make: the rest goes out with the next minute's job. */
+export const REQUEST_SEND_BATCH = 12;
 export const MAX_ATTEMPTS = 5;
 /**
  * `not_before` for a new message: send on the very next flush. Only retries and quiet-hour
@@ -87,21 +89,19 @@ export function noticeStudents(db: D1Database, schoolId: number, classId: number
 
 export interface FlushResult { sent: number; held: number; failed: number; skipped: number }
 
-export async function flushOutbox(env: Env, now: Date = new Date()): Promise<FlushResult> {
+export async function flushOutbox(env: Env, now: Date = new Date(), limit: number = SEND_BATCH): Promise<FlushResult> {
   const db = env.DB;
   const result: FlushResult = { sent: 0, held: 0, failed: 0, skipped: 0 };
   const stamp = nowIso(now);
 
-  // A worker that died mid-send leaves rows claimed; hand them back after five minutes.
-  await run(db, `UPDATE outbox SET status = 'pending' WHERE status = 'sending' AND claimed_at < ?`, nowIso(new Date(now.getTime() - 300_000)));
-
-  // Claim atomically so the cron job and a webhook can never send the same row.
+  // Claim atomically so the cron job and a webhook can never send the same row. A worker that died mid-send leaves rows
+  // claimed; after five minutes they are claimed again, in the same statement (one round trip, not two).
   const claimed = await many<Row>(
     db,
     `UPDATE outbox SET status = 'sending', claimed_at = ?
-      WHERE id IN (SELECT id FROM outbox WHERE status = 'pending' AND not_before <= ? ORDER BY id LIMIT ?)
+      WHERE id IN (SELECT id FROM outbox WHERE (status = 'pending' AND not_before <= ?) OR (status = 'sending' AND claimed_at < ?) ORDER BY id LIMIT ?)
       RETURNING id, school_id, user_id, student_id, work_id, assignment_id, kind, payload, attempts, created_at`,
-    stamp, stamp, SEND_BATCH,
+    stamp, stamp, nowIso(new Date(now.getTime() - 300_000)), limit,
   );
   if (!claimed.length) return result;
   claimed.sort((a, b) => a.id - b.id);

@@ -267,14 +267,22 @@ export const COVER_REQUESTS = [
   `CREATE INDEX IF NOT EXISTS cover_requests_school ON cover_requests (school_id, status, decided_at)`,
 ];
 
+/** The chapter or topic a task is about, when the teacher says (optional; it helps tell "already done" from "different work"). */
+export const ASSIGNMENT_TOPICS = [
+  `CREATE TABLE IF NOT EXISTS assignment_topics (
+    assignment_id INTEGER PRIMARY KEY REFERENCES assignments(id),
+    topic TEXT NOT NULL
+  )`,
+];
+
 export const TABLES = [
-  'cover_requests', 'attachments', 'events', 'updates_seen', 'chat_state', 'outbox', 'reminders', 'feedback', 'submissions',
+  'assignment_topics', 'cover_requests', 'attachments', 'events', 'updates_seen', 'chat_state', 'outbox', 'reminders', 'feedback', 'submissions',
   'work', 'assignments', 'invites', 'enrolments', 'students', 'staff', 'classes', 'users',
   'schools', 'settings',
 ];
 
 export async function applySchema(db: D1Database) {
-  await db.batch([...SCHEMA, ...ATTACHMENTS, ...COVER_REQUESTS].map((sql) => db.prepare(sql)));
+  await db.batch([...SCHEMA, ...ATTACHMENTS, ...COVER_REQUESTS, ...ASSIGNMENT_TOPICS].map((sql) => db.prepare(sql)));
 }
 
 const attachmentsReady = new WeakSet<D1Database>();
@@ -293,6 +301,15 @@ export async function ensureCoverRequests(db: D1Database) {
   if (coverRequestsReady.has(db)) return;
   await db.batch(COVER_REQUESTS.map((sql) => db.prepare(sql)));
   coverRequestsReady.add(db);
+}
+
+const topicsReady = new WeakSet<D1Database>();
+
+/** The topics table, made the first time anything needs it (once per Worker instance). */
+export async function ensureTopics(db: D1Database) {
+  if (topicsReady.has(db)) return;
+  await db.batch(ASSIGNMENT_TOPICS.map((sql) => db.prepare(sql)));
+  topicsReady.add(db);
 }
 
 /** Demo reset only. */

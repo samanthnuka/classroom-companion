@@ -7,7 +7,9 @@ tg?.ready?.();
 tg?.expand?.();
 
 const params = new URLSearchParams(location.search);
-const state = { me: null, hat: null, tab: null, detail: null, todayClass: null, showAll: false, alertCount: 0 };
+const state = { me: null, hat: null, tab: null, detail: null, trail: [], todayClass: null, showAll: false, alertCount: 0 };
+/** Back to the top of a tab: no detail screen, and nothing to go back to. */
+const home = () => { state.detail = null; state.trail = []; };
 
 // ------------------------------------------------------------------ theme ---
 const colourScheme = window.matchMedia?.('(prefers-color-scheme: dark)');
@@ -223,6 +225,7 @@ const EVENT_LABEL = {
   student_inactivated: 'Made inactive', student_activated: 'Made active', student_transferred: 'Transferred (TC)', student_deleted: 'Student deleted',
   teacher_replaced: 'Teacher replaced', teacher_inactivated: 'Teacher made inactive', teacher_activated: 'Teacher made active', teacher_deleted: 'Teacher deleted',
   cover_approved: 'Cover approved', cover_requested: 'Cover requested', cover_accepted: 'Cover accepted', cover_declined: 'Cover declined', cover_withdrawn: 'Cover request taken back', cover_ended: 'Cover ended', invite_revoked: 'Invite cancelled', work_restored: 'Work back on their list',
+  work_excused: 'Closed (left the section)', work_cancelled: 'Task cancelled', work_assigned: 'Task given', work_assigned_again: 'Task given again',
 };
 function eventDetail(e) {
   if (e.type === 'students_added') return `${e.detail} student${e.detail === '1' ? '' : 's'}`;
@@ -246,9 +249,9 @@ function hats(me) {
 }
 
 const TABS = {
-  teacher: [['today', 'Today', '🏠'], ['alerts', 'Alerts', '🔔'], ['tasks', 'Tasks', '📋'], ['class', 'Class', '👥'], ['activity', 'Activity', '🕑']],
+  teacher: [['today', 'Today', '🏠'], ['alerts', 'Alerts', '🔔'], ['tasks', 'Tasks', '📋'], ['students', 'Students', '👥'], ['activity', 'Activity', '🕑']],
   student: [['subjects', 'Subjects', '📚'], ['todo', 'My work', '✏️'], ['done', 'Done', '✅'], ['alerts', 'Alerts', '🔔']],
-  coordinator: [['classes', 'Classes', '🏫'], ['alerts', 'Alerts', '🔔'], ['people', 'People', '🔑'], ['health', 'Health', '💚']],
+  coordinator: [['classes', 'Classes', '🏫'], ['teachers', 'Teachers', '🧑‍🏫'], ['alerts', 'Alerts', '🔔'], ['people', 'People', '🔑'], ['health', 'Health', '💚']],
 };
 const role = () => state.hat.split(':')[0];
 const hatId = () => Number(state.hat.split(':')[1]);
@@ -288,7 +291,7 @@ function chrome() {
   $('tabs').replaceChildren(
     h('div', { class: 'brand' }, h('span', { class: 'brandmark', 'aria-hidden': 'true' }, '🎓'), 'Classroom Companion'),
     ...TABS[role()].map(([key, label, icon]) =>
-      h('button', { class: key === state.tab && !state.detail ? 'on' : '', 'data-tab': key, onclick: () => { state.tab = key; state.detail = null; state.showAll = false; show(); } },
+      h('button', { class: key === state.tab && !state.detail ? 'on' : '', 'data-tab': key, onclick: () => { state.tab = key; home(); state.showAll = false; show(); } },
         h('span', { class: 'ico', 'aria-hidden': 'true' }, icon), label,
         key === 'alerts' && state.alertCount ? h('span', { class: 'num', 'aria-label': `${state.alertCount} alerts` }, badge(state.alertCount)) : null)));
 }
@@ -297,7 +300,7 @@ function chrome() {
 function pickHat(key) {
   state.hat = key;
   state.tab = TABS[role()][0][0];
-  state.detail = null;
+  home();
   state.showAll = false;
   forgetCount();
   show();
@@ -349,7 +352,7 @@ async function markRead(subject) {
 }
 
 const ALERT_ICON = {
-  new_task: '📘', due_soon: '⏰', overdue: '⏰', redo: '🔁', feedback: '💬', reminder: '🔔', change: '✏️', cancelled: '🚫', message: '✉️',
+  cover: '🔄', new_task: '📘', due_soon: '⏰', overdue: '⏰', redo: '🔁', feedback: '💬', reminder: '🔔', change: '✏️', cancelled: '🚫', message: '✉️',
   stuck: '🛑', question: '❓', not_received: '📭', cant_upload: '📵', review: '📥', vacancy: '⚠️', behind: '📉', moved: '🔀',
 };
 
@@ -372,7 +375,7 @@ function alertBar(list, goTo) {
   return h('section', { class: 'alertbar', 'aria-label': 'Notifications' },
     h('div', { class: 'alertbar-head' },
       h('span', { class: 'alertbar-title' }, `🔔 ${plural(list.count, 'notification')}`),
-      h('button', { type: 'button', class: 'more', onclick: () => { state.tab = 'alerts'; state.detail = null; show(); } }, 'See all')),
+      h('button', { type: 'button', class: 'more', onclick: () => { state.tab = 'alerts'; home(); show(); } }, 'See all')),
     h('div', { class: 'stack' }, shown.map((i) => alertRow(i, goTo))));
 }
 
@@ -408,7 +411,7 @@ function filterChips(values, current, pick) {
 const goStudent = (i) => open({ type: 'subject', subject: i.subject, label: i.subject || 'Other work' });
 const goTeacher = (i) => (i.kind === 'moved' ? open({ type: 'history', id: i.studentId }) : open({ type: 'assignment', id: i.assignmentId, focus: i.workId }));
 const goCoordinator = (i) => {
-  state.detail = null;
+  home();
   if (i.link === 'people') { peopleUi.sub = 'teachers'; state.tab = 'people'; } else state.tab = 'classes';
   return show();
 };
@@ -447,7 +450,8 @@ async function show() {
   document.querySelector('.fab')?.remove();
   if (state.detail) tg?.BackButton?.show?.(); else tg?.BackButton?.hide?.();
   // A new screen shows placeholders. The same screen after a tap keeps what it had until the new one is ready.
-  const key = `${state.hat}|${state.tab}|${state.detail ? JSON.stringify([state.detail.type, state.detail.id ?? state.detail.classId ?? '']) : ''}`;
+  const d = state.detail;
+  const key = `${state.hat}|${state.tab}|${d ? JSON.stringify([d.type, d.id ?? d.studentId ?? d.classId ?? d.bucket ?? d.tile?.name ?? d.subject ?? '', d.as ?? '', d.classId ?? '']) : ''}`;
   if (key !== renderedKey) { renderedKey = key; window.scrollTo(0, 0); $('view').replaceChildren(...skeletons()); }
   // What a screen hands back besides its nodes: the alert number it already knows, and what to do once it is on screen.
   const ctx = {};
@@ -464,9 +468,13 @@ async function show() {
       : h('div', null, emptyState('⚠️', err.message), h('div', { class: 'center' }, button('Retry', show))));
   }
 }
-const open = (detail) => { state.detail = detail; return show(); };
-tg?.BackButton?.onClick?.(() => { state.detail = null; show(); });
-const backLink = () => (tg?.BackButton ? null : h('div', { style: 'margin:4px 0 12px' }, button('← Back', () => { state.detail = null; return show(); }, 'ghost sm')));
+/** Go one screen deeper. "Back" returns to where they came from, however many screens deep that is. */
+const open = (detail) => { if (state.detail) state.trail.push(state.detail); state.detail = detail; return show(); };
+/** Swap this screen for another, so "back" does not return to it (a form that has just been saved). */
+const replace = (detail) => { state.detail = detail; return show(); };
+const back = () => { state.detail = state.trail.pop() ?? null; return show(); };
+tg?.BackButton?.onClick?.(back);
+const backLink = () => (tg?.BackButton ? null : h('div', { style: 'margin:4px 0 12px' }, button('← Back', back, 'ghost sm')));
 
 function fab() {
   document.body.append(button('＋ New task', () => open({ type: 'form' }), 'fab'));
@@ -478,8 +486,14 @@ const sectionTitle = (text, count, more) => h('div', { class: 'section-title' },
 const bar = (parts, total) => h('div', { class: 'bar', role: 'img', 'aria-label': parts.filter(([n]) => n).map(([n, , l]) => `${n} ${l}`).join(', ') },
   parts.map(([n, c]) => (n ? h('i', { style: `--c:var(--${c});width:${(100 * n) / total}%` }) : null)));
 const legend = (parts) => h('div', { class: 'legend' }, parts.filter(([n]) => n).map(([n, c, l]) => h('span', { style: `--c:var(--${c})` }, `${n} ${l}`)));
-const tile = (n, label, emoji, colour, hot) => h('div', { class: `tile ${hot ? 'hot' : ''}`, style: `--c:var(--${colour})` },
-  h('span', { class: 'ico', 'aria-hidden': 'true' }, emoji), h('div', null, h('b', null, n), h('span', null, label)));
+/** A number with a label. With `onclick` it is a button that opens the list behind the number. */
+const tile = (n, label, emoji, colour, hot, onclick) => {
+  const inside = [h('span', { class: 'ico', 'aria-hidden': 'true' }, emoji), h('div', null, h('b', null, n), h('span', null, label)),
+    onclick ? h('span', { class: 'go', 'aria-hidden': 'true' }, '›') : null];
+  return onclick
+    ? h('button', { type: 'button', class: `tile tap ${hot ? 'hot' : ''}`, style: `--c:var(--${colour})`, 'aria-label': `${n} ${label}: show who`, onclick }, inside)
+    : h('div', { class: `tile ${hot ? 'hot' : ''}`, style: `--c:var(--${colour})` }, inside);
+};
 
 // ---------------------------------------------------------------- teacher ---
 function demoCard() {
@@ -509,6 +523,36 @@ function taskCard(a) {
       a.total ? [h('div', { style: 'margin-top:12px' }, bar(p, a.total)), legend(p)] : null));
 }
 
+/** Open one student's record: the teacher's own, or the coordinator's read-only one. `subject` narrows the coordinator's to one subject. */
+const openStudent = ({ studentId, name, subject = null }) => open({ type: 'student', studentId, name, subject });
+
+/** Names that open their student, for the short lists ("no reply yet", "not joined yet"). */
+const pickList = (list) => h('div', { class: 'quick' }, list.map((s) =>
+  h('button', { type: 'button', class: 'chip c-blue pick', onclick: () => openStudent({ studentId: s.studentId, name: s.name }) }, s.name)));
+
+/**
+ * One student who needs the teacher, and why. `as` is set when the coordinator is looking at a teacher's screen: she reads
+ * all of it but cannot act on it, so the buttons that nudge, mark or open a task are left out.
+ */
+function personCard(p, { as = null, subject = null } = {}) {
+  const readOnly = Boolean(as) || role() === 'coordinator';
+  return h('div', { class: 'card person' }, avatar(p.name),
+    h('div', { class: 'grow' },
+      h('div', { class: 'row' }, h('span', { class: 'who' }, p.name), chip(p.className)),
+      p.items.map((i) => h('div', { class: 'reason' },
+        h('div', null, chip(i.label, REASON_COLOUR[i.code])),
+        h('div', { class: 'muted', style: 'margin-top:4px' }, i.code === 'moved_in' ? i.title : `${i.title} · due ${i.due}`),
+        readOnly ? null : h('div', { class: 'actions' },
+          i.code === 'moved_in'
+            ? button('What they did before', () => open({ type: 'history', id: p.studentId }), 'ghost sm')
+            : button('Open', () => open({ type: 'assignment', id: i.assignmentId, focus: i.workId }), 'ghost sm'),
+          ['not_linked', 'unreachable'].includes(i.code) ? button('Get invite link', () => openStudent({ studentId: p.studentId, name: p.name }), 'ghost sm') : null,
+          ['not_seen', 'seen_silent', 'overdue', 'overdue_silent', 'overdue_unseen', 'overdue_stuck', 'stuck', 'stuck_answered', 'redo'].includes(i.code)
+            ? button('Nudge', async () => toast((await api(`/teacher/work/${i.workId}/nudge`, { method: 'POST' })).message), 'ghost sm') : null,
+          i.code === 'cant_upload' ? button('Received in class', async () => { await api(`/teacher/work/${i.workId}/received`, { method: 'POST' }); toast('Marked'); return show(); }, 'sm') : null))),
+      h('div', { class: 'actions' }, button('Student record', () => openStudent({ studentId: p.studentId, name: p.name, subject }), 'ghost sm'))));
+}
+
 VIEWS['teacher.today'] = async (ctx) => {
   // A teacher of two sections sees one at a time.
   const classes = myClasses();
@@ -523,28 +567,14 @@ VIEWS['teacher.today'] = async (ctx) => {
   fab();
   const active = tasks.assignments.filter((a) => a.status === 'published' && !a.past && (!picked || a.class_name === picked.className)).reverse().slice(0, 4);
   const first = thisTeacher()?.name.split(' ')[0];
+  const listOf = (bucket) => () => open({ type: 'bucket', bucket, classId: picked?.classId ?? null });
   const urgent = t.needsYou.length;
   const { handedIn, stuck, asked } = t.recent;
-
-  const person = (p) => h('div', { class: 'card person' }, avatar(p.name),
-    h('div', { class: 'grow' },
-      h('div', { class: 'row' }, h('span', { class: 'who' }, p.name), chip(p.className)),
-      p.items.map((i) => h('div', { class: 'reason' },
-        h('div', null, chip(i.label, REASON_COLOUR[i.code])),
-        h('div', { class: 'muted', style: 'margin-top:4px' }, i.code === 'moved_in' ? i.title : `${i.title} · due ${i.due}`),
-        h('div', { class: 'actions' },
-          i.code === 'moved_in'
-            ? button('What they did before', () => open({ type: 'history', id: p.studentId }), 'ghost sm')
-            : button('Open', () => open({ type: 'assignment', id: i.assignmentId, focus: i.workId }), 'ghost sm'),
-          ['not_linked', 'unreachable'].includes(i.code) ? button('Get invite link', () => { state.tab = 'class'; return show(); }, 'ghost sm') : null,
-          ['not_seen', 'seen_silent', 'overdue', 'overdue_silent', 'overdue_unseen', 'overdue_stuck', 'stuck', 'stuck_answered', 'redo'].includes(i.code)
-            ? button('Nudge', async () => toast((await api(`/teacher/work/${i.workId}/nudge`, { method: 'POST' })).message), 'ghost sm') : null,
-          i.code === 'cant_upload' ? button('Received in class', async () => { await api(`/teacher/work/${i.workId}/received`, { method: 'POST' }); toast('Marked'); return show(); }, 'sm') : null)))));
 
   const shownPeople = state.showAll ? t.needsYou : t.needsYou.slice(0, 6);
   const talk = [
     sectionTitle('🗣️ Talk to first', urgent || null, urgent > 6 ? h('button', { class: 'more', onclick: () => { state.showAll = !state.showAll; show(); } }, state.showAll ? 'Show fewer' : `Show all ${urgent}`) : null),
-    urgent ? h('div', { class: 'stack' }, shownPeople.map(person))
+    urgent ? h('div', { class: 'stack' }, shownPeople.map((p) => personCard(p)))
       : h('div', { class: 'card' }, emptyState(!t.total ? '🌱' : '🎉', !t.total ? 'No active tasks yet. Tap “New task” to start.' : t.notJoined.length ? 'Nobody who has joined needs chasing right now.' : 'Nobody needs chasing right now.')),
   ];
   const side = [
@@ -554,8 +584,8 @@ VIEWS['teacher.today'] = async (ctx) => {
     active.length ? [sectionTitle('📬 Open tasks', null, h('button', { class: 'more', onclick: () => { state.tab = 'tasks'; show(); } }, 'See all')), h('div', { class: 'stack' }, active.map(taskCard))] : null,
     t.noReply.length || t.notJoined.length ? [sectionTitle('Quiet for now'),
       h('div', { class: 'card muted' },
-        t.noReply.length ? h('p', null, `No reply yet, nothing due soon: ${t.noReply.join(', ')}`) : null,
-        t.notJoined.length ? h('details', null, h('summary', null, plural(t.notJoined.length, 'student') + ' not joined yet'), h('p', { style: 'margin-top:6px' }, t.notJoined.join(', '))) : null)] : null,
+        t.students.noReply.length ? [h('p', null, 'No reply yet, nothing due soon:'), pickList(t.students.noReply)] : null,
+        t.students.notJoined.length ? h('details', null, h('summary', null, plural(t.notJoined.length, 'student') + ' not joined yet'), pickList(t.students.notJoined)) : null)] : null,
     demoCard(),
   ];
 
@@ -569,8 +599,8 @@ VIEWS['teacher.today'] = async (ctx) => {
       picked ? h('div', { class: 'seg' }, classes.map((c) => h('button', { class: c.classId === state.todayClass ? 'on' : '', onclick: () => { state.todayClass = c.classId; show(); } }, c.className))) : null),
     alertBar(alerts, goTeacher),
     h('div', { class: 'tiles' },
-      tile(urgent, 'to talk to', '🗣️', 'red', urgent > 0), tile(t.toReview.length, 'to review', '📝', 'amber', t.toReview.length > 0),
-      tile(t.onTrack, 'on track', '✅', 'green', false), tile(t.notJoined.length, 'not joined yet', '📵', 'grey', false)),
+      tile(urgent, 'to talk to', '🗣️', 'red', urgent > 0, listOf('talk')), tile(t.toReview.length, 'to review', '📝', 'amber', t.toReview.length > 0, listOf('review')),
+      tile(t.onTrack, 'on track', '✅', 'green', false, listOf('track')), tile(t.notJoined.length, 'not joined yet', '📵', 'grey', false, listOf('notjoined'))),
     h('div', { class: 'cols', style: 'margin-top:8px' }, h('div', null, talk), h('div', null, side)),
   ];
 };
@@ -703,7 +733,7 @@ DETAIL.assignment = async ({ id, focus }) => {
     h('div', { class: 'card work', style: `--h:${look.hue}` }, h('div', { class: 'pad' },
       h('div', { class: 'row top-aligned' },
         h('div', { class: 'row grow', style: 'justify-content:flex-start' }, h('span', { class: 'badge', 'aria-hidden': 'true' }, look.emoji),
-          h('div', { class: 'grow' }, h('h3', null, a.title), h('div', { class: 'muted' }, `${a.className} · ${a.subject ?? ''} · due ${a.due}`))),
+          h('div', { class: 'grow' }, h('h3', null, a.title), h('div', { class: 'muted' }, [a.className, a.subject ?? '', a.topic || null, `due ${a.due}`].filter((x) => x !== null).join(' · ')))),
         chip(a.status === 'draft' ? 'Draft, not sent' : a.status === 'cancelled' ? 'Cancelled' : a.className, a.status === 'draft' ? 'amber' : 'grey')),
       h('div', { class: 'pre', style: 'margin-top:12px' }, a.instructions),
       fileList(a.files),
@@ -735,7 +765,7 @@ DETAIL.history = async ({ id }) => {
     backLink(),
     h('section', { class: 'hero' },
       h('h2', null, x.name),
-      h('p', null, x.from ? `Moved into ${x.className} from ${x.from}${x.movedAt ? ` · ${x.movedAt}` : ''}.` : `In ${x.className}.`),
+      h('p', null, x.back ? `Back in ${x.className}${x.movedAt ? ` · ${x.movedAt}` : ''}.` : x.from ? `Moved into ${x.className} from ${x.from}${x.movedAt ? ` · ${x.movedAt}` : ''}.` : `In ${x.className}.`),
       h('div', { class: 'chips' }, x.given.length ? chip(`${x.given.length} to catch up`, 'blue') : null, x.skipped.length ? chip(`${x.skipped.length} left out`, 'grey') : null)),
     sectionTitle('Done before, in your subject', x.earlier.length || null),
     x.earlier.length ? h('div', { class: 'stack' }, x.earlier.map((e) => line(e.title, [e.subject, e.className, `due ${e.due}`].filter(Boolean).join(' · '), e.status))) : none('Nothing from their other sections in your subject.'),
@@ -757,6 +787,7 @@ DETAIL.form = async ({ edit }) => {
   const pad = (n) => String(n).padStart(2, '0');
   const dueAt = (days) => { const d = new Date(Date.now() + days * 86400000); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T20:00`; };
   const title = h('input', { maxLength: 120, value: edit?.title ?? '', placeholder: 'Exercise 4.2, Q1–Q8' });
+  const topic = h('input', { maxLength: 60, value: edit?.topic ?? '', placeholder: 'e.g. Linear equations' });
   const instructions = h('textarea', { maxLength: 1500, value: edit?.instructions ?? '', placeholder: 'What should students do?' });
   const files = attachPicker({ label: '📎 Attach files', hint: 'optional' });
   const due = h('input', { type: 'datetime-local', value: edit?.dueLocal ?? dueAt(1) });
@@ -803,17 +834,18 @@ DETAIL.form = async ({ edit }) => {
     if (!title.value.trim() || !instructions.value.trim()) return toast('Add a title and instructions.');
     if (files.busy()) return toast(STILL_SENDING);
     if (edit) {
-      const r = await api(`/teacher/assignments/${edit.id}`, { method: 'PATCH', body: { title: title.value, instructions: instructions.value, dueLocal: due.value } });
+      const r = await api(`/teacher/assignments/${edit.id}`, { method: 'PATCH', body: { title: title.value, instructions: instructions.value, dueLocal: due.value, topic: topic.value } });
       if (files.ids().length) await api(`/teacher/assignments/${edit.id}/files`, { method: 'POST', body: { attachmentIds: files.ids() } });
-      toast(r.changed || files.ids().length ? (edit.status === 'draft' ? 'Saved' : 'Saved. Students who have it are being told.') : 'Nothing changed.');
-      return open({ type: 'assignment', id: edit.id });
+      toast(r.told || files.ids().length ? (edit.status === 'draft' ? 'Saved' : 'Saved. Students who have it are being told.') : r.changed ? 'Saved' : 'Nothing changed.');
+      state.detail = state.trail.pop() ?? { type: 'assignment', id: edit.id };
+      return show();
     }
-    const base = { title: title.value, instructions: instructions.value, dueLocal: due.value, attachmentIds: files.ids(), requestId };
+    const base = { title: title.value, instructions: instructions.value, dueLocal: due.value, attachmentIds: files.ids(), requestId, ...(topic.value.trim() ? { topic: topic.value.trim() } : {}) };
     if (choice === 'both') {
       const r = await api('/teacher/assignments', { method: 'POST', body: { ...base, classIds: bothClasses.map((c) => c.classId) } });
       toast(r.status === 'already' ? 'Already sent' : `Sent to ${r.recipients} students: ${r.sections.map((s) => `${s.className} ${s.recipients}`).join(', ')}`);
       state.tab = 'tasks';
-      state.detail = null;
+      home();
       return show();
     }
     const checked = [...studentsBox.querySelectorAll('input:checked')].map((i) => Number(i.value));
@@ -821,7 +853,7 @@ DETAIL.form = async ({ edit }) => {
     const r = await api('/teacher/assignments', { method: 'POST', body: { ...base, classId: choice, studentIds: checked } });
     const absent = r.unlinked?.length ?? 0;
     toast(r.status === 'already' ? 'Already sent' : `Sent to ${plural(r.recipients, 'student')}${absent ? `. ${absent} not joined yet` : ''}`);
-    return open({ type: 'assignment', id: r.assignmentId });
+    return replace({ type: 'assignment', id: r.assignmentId });
   });
 
   return [
@@ -830,6 +862,8 @@ DETAIL.form = async ({ edit }) => {
       h('h3', null, edit ? 'Edit task' : 'New task'),
       edit ? null : [h('label', null, 'Class'), picker],
       h('label', null, 'Title'), title,
+      h('label', null, 'Chapter or topic (optional)'), topic,
+      h('div', { class: 'muted small', style: 'margin-top:4px' }, 'Helps tell tasks apart when a student moves in: a task on a different topic is never taken for work they already did.'),
       h('label', null, 'Instructions'), instructions,
       h('label', null, 'Files (optional)'),
       edit?.files?.length ? [h('div', { class: 'muted small' }, 'Already on this task:'), fileList(edit.files)] : null,
@@ -870,18 +904,6 @@ function rosterCard(s, extra) {
       extra));
 }
 
-VIEWS['teacher.class'] = async () => {
-  const { classes } = await api('/teacher/classes');
-  return h('div', { class: 'cards' }, classes.map((c) => {
-    const joined = c.students.filter((s) => s.linked).length;
-    return h('div', { class: 'card' },
-      h('div', { class: 'row' }, h('h3', null, `Class ${c.className}`), chip(`${joined} of ${c.students.length} joined`, joined === c.students.length && joined ? 'green' : 'blue')),
-      c.students.length ? h('div', { style: 'margin-top:10px' }, bar([[joined, 'green', 'joined'], [c.students.length - joined, 'grey', 'not joined']], c.students.length)) : null,
-      c.students.length ? c.students.map((s) => rosterCard(s)) : h('p', { class: 'muted' }, 'No students yet.'),
-      addStudentsForm(c.classId));
-  }));
-};
-
 VIEWS['teacher.activity'] = async () => {
   const { events } = await api('/teacher/activity');
   if (!events.length) return emptyState('🕑', 'Nothing has happened yet.');
@@ -889,6 +911,329 @@ VIEWS['teacher.activity'] = async () => {
     h('div', { class: 'grow' },
       h('div', { class: 'row' }, h('div', { style: 'font-weight:700' }, [EVENT_LABEL[e.type] ?? e.type.replaceAll('_', ' '), e.student].filter(Boolean).join(' · ')), h('span', { class: 'muted when' }, e.at)),
       h('div', { class: 'muted' }, [e.className, eventDetail(e)].filter(Boolean).join(' · '))))));
+};
+
+// ---------------------------------------------------------------- students ---
+// A tile for each student. Behind it is everything the app knows about them: who they are, every task with what they
+// handed in and what the teacher said, and each thing they did. A teacher reads the tasks they teach; the coordinator,
+// the whole school, read-only (and each opening is logged by the server).
+
+const studentsUi = { section: null, filter: 'all', q: '' };
+
+/** Where a student stands, in the words of the home screen: [label, colour]. */
+const STANDING = {
+  talk: ['Talk to', 'red'], review: ['To review', 'amber'], quiet: ['No reply yet', 'blue'], ontrack: ['On track', 'green'],
+  notjoined: ['Not joined', 'grey'], new: ['No tasks yet', 'grey'],
+};
+
+function studentTile(x, onOpen) {
+  const [label, colour] = STANDING[x.state] ?? STANDING.new;
+  const notStarted = Math.max(0, x.total - x.done - x.toReview - x.working - x.stuck);
+  return h('button', { type: 'button', class: 'stile', style: `--c:var(--${colour})`, onclick: () => onOpen(x) },
+    h('div', { class: 'srow' }, avatar(x.name), h('div', { class: 'grow' },
+      h('div', { class: 'sname' }, x.name),
+      h('div', { class: 'muted small' }, x.total ? `${x.done} of ${x.total} done${x.toReview ? ` · ${x.toReview} to review` : ''}` : 'No tasks yet'))),
+    h('div', { class: 'quick' }, chip(label, colour), x.catchUp ? chip(`${x.catchUp} to catch up`, 'blue') : null),
+    x.why ? h('div', { class: 'muted small clamp' }, x.why) : null,
+    x.total ? bar([[x.done, 'green', 'done'], [x.toReview, 'amber', 'to review'], [x.working, 'blue', 'working'], [x.stuck, 'red', 'stuck'], [notStarted, 'grey', 'not started']], x.total) : null);
+}
+
+/** Tiles with a search box and filter chips. They redraw in place; nothing is fetched again. */
+function studentGrid(tiles, ui, onOpen, { empty = 'No students here yet.' } = {}) {
+  const box = h('div', { class: 'sgrid' });
+  const filters = h('div', { class: 'seg filters' });
+  const search = h('input', { type: 'search', placeholder: 'Find a student', value: ui.q, autocomplete: 'off', 'aria-label': 'Find a student' });
+  const FILTERS = [['all', 'All'], ['talk', 'Talk to'], ['review', 'To review'], ['quiet', 'No reply'], ['ontrack', 'On track'], ['notjoined', 'Not joined']];
+  const count = (key) => (key === 'all' ? tiles.length : tiles.filter((t) => t.state === key).length);
+  const draw = () => {
+    const rows = tiles.filter((t) => (ui.filter === 'all' || t.state === ui.filter) && (!ui.q || t.name.toLowerCase().includes(ui.q.toLowerCase())));
+    box.replaceChildren(...(rows.length ? rows.map((t) => studentTile(t, onOpen)) : [h('div', { class: 'card', style: 'grid-column:1/-1' }, emptyState('🔍', tiles.length ? 'No one matches.' : empty))]));
+    filters.replaceChildren(...FILTERS.filter(([key]) => key === 'all' || count(key) || ui.filter === key).map(([key, label]) =>
+      h('button', { type: 'button', class: ui.filter === key ? 'on' : '', onclick: () => { ui.filter = key; draw(); } }, `${label} ${count(key)}`)));
+  };
+  search.addEventListener('input', () => { ui.q = search.value.trim(); draw(); });
+  draw();
+  return [h('div', { class: 'toolbar' }, search), filters, box];
+}
+
+VIEWS['teacher.students'] = async () => {
+  const [data, roster] = await Promise.all([api('/teacher/students'), api('/teacher/classes')]);
+  const sections = data.classes;
+  if (!sections.length) return emptyState('👥', 'No sections yet.');
+  if (!sections.some((c) => c.classId === studentsUi.section)) studentsUi.section = (sections.find((c) => c.classId === state.todayClass) ?? sections[0]).classId;
+  const holder = h('div');
+  const draw = () => {
+    const c = sections.find((x) => x.classId === studentsUi.section);
+    const rows = roster.classes.find((r) => r.classId === c.classId)?.students ?? [];
+    const joined = rows.filter((s) => s.linked).length;
+    const needs = c.students.filter((x) => x.state === 'talk').length;
+    holder.replaceChildren(
+      h('section', { class: 'hero' },
+        h('h2', null, `👥 Class ${c.className}`),
+        h('p', null, c.students.length ? `${plural(c.students.length, 'student')}${needs ? `, ${needs} could use a word from you` : ''}. Tap a student for everything about them.` : 'No students yet.'),
+        h('div', { class: 'chips' }, chip(`${joined} of ${rows.length} joined`), c.subjects.length ? chip(c.subjects.join(', ')) : null),
+        sections.length > 1 ? h('div', { class: 'seg' }, sections.map((x) => h('button', { type: 'button', class: x.classId === studentsUi.section ? 'on' : '', onclick: () => { studentsUi.section = x.classId; studentsUi.filter = 'all'; draw(); } }, x.className))) : null),
+      ...studentGrid(c.students, studentsUi, (x) => openStudent({ studentId: x.studentId, name: x.name }), { empty: 'No students yet. Add them under “Roster and invite links”.' }),
+      h('details', { class: 'fold' },
+        h('summary', null, '⚙️ Roster, invite links and adding students'),
+        h('div', { class: 'card' },
+          h('div', { class: 'row' }, h('h3', null, `Class ${c.className}`), chip(`${joined} of ${rows.length} joined`, joined === rows.length && joined ? 'green' : 'blue')),
+          rows.length ? h('div', { style: 'margin-top:10px' }, bar([[joined, 'green', 'joined'], [rows.length - joined, 'grey', 'not joined']], rows.length)) : null,
+          rows.length ? rows.map((s) => rosterCard(s)) : h('p', { class: 'muted' }, 'No students yet.'),
+          addStudentsForm(c.classId))));
+  };
+  draw();
+  return holder;
+};
+
+// ---- the lists behind the four numbers on the home screen ----
+const BUCKET = {
+  talk: ['🗣️', 'To talk to', 'Nobody needs chasing right now. 🎉'],
+  review: ['📝', 'To review', 'Nothing is waiting for a review.'],
+  track: ['✅', 'On track', 'Nobody yet. A student shows up here once they have work and nothing needs chasing.'],
+  notjoined: ['📵', 'Not joined yet', 'Everyone has joined. 🎉'],
+};
+
+/** One student's work that has been handed in and waits for a check. A teacher taps a row to open the task; the coordinator, the record. */
+function reviewCard(items, { as = null, subject = null } = {}) {
+  const first = items[0];
+  const readOnly = Boolean(as) || role() === 'coordinator';
+  return h('div', { class: 'card person' }, avatar(first.name),
+    h('div', { class: 'grow' },
+      h('div', { class: 'row' }, h('span', { class: 'who' }, first.name), chip(first.className)),
+      items.map((r) => h('button', {
+        type: 'button', class: 'linkrow',
+        onclick: () => (readOnly ? openStudent({ studentId: r.studentId, name: r.name, subject }) : open({ type: 'assignment', id: r.assignmentId, focus: r.workId })),
+      }, h('span', { class: 't' }, r.title), h('span', { class: 'muted' }, r.submittedAt ? `handed in ${ago(r.submittedAt)}` : ''))),
+      h('div', { class: 'actions' }, button('Student record', () => openStudent({ studentId: first.studentId, name: first.name, subject }), 'ghost sm'))));
+}
+
+DETAIL.bucket = async ({ bucket, classId, as, subject, teacherName }) => {
+  const [emoji, title, none] = BUCKET[bucket];
+  const q = new URLSearchParams({ ...(classId ? { class: classId } : {}), ...(as ? { as } : {}) });
+  const onTile = (x) => openStudent({ studentId: x.studentId, name: x.name, subject });
+  let summary;
+  let list;
+  if (bucket === 'talk' || bucket === 'review') {
+    q.set('peek', '1'); // opening a list is not "opening the morning list"
+    const t = await api(`/teacher/today?${q}`);
+    if (bucket === 'talk') {
+      summary = t.needsYou.length ? plural(t.needsYou.length, 'student') : '';
+      list = t.needsYou.map((p) => personCard(p, { as, subject }));
+    } else {
+      const by = new Map();
+      for (const r of t.toReview) by.set(r.studentId, [...(by.get(r.studentId) ?? []), r]);
+      summary = t.toReview.length ? `${plural(t.toReview.length, 'piece')} of work from ${plural(by.size, 'student')}` : '';
+      list = [...by.values()].map((items) => reviewCard(items, { as, subject }));
+    }
+    list = list.length ? h('div', { class: 'stack' }, list) : h('div', { class: 'card' }, emptyState(emoji, none));
+  } else {
+    const { classes } = await api(`/teacher/students?${q}`);
+    const tiles = classes.flatMap((c) => c.students).filter((x) => x.state === (bucket === 'track' ? 'ontrack' : 'notjoined'));
+    summary = tiles.length ? plural(tiles.length, 'student') : '';
+    list = tiles.length ? h('div', { class: 'sgrid' }, tiles.map((x) => studentTile(x, onTile))) : h('div', { class: 'card' }, emptyState(emoji, none));
+  }
+  return [
+    backLink(),
+    h('section', { class: 'hero' }, h('h2', null, `${emoji} ${title}`), h('p', null, [summary, teacherName].filter(Boolean).join(' · ') || ' ')),
+    h('div', { style: 'margin-top:14px' }, list),
+  ];
+};
+
+// ---- one student ----
+const ACTIVE = ['assigned', 'acknowledged', 'in_progress', 'blocked', 'needs_revision'];
+const TASK_FILTERS = [['all', 'All'], ['open', 'To do'], ['submitted', 'Handed in'], ['completed', 'Done']];
+
+/** What an event adds to its name: the words a student wrote, the decision, the kind of file. */
+function eventNote(e) {
+  if (e.type === 'feedback_sent') return e.detail === 'completed' ? 'marked complete' : e.detail === 'needs_revision' ? 'asked for a redo' : null;
+  if (e.type === 'submission_received') return e.detail ? `as ${String(e.detail).replaceAll('_', ' ')}` : null;
+  if (e.type.startsWith('flag_')) return e.detail ? `“${e.detail}”` : null;
+  return e.detail && e.detail !== e.title ? e.detail : null;
+}
+
+const eventRow = (e) => h('div', { class: 'event' }, h('span', { class: 'dot', 'aria-hidden': 'true' }),
+  h('div', { class: 'grow' },
+    h('div', { class: 'row' }, h('div', { style: 'font-weight:700' }, EVENT_LABEL[e.type] ?? e.type.replaceAll('_', ' ')), h('span', { class: 'muted when' }, e.at)),
+    h('div', { class: 'muted' }, [e.title, e.subject, e.className, eventNote(e), e.by === 'student' ? 'by the student' : e.by === 'staff' ? 'by staff' : null].filter(Boolean).join(' · '))));
+
+/** One task of a student's, opened: what was set, what they handed in, what the teacher said. */
+function recordTask(t, { canOpen }) {
+  const look = subjectLook(t.subject);
+  return h('details', { class: 'card work compact', style: `--h:${look.hue}` },
+    h('summary', null,
+      h('span', { class: 'badge', 'aria-hidden': 'true' }, look.emoji),
+      h('div', { class: 'grow' },
+        h('h3', null, t.title),
+        h('div', { class: 'muted' }, [t.subject, t.topic, t.className, `due ${t.due}`].filter(Boolean).join(' · ')),
+        t.overdue || t.late || t.catchUp ? h('div', { class: 'flags' }, t.overdue ? chip('Overdue', 'red') : null, t.late ? chip('Handed in late', 'amber') : null, t.catchUp ? chip('Catching up', 'blue') : null) : null),
+      chip(t.statusLabel, STATUS_COLOUR[t.status]),
+      h('span', { class: 'chev', 'aria-hidden': 'true' }, '⌄')),
+    h('div', { class: 'body' },
+      t.teacher ? h('div', { class: 'muted' }, `Set by ${t.teacher}`) : null,
+      h('div', { class: 'pre', style: 'margin-top:8px' }, t.instructions),
+      h('div', { class: 'muted small', style: 'margin-top:8px' }, [t.delivered ? 'Delivered' : 'Not delivered yet', t.seen ? 'seen' : 'not seen yet', t.submittedAt ? `handed in ${t.submittedAt}` : null].filter(Boolean).join(' · ')),
+      t.note && !['completed', 'cancelled', 'excused'].includes(t.status) ? h('div', { class: 'muted', style: 'margin-top:6px' }, `“${t.note}”`) : null,
+      t.submissions.map(submissionView),
+      t.feedback.map(feedbackView),
+      canOpen ? h('div', { class: 'actions' }, button('Open task', () => open({ type: 'assignment', id: t.assignmentId, focus: t.workId }), 'ghost sm')) : null));
+}
+
+DETAIL.student = async ({ studentId, subject: preset }) => {
+  const coordinator = role() === 'coordinator';
+  const base = `/${coordinator ? 'coordinator' : 'teacher'}/students/${studentId}`;
+  const ui = { subject: preset ?? null, view: 'tasks', filter: 'all', rec: null, tasks: [], more: false, events: null, next: null };
+  const qs = (extra = {}) => {
+    const q = new URLSearchParams(extra);
+    if (coordinator && ui.subject != null) q.set('subject', ui.subject); // the coordinator can narrow to one subject; a teacher's view is already theirs
+    const text = q.toString();
+    return text ? `?${text}` : '';
+  };
+  const loadTasks = async (more = false) => {
+    const r = await api(`${base}/tasks${qs(more ? { offset: ui.tasks.length } : {})}`);
+    ui.tasks = more ? [...ui.tasks, ...r.tasks] : r.tasks;
+    ui.more = r.more;
+  };
+  const loadEvents = async (more = false) => {
+    const r = await api(`${base}/activity${qs(more && ui.next ? { before: ui.next } : {})}`);
+    ui.events = more ? [...(ui.events ?? []), ...r.events] : r.events;
+    ui.next = r.next;
+  };
+  [ui.rec] = await Promise.all([api(`${base}/record${qs()}`), loadTasks()]);
+
+  const head = h('div');
+  const body = h('div');
+  const switchSubject = async (value) => {
+    ui.subject = value;
+    ui.events = null;
+    try {
+      [ui.rec] = await Promise.all([api(`${base}/record${qs()}`), loadTasks()]);
+      if (ui.view === 'history') await loadEvents();
+    } catch (err) { toast(err.message); }
+    drawHead();
+    drawBody();
+  };
+
+  const drawHead = () => {
+    const { person: p, summary: s, subjects } = ui.rec;
+    const standing = p.state === 'active' ? (p.linked ? chip('Joined', 'green') : chip('Not joined', 'grey')) : p.state === 'inactive' ? chip('Inactive', 'amber') : chip('Transferred', 'blue');
+    const notStarted = Math.max(0, s.total - s.done - s.toReview - s.working - s.stuck);
+    head.replaceChildren(
+      h('section', { class: 'hero' },
+        h('div', { class: 'row', style: 'justify-content:flex-start;gap:14px' }, avatar(p.name, 'lg'),
+          h('div', null, h('h2', null, p.name), h('p', null, p.className ? `Class ${p.className}` : p.state === 'transferred' ? 'Transferred' : 'Not in a section'))),
+        h('div', { class: 'chips' }, standing, ui.subject != null ? chip(ui.subject || 'Other work') : null)),
+      coordinator && subjects.length > 1
+        ? h('div', { class: 'seg filters', style: 'margin-top:12px' }, [[null, 'All subjects'], ...subjects.map((x) => [x, x || 'Other work'])].map(([value, label]) =>
+          h('button', { type: 'button', class: value === ui.subject ? 'on' : '', onclick: () => switchSubject(value) }, label)))
+        : null,
+      h('div', { class: 'card', style: 'margin-top:14px' },
+        s.total
+          ? [bar([[s.done, 'green', 'done'], [s.toReview, 'amber', 'to review'], [s.working, 'blue', 'working'], [s.stuck, 'red', 'stuck'], [notStarted, 'grey', 'not started']], s.total),
+            legend([[s.done, 'green', 'done'], [s.toReview, 'amber', 'to review'], [s.working, 'blue', 'working'], [s.stuck, 'red', 'stuck'], [notStarted, 'grey', 'not started']]),
+            miniStats([[s.total, 'tasks'], [s.overdue, 'overdue'], [s.late, 'handed in late'], ...(s.catchUp ? [[s.catchUp, 'to catch up']] : [])])]
+          : h('div', { class: 'muted' }, 'No tasks yet.')));
+  };
+
+  const about = () => {
+    const { person: p, stays, move } = ui.rec;
+    const kv = (k, v) => (v ? h('div', { class: 'kv' }, h('span', { class: 'k' }, k), h('span', { class: 'v' }, v)) : null);
+    return h('div', { class: 'card' },
+      h('h3', null, 'About'),
+      kv('Section', p.className ?? (p.state === 'transferred' ? 'Transferred' : 'None right now')),
+      kv('In the section since', p.enrolledAt),
+      kv('On the bot', p.linked ? `Joined ${p.linkedAt ?? ''}`.trim() : 'Not joined yet'),
+      kv('Added to the school', p.addedAt),
+      p.teachers.length ? kv('Teachers', h('div', null, p.teachers.map((t) => h('div', null, [t.subject, t.name].filter(Boolean).join(' · '))))) : null,
+      p.transfer ? kv('Transferred', [shortDay(p.transfer.on), p.transfer.note].filter(Boolean).join(' · ')) : null,
+      p.invite ? [kv('Invite code', h('span', { class: 'pre' }, p.invite.code)), h('div', { class: 'actions' }, button('Copy invite link', () => copy(p.invite.link), 'ghost sm'))] : null,
+      stays.length > 1 ? kv('Sections so far', h('div', null, stays.map((x) => h('div', null, `${x.className}: ${x.from} → ${x.to ?? 'now'}`)))) : null,
+      move ? h('details', { style: 'margin-top:10px' },
+        h('summary', null, move.back ? `Back in ${move.to} · ${move.at}` : `Moved in from ${move.from} · ${move.at}`),
+        move.given.length ? [h('div', { class: 'muted', style: 'margin-top:6px' }, 'Put on their list to catch up:'), h('div', { class: 'quick' }, move.given.map((g) => chip(g.title, 'blue')))] : null,
+        move.skipped.length ? [h('div', { class: 'muted', style: 'margin-top:6px' }, 'Left out, looks like work they already did:'), h('div', { class: 'quick' }, move.skipped.map((g) => chip(g.title, 'grey')))] : null) : null);
+  };
+
+  const taskNodes = () => {
+    const rows = ui.tasks.filter((t) => ui.filter === 'all' || (ui.filter === 'open' ? ACTIVE.includes(t.status) : t.status === ui.filter));
+    return [
+      h('div', { class: 'seg filters', style: 'margin:8px 0' }, TASK_FILTERS.map(([key, label]) => h('button', { type: 'button', class: ui.filter === key ? 'on' : '', onclick: () => { ui.filter = key; drawBody(); } }, label))),
+      rows.length ? h('div', { class: 'stack' }, rows.map((t) => recordTask(t, { canOpen: role() === 'teacher' }))) : h('div', { class: 'card' }, emptyState('📭', ui.tasks.length ? 'Nothing in this list.' : 'No tasks yet.')),
+      ui.more ? h('div', { class: 'actions' }, button('Show more tasks', async () => { await loadTasks(true); drawBody(); }, 'ghost')) : null,
+    ];
+  };
+
+  const historyNodes = () => {
+    if (!ui.events?.length) return h('div', { class: 'card' }, emptyState('🕑', 'Nothing recorded yet.'));
+    const days = new Map();
+    for (const e of ui.events) { const day = dayLabel(e.iso); days.set(day, [...(days.get(day) ?? []), e]); }
+    return [
+      ...[...days].map(([day, list]) => [sectionTitle(day, list.length), h('div', { class: 'card' }, list.map(eventRow))]),
+      ui.next ? h('div', { class: 'actions' }, button('Show earlier', async () => { await loadEvents(true); drawBody(); }, 'ghost')) : null,
+    ];
+  };
+
+  const drawBody = () => {
+    body.replaceChildren(
+      h('div', { class: 'seg', style: 'margin:0 0 4px' }, [['tasks', 'Tasks'], ['history', 'Everything they did']].map(([key, label]) =>
+        h('button', {
+          type: 'button', class: ui.view === key ? 'on' : '',
+          onclick: async () => {
+            ui.view = key;
+            if (key === 'history' && ui.events == null) { try { await loadEvents(); } catch (err) { toast(err.message); } }
+            drawBody();
+          },
+        }, label))),
+      ...[ui.view === 'history' ? historyNodes() : taskNodes()].flat(Infinity).filter(Boolean));
+  };
+
+  drawHead();
+  drawBody();
+  return [
+    backLink(),
+    head,
+    h('div', { class: 'record-grid' }, about(), body),
+    coordinator ? h('p', { class: 'muted small note-line' }, 'Read-only. Each time a record is opened, it is logged.') : null,
+  ];
+};
+
+// ---- a section's students, for the coordinator ----
+/** One section as tiles: in every subject (or one), or, through a teacher, exactly as that teacher sees it. */
+DETAIL.section = async ({ classId, className, as, teacherName }) => {
+  const ui = { mode: as ? 'teacher' : 'all', subject: null, filter: 'all', q: '' };
+  const load = async () => {
+    if (ui.mode === 'teacher') {
+      const r = await api(`/teacher/students?class=${classId}&as=${as}`);
+      return { students: r.classes[0]?.students ?? [], subjects: r.classes[0]?.subjects ?? [] };
+    }
+    const r = await api(`/coordinator/classes/${classId}/students${ui.subject != null ? `?subject=${encodeURIComponent(ui.subject)}` : ''}`);
+    return { students: r.students, subjects: r.subjects };
+  };
+  let data = await load();
+  const holder = h('div');
+  const draw = () => {
+    // The subject a record opens on: the teacher's own, or the one picked.
+    const subject = ui.mode === 'teacher' ? (data.subjects.length === 1 ? data.subjects[0] : null) : ui.subject;
+    const switchTo = async (mode, picked = null) => {
+      ui.mode = mode; ui.subject = picked; ui.filter = 'all';
+      try { data = await load(); } catch (err) { toast(err.message); }
+      draw();
+    };
+    holder.replaceChildren(
+      h('section', { class: 'hero' },
+        h('h2', null, `👥 Class ${className}`),
+        h('p', null, ui.mode === 'teacher' ? `As ${teacherName} sees it: their subject only.` : ui.subject != null ? `${ui.subject || 'Other work'} only.` : 'Every subject.'),
+        h('div', { class: 'chips' }, chip(plural(data.students.length, 'student')))),
+      as ? h('div', { class: 'seg filters', style: 'margin-top:12px' },
+        h('button', { type: 'button', class: ui.mode === 'teacher' ? 'on' : '', onclick: () => switchTo('teacher') }, `As ${teacherName?.split(' ')[0] ?? 'the teacher'} sees it`),
+        h('button', { type: 'button', class: ui.mode === 'all' ? 'on' : '', onclick: () => switchTo('all') }, 'All subjects')) : null,
+      ui.mode === 'all' && data.subjects.length > 1
+        ? h('div', { class: 'seg filters', style: 'margin-top:12px' }, [[null, 'Every subject'], ...data.subjects.map((x) => [x, x])].map(([value, label]) =>
+          h('button', { type: 'button', class: value === ui.subject ? 'on' : '', onclick: () => switchTo('all', value) }, label))) : null,
+      ...studentGrid(data.students, ui, (x) => openStudent({ studentId: x.studentId, name: x.name, subject }), { empty: 'No students in this section yet.' }));
+  };
+  draw();
+  return [backLink(), holder];
 };
 
 // ---------------------------------------------------------------- student ---
@@ -923,7 +1268,7 @@ function workCard(w, actions, { feature = false, expanded = false, isNew = false
       ['completed', 'cancelled', 'excused', 'submitted'].includes(w.status) ? chip(w.statusLabel, STATUS_COLOUR[w.status]) : catchUp ? chip('Catch up', 'amber') : chip(due.text, due.tone),
       h('span', { class: 'chev', 'aria-hidden': 'true' }, '⌄')),
     h('div', { class: 'body' },
-      h('div', { class: 'muted' }, `Due ${w.due}`),
+      h('div', { class: 'muted' }, [w.topic ? `Topic: ${w.topic}` : null, `Due ${w.due}`].filter(Boolean).join(' · ')),
       catchUp ? h('div', { class: 'muted' }, 'This was set before you joined your class, so it is not late. Do what you can; your teacher will help you plan.') : null,
       h('div', { class: 'pre', style: 'margin-top:8px' }, w.instructions),
       fileList(w.files),
@@ -984,12 +1329,24 @@ VIEWS['student.todo'] = async () => {
   ];
 };
 
+/** What a student keeps of finished work: a line in a log. The task, their answer and the feedback stay with their teachers. */
+const logLine = (w) => h('div', { class: 'event' }, h('span', { class: 'dot done', 'aria-hidden': 'true' }),
+  h('div', { class: 'grow' },
+    h('div', { class: 'row' }, h('div', { style: 'font-weight:700' }, w.title), h('span', { class: 'muted when' }, w.doneAt)),
+    h('div', { class: 'muted' }, [w.subject, w.statusLabel].filter(Boolean).join(' · ')),
+    // The teacher's written feedback stays for a week after the work was checked; the server stops sending it after that.
+    w.feedback?.length ? [w.feedback.map(feedbackView), h('div', { class: 'muted small' }, `Feedback from ${w.teacher ?? 'your teacher'} stays here until ${w.feedbackUntil}.`)] : null));
+
 VIEWS['student.done'] = async () => {
-  const { done } = await api(`/student/${hatId()}/work`);
-  const finished = done.filter((w) => w.status !== 'submitted');
+  const { done, finished } = await api(`/student/${hatId()}/work`);
+  const log = done.filter((w) => w.log);
   return [
-    finished.length ? [sectionTitle('✅ Done & feedback', finished.length), h('div', { class: 'stack' }, finished.map((w, i) => workCard(w, false, { expanded: i === 0 || (w.feedback.length > 0 && i < 3) })))]
-      : emptyState('🌟', 'Finished work and your teacher’s feedback will show here.'),
+    h('section', { class: 'hero' },
+      h('h2', null, '✅ Done'),
+      h('p', null, finished.total ? `You have finished ${plural(finished.total, 'task')}. Nice work!` : 'Work your teacher has checked will be listed here.'),
+      finished.bySubject.length > 1 ? h('div', { class: 'chips' }, finished.bySubject.map((x) => chip(`${x.subject || 'Other work'} · ${x.n}`))) : null),
+    log.length ? [sectionTitle('Log', log.length), h('div', { class: 'card' }, log.map(logLine))] : h('div', { class: 'card', style: 'margin-top:14px' }, emptyState('🌟', 'Nothing finished yet.')),
+    h('p', { class: 'muted small note-line' }, 'Your teacher’s feedback stays here for a week after the work is checked, and it came to you in the chat too. After that the log keeps the title and the date; your teacher keeps the rest.'),
   ];
 };
 
@@ -1036,14 +1393,15 @@ VIEWS['student.subjects'] = async (ctx) => {
 DETAIL.subject = async ({ subject, label, teacher: named }, ctx) => {
   const id = hatId();
   const q = encodeURIComponent(subject ?? '');
-  const [{ todo, done }, feed] = await Promise.all([api(`/student/${id}/work?subject=${q}`), api(`/alerts?for=student:${id}&subject=${q}`)]);
+  const [{ todo, done, finished: fin }, feed] = await Promise.all([api(`/student/${id}/work?subject=${q}`), api(`/alerts?for=student:${id}&subject=${q}`)]);
   ctx.count = feed.count;
   ctx.after = () => markRead(subject ?? '');
   const look = subjectLook(subject);
   // From a tile the teacher comes with it; from a notification it is read off the work.
   const teacher = named !== undefined ? named : [...todo, ...done].find((w) => w.teacher)?.teacher ?? null;
   const waiting = done.filter((w) => w.status === 'submitted');
-  const finished = done.filter((w) => w.status !== 'submitted');
+  const finished = done.filter((w) => w.log);
+  const doneCount = fin.bySubject.find((x) => (x.subject ?? '') === (subject ?? ''))?.n ?? 0;
   // A new task, an overdue one and one due soon are already cards below; the feed keeps what the cards cannot say.
   const onCards = ['new_task', 'overdue', 'due_soon'];
   const newTasks = new Set(feed.items.filter((i) => i.kind === 'new_task' && i.new).map((i) => i.workId));
@@ -1057,15 +1415,15 @@ DETAIL.subject = async ({ subject, label, teacher: named }, ctx) => {
     h('section', { class: 'hero', style: `--grad:linear-gradient(135deg, hsl(${look.hue} 62% 42%) 0%, hsl(${(look.hue + 40) % 360} 66% 52%) 120%)` },
       h('h2', null, `${look.emoji} ${label}`),
       h('p', null, teacher ? `Taught by ${teacher}` : 'No teacher for this subject right now'),
-      h('div', { class: 'chips' }, todo.length ? chip(`${todo.length} to do`) : chip('Nothing to do'), late ? chip(`${late} overdue`) : null, catching ? chip(`${catching} to catch up`) : null, waiting.length ? chip(`${waiting.length} waiting for your teacher`) : null)),
+      h('div', { class: 'chips' }, todo.length ? chip(`${todo.length} to do`) : chip('Nothing to do'), late ? chip(`${late} overdue`) : null, catching ? chip(`${catching} to catch up`) : null, waiting.length ? chip(`${waiting.length} waiting for your teacher`) : null, doneCount ? chip(`${doneCount} done`) : null)),
     fresh.length ? [sectionTitle('🔔 What’s new', fresh.length), h('div', { class: 'stack' }, fresh.slice(0, 6).map((i) => alertRow(i)))] : null,
     todo.length
       ? [sectionTitle('✏️ To do', todo.length), h('div', { class: 'stack' }, todo.map((w, n) => workCard(w, true, { feature: n === 0, isNew: newTasks.has(w.workId) })))]
       : h('div', { class: 'card', style: 'margin-top:14px' }, emptyState('🎉', `Nothing due in ${label} right now.`)),
     waiting.length ? [sectionTitle('📨 Sent, waiting for your teacher', waiting.length), h('div', { class: 'stack' }, waiting.map((w) => workCard(w, true)))] : null,
     finished.length ? [
-      sectionTitle('✅ Done & feedback', finished.length, finished.length > 5 ? h('button', { class: 'more', onclick: () => { state.showAll = !state.showAll; show(); } }, state.showAll ? 'Show fewer' : `Show all ${finished.length}`) : null),
-      h('div', { class: 'stack' }, shown.map((w, n) => workCard(w, false, { expanded: n === 0 || (w.feedback.length > 0 && n < 3) }))),
+      sectionTitle('✅ Done', doneCount || finished.length, finished.length > 5 ? h('button', { class: 'more', onclick: () => { state.showAll = !state.showAll; show(); } }, state.showAll ? 'Show fewer' : `Show all ${finished.length}`) : null),
+      h('div', { class: 'card' }, shown.map(logLine)),
     ] : null,
     earlier.length ? h('details', { class: 'earlier' }, h('summary', null, `Earlier activity (${earlier.length})`), h('div', { class: 'stack' }, earlier.slice(0, 15).map((i) => alertRow(i)))) : null,
   ];
@@ -1126,7 +1484,9 @@ VIEWS['coordinator.classes'] = async (ctx) => {
       c.students ? h('div', { style: 'margin-top:12px' }, bar([[c.linked, 'green', 'joined'], [c.students - c.linked, 'grey', 'not joined']], c.students)) : null,
       miniStats([[`${c.linked}/${c.students}`, 'joined'], [c.openTasks, 'open tasks'], [c.completionRate == null ? '—' : `${c.completionRate}%`, 'handed in*'],
         [c.overdue, 'overdue'], [c.stuck, 'stuck'], [c.silent, 'no reply']]),
-      h('div', { class: 'actions' }, button('Students & teachers', () => open({ type: 'class', schoolId: hatId(), classId: c.classId, name: c.name, classes: data.classes }), 'ghost'))))),
+      h('div', { class: 'actions' },
+        button('Student records', () => open({ type: 'section', classId: c.classId, className: c.name })),
+        button('Manage class', () => open({ type: 'class', schoolId: hatId(), classId: c.classId, name: c.name, classes: data.classes }), 'ghost'))))),
     data.classes.length ? h('p', { class: 'muted small', style: 'margin-top:10px' }, '* Share of work that fell due in the last 7 days and was handed in. “—” means nothing fell due.') : null,
     h('div', { class: 'card', style: 'margin-top:14px' }, h('h3', null, 'New class'), h('label', null, 'Name'), name, h('div', { class: 'actions' }, button('Create class', async () => {
       await api(`/coordinator/schools/${hatId()}/classes`, { method: 'POST', body: { name: name.value } });
@@ -1156,13 +1516,92 @@ DETAIL.class = async ({ classId, name, classes }) => {
     backLink(),
     h('div', { class: 'card' },
       h('div', { class: 'row' }, h('h3', null, `Class ${name}`), chip(`${joined} of ${students.length} joined`, joined === students.length && joined ? 'green' : 'blue')),
-      students.map((s) => rosterCard(s, mover(s))), addStudentsForm(classId)),
+      students.map((s) => rosterCard(s, [mover(s), button('Record', () => openStudent({ studentId: s.studentId, name: s.name }), 'ghost sm')])), addStudentsForm(classId)),
     h('div', { class: 'card' }, h('h3', null, 'Invite a teacher'), h('label', null, 'Name'), teacherName, h('label', null, 'Subject'), subject,
       h('div', { class: 'actions' }, button('Create invite', async () => {
         const r = await api(`/coordinator/classes/${classId}/teachers`, { method: 'POST', body: { name: teacherName.value, subject: subject.value } });
         result.textContent = `${r.code}\n${r.link}`;
         return copy(r.link);
       })), result),
+  ];
+};
+
+// ------------------------------------------------- teachers, for the coordinator ---
+// A tile for each teacher. Open one and it is that teacher's own home screen (the same four numbers and lists, read-only),
+// then the sections they take, then each section's students, then the student: what a teacher sees, the coordinator sees.
+
+function teacherCard(t) {
+  const standing = t.state === 'inactive' ? chip(`Inactive since ${t.since}${t.backOn ? ` · back ${calDay(t.backOn)}` : ''}`, 'amber') : t.state === 'invited' ? chip('Invited, not joined', 'grey') : chip('Active', 'green');
+  return h('div', { class: 'card tap', role: 'button', tabindex: '0', onclick: () => open({ type: 'teacher', tile: t }) },
+    h('div', { class: 'row top-aligned' },
+      h('div', { class: 'person' }, avatar(t.name), h('div', null, h('div', { class: 'who' }, t.name), h('div', { class: 'muted small' }, t.subjects.join(', ') || 'Teacher'))),
+      standing),
+    h('div', { class: 'quick' }, t.classes.map((c) => chip(`${c.className}${t.subjects.length > 1 && c.subject ? ` ${c.subject}` : ''}${c.covering ? ' · covering' : ''}`, c.covering ? 'amber' : 'blue'))),
+    t.state === 'active'
+      ? miniStats([[t.students, 'students'], [t.openTasks, 'open tasks'], [t.toReview, 'to review'], [t.stuck, 'stuck'], [t.overdue, 'overdue'], [t.lastActive ? ago(t.lastActiveIso) : '—', 'last active']])
+      : h('div', { class: 'muted small', style: 'margin-top:8px' }, `${plural(t.students, 'student')} in ${plural(t.classes.length, 'section')}`));
+}
+
+VIEWS['coordinator.teachers'] = async () => {
+  const { teachers } = await api(`/coordinator/schools/${hatId()}/teachers`);
+  const active = teachers.filter((t) => t.state === 'active');
+  const covering = teachers.reduce((n, t) => n + t.classes.filter((c) => c.covering).length, 0);
+  const away = teachers.filter((t) => t.state === 'inactive').length;
+  const invited = teachers.filter((t) => t.state === 'invited').length;
+  return [
+    h('section', { class: 'hero' },
+      h('h2', null, '🧑‍🏫 Teachers'),
+      h('p', null, teachers.length ? 'Tap a teacher to see their sections and every student in them.' : 'No teacher has joined yet.'),
+      h('div', { class: 'chips' }, chip(`${plural(active.length, 'teacher')} teaching`), covering ? chip(`${covering} covering`) : null, away ? chip(`${away} inactive`) : null, invited ? chip(`${invited} invited`) : null)),
+    teachers.length ? h('div', { class: 'cards', style: 'margin-top:14px' }, teachers.map(teacherCard))
+      : h('div', { class: 'card', style: 'margin-top:14px' }, emptyState('🧑‍🏫', 'No teacher has joined yet. Add one under People → Teachers.')),
+  ];
+};
+
+DETAIL.teacher = async ({ tile: first }) => {
+  let t = first;
+  let triage = null;
+  if (first.state === 'active' && first.staffId) {
+    const r = await api(`/coordinator/teachers/${first.staffId}/overview`);
+    if (r.teacher) t = r.teacher;
+    triage = r.triage;
+  }
+  const as = triage ? t.staffId : null;
+  // Opened on this teacher's subject when they have just one; she can widen it to every subject on the record.
+  const subject = t.subjects.length === 1 ? t.subjects[0] : null;
+  const listOf = (bucket) => () => open({ type: 'bucket', bucket, as, subject, teacherName: t.name });
+  const sectionCard = (c) => h('div', { class: 'card' },
+    h('div', { class: 'row' }, h('h3', null, `Class ${c.className}`), c.covering ? chip('Covering', 'amber') : c.subject ? chip(c.subject, 'blue') : null),
+    c.covering ? h('div', { class: 'muted small' }, `${c.subject}${c.coveringFor ? `, standing in for ${c.coveringFor}` : ''}${c.until ? ` · until ${calDay(c.until)}` : ''}`) : null,
+    miniStats(triage
+      ? [[`${c.joined}/${c.students}`, 'joined'], [c.openTasks, 'open tasks'], [c.toReview, 'to review'], [c.stuck, 'stuck'], [c.overdue, 'overdue']]
+      : [[`${c.joined}/${c.students}`, 'joined']]),
+    h('div', { class: 'actions' }, button('Students', () => open({ type: 'section', classId: c.classId, className: c.className, as: as ?? undefined, teacherName: t.name }))));
+
+  return [
+    backLink(),
+    h('section', { class: 'hero' },
+      h('div', { class: 'row', style: 'justify-content:flex-start;gap:14px' }, avatar(t.name, 'lg'),
+        h('div', null, h('h2', null, t.name), h('p', null, [t.subjects.join(', ') || 'Teacher', plural(t.students, 'student'), plural(t.classes.length, 'section')].join(' · ')))),
+      h('div', { class: 'chips' },
+        t.state === 'inactive' ? chip(`Inactive since ${t.since}`) : t.state === 'invited' ? chip('Invited, not joined') : chip('Active'),
+        t.lastActive ? chip(`Last active ${ago(t.lastActiveIso)}`) : t.state === 'active' ? chip('Has not opened the app yet') : null)),
+    triage
+      ? h('div', { class: 'tiles' },
+        tile(triage.needsYou.length, 'to talk to', '🗣️', 'red', triage.needsYou.length > 0, listOf('talk')), tile(triage.toReview.length, 'to review', '📝', 'amber', triage.toReview.length > 0, listOf('review')),
+        tile(triage.onTrack, 'on track', '✅', 'green', false, listOf('track')), tile(triage.notJoined.length, 'not joined yet', '📵', 'grey', false, listOf('notjoined')))
+      : h('div', { class: 'card', style: 'margin-top:14px' },
+        t.state === 'inactive'
+          ? [h('p', null, `Inactive since ${t.since}${t.backOn ? `, expected back ${calDay(t.backOn)}` : ''}. Their sections are below; the students in them wait for a teacher or are with whoever covers the subject.`),
+            h('div', { class: 'actions' }, button('Manage in People', () => { peopleUi.sub = 'teachers'; state.tab = 'people'; home(); return show(); }, 'ghost sm'))]
+          : [h('p', null, 'Invited, has not joined yet. They get a home screen like this one as soon as they do.'),
+            t.invite ? h('div', { class: 'actions' }, h('span', { class: 'muted pre small' }, t.invite.code), button('Copy invite link', () => copy(t.invite.link), 'ghost sm')) : null]),
+    triage?.needsYou.length ? [
+      sectionTitle('🗣️ Talk to first', triage.needsYou.length, triage.needsYou.length > 3 ? h('button', { class: 'more', onclick: listOf('talk') }, `See all ${triage.needsYou.length}`) : null),
+      h('div', { class: 'stack' }, triage.needsYou.slice(0, 3).map((p) => personCard(p, { as, subject }))),
+    ] : null,
+    sectionTitle('Sections', t.classes.length),
+    t.classes.length ? h('div', { class: 'cards' }, t.classes.map(sectionCard)) : h('div', { class: 'card' }, emptyState('🏫', 'No section yet.')),
   ];
 };
 
@@ -1187,6 +1626,13 @@ VIEWS['coordinator.alerts'] = async (ctx) => {
 const peopleUi = { sub: 'students', filter: 'all', q: '', open: null, act: null, notice: null, shown: 15 };
 const todayLocal = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const shortDay = (day) => new Date(`${String(day).slice(0, 10)}T12:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+/** "Fri 18 Dec" for a calendar day written YYYY-MM-DD: the date itself, whatever time zone this phone is in. */
+const calDay = (day) => new Date(`${day}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }).replace(',', '');
+/** An optional date box: empty means no date. `value()` is the day (YYYY-MM-DD) or undefined. */
+function dayBox(label, hint) {
+  const input = h('input', { type: 'date', min: todayLocal(), 'aria-label': label });
+  return { node: h('div', { class: 'daybox' }, h('label', null, label), input, hint ? h('div', { class: 'muted small' }, hint) : null), value: () => input.value || undefined };
+}
 const firstName = (name) => String(name).split(' ')[0];
 const when = (grant) => `${grant.subject ?? 'All subjects'} · ${grant.className}`;
 
@@ -1304,7 +1750,9 @@ function studentsTab(data) {
           h('div', { style: 'font-weight:700' }, s.name),
           h('div', { class: 'muted small' }, where),
           h('div', { class: 'quick', style: 'margin-top:4px' }, status, s.state === 'active' && !s.linked && s.code ? h('span', { class: 'muted pre small' }, s.code) : null)),
-        button(isOpen ? 'Close' : 'Manage', () => { peopleUi.open = isOpen ? null : s.studentId; peopleUi.act = null; drawList(); }, 'ghost sm')),
+        h('div', { class: 'btncol' },
+          button('Record', () => openStudent({ studentId: s.studentId, name: s.name }), 'ghost sm'),
+          button(isOpen ? 'Close' : 'Manage', () => { peopleUi.open = isOpen ? null : s.studentId; peopleUi.act = null; drawList(); }, 'ghost sm'))),
       isOpen ? panel(s) : null);
   }
 
@@ -1376,22 +1824,22 @@ function teachersTab(data) {
 
   const gapCards = data.gaps.length ? [
     sectionTitle('⚠️ Needs a teacher', data.gaps.length),
-    h('div', { class: 'cards' }, data.gaps.map((g) => h('div', { class: 'card' },
+    h('div', { class: 'cards' }, data.gaps.map((g) => { const last = dayBox('Last day of the cover (optional)', 'Leave it empty to cover until a teacher is back or joins.'); return h('div', { class: 'card' },
       h('h3', null, `${g.subject} in ${g.className} has no teacher`),
       h('div', { class: 'muted' }, `${g.away ? `${g.away} is away. ` : ''}${plural(g.tasks, 'task')} open${g.waiting ? `, ${plural(g.waiting, 'alert')} waiting` : ''}. Ask a ${g.subject} teacher from another section to take it over. They have to accept first: until they do, nothing moves and alerts keep waiting.`),
       g.request
         ? h('div', { class: 'actions' },
-          chip(`Waiting for ${g.request.teacherName} to accept`, 'amber'),
+          chip(`Waiting for ${g.request.teacherName} to accept${g.request.until ? ` · until ${calDay(g.request.until)}` : ''}`, 'amber'),
           button('Take back', async () => { await api(`/coordinator/covers/requests/${g.request.id}/withdraw`, { method: 'POST' }); toast('Request taken back'); return show(); }, 'ghost sm'))
         : [
           g.declined ? h('p', { class: 'muted small' }, `${g.declined.teacherName} said they cannot take it.`) : null,
           g.candidates.length
-            ? h('div', { class: 'actions' }, g.candidates.map((c) => confirmButton(`Ask ${c.name} (${g.subject} ${c.className})`, `Tap again: ask ${firstName(c.name)} to cover ${g.className}`, async () => {
-              await api(`/coordinator/schools/${hatId()}/covers`, { method: 'POST', body: { classId: g.classId, subject: g.subject, teacherId: c.staffId } });
+            ? [last.node, h('div', { class: 'actions' }, g.candidates.map((c) => confirmButton(`Ask ${c.name} (${g.subject} ${c.className})`, `Tap again: ask ${firstName(c.name)} to cover ${g.className}`, async () => {
+              await api(`/coordinator/schools/${hatId()}/covers`, { method: 'POST', body: { classId: g.classId, subject: g.subject, teacherId: c.staffId, until: last.value() } });
               toast(`Asked ${firstName(c.name)}. Nothing moves until they accept.`);
               return show();
-            }, 'good')))
-            : h('p', { class: 'muted small' }, `No other section has a ${g.subject} teacher. Add one below.`)]))),
+            }, 'good')))]
+            : h('p', { class: 'muted small' }, `No other section has a ${g.subject} teacher. Add one below.`)]); })),
   ] : [];
 
   const card = (t) => {
@@ -1414,8 +1862,10 @@ function teachersTab(data) {
           return handOver(`${name.value.trim()} takes over from ${first}`, r.invites);
         }, 'danger'))];
     } else if (act === 'inactive') {
+      const back = dayBox('Expected back on (optional)', 'You get a reminder that day. They stay inactive until you make them active; nothing changes by itself.');
       form = [h('p', { class: 'muted' }, `${first} stops getting alerts and cannot open their classes. Their tasks and history stay, and you can make them active again.`),
-        h('div', { class: 'actions' }, button('Make inactive', async () => { await api(`/coordinator/teachers/${t.id}/inactivate`, { method: 'POST', body: {} }); toast(`${first} is inactive`); peopleUi.open = null; peopleUi.act = null; return show(); }))];
+        back.node,
+        h('div', { class: 'actions' }, button('Make inactive', async () => { await api(`/coordinator/teachers/${t.id}/inactivate`, { method: 'POST', body: { backOn: back.value() } }); toast(`${first} is inactive`); peopleUi.open = null; peopleUi.act = null; return show(); }))];
     } else if (act === 'delete') {
       form = [h('p', { class: 'warn' }, `${t.name} is removed from the school. What they set for students stays and goes to whoever teaches the subject next.`),
         h('div', { class: 'actions' }, confirmButton('Delete', 'Tap again to delete', async () => { await api(`/coordinator/teachers/${t.id}/delete`, { method: 'POST', body: { confirm: true } }); toast(`${first} was deleted`); peopleUi.open = null; peopleUi.act = null; return show(); }))];
@@ -1424,7 +1874,7 @@ function teachersTab(data) {
       h('div', { class: 'row' }, h('div', { class: 'person' }, avatar(t.name), h('div', null, h('div', { class: 'who' }, t.name), h('div', { class: 'muted small' }, [...new Set(t.grants.map((g) => g.subject).filter(Boolean))].join(', ') || 'Teacher'))),
         button(isOpen ? 'Close' : 'Manage', () => { peopleUi.open = isOpen ? null : key; peopleUi.act = null; show(); }, 'ghost sm')),
       h('div', { class: 'quick' }, sections(t)),
-      covers.map((g) => h('div', { class: 'row', style: 'margin-top:10px' }, h('div', { class: 'muted small' }, `Covering ${g.subject} in ${g.className} until a teacher joins`),
+      covers.map((g) => h('div', { class: 'row', style: 'margin-top:10px' }, h('div', { class: 'muted small' }, `Covering ${g.subject} in ${g.className} until ${g.until ? `${calDay(g.until)}, or sooner if a teacher joins` : 'a teacher joins'}`),
         confirmButton('End cover', 'Tap again to end', async () => { await api('/coordinator/covers/end', { method: 'POST', body: { teacherId: g.staffId } }); toast('Cover ended'); return show(); }, 'ghost sm'))),
       isOpen ? h('div', { class: 'panel' }, h('div', { class: 'actions', style: 'margin-top:0' },
         own.length ? [choose('replace', 'Replace'), choose('inactive', 'Make inactive'), choose('delete', 'Delete', 'danger sm')] : h('span', { class: 'muted small' }, 'Only covers another section.')), form) : null);
@@ -1450,7 +1900,7 @@ function teachersTab(data) {
         h('div', { class: 'actions' }, confirmButton('Delete', 'Tap again to delete', async () => { await api(`/coordinator/inactive-teachers/${t.key}/delete`, { method: 'POST', body: { confirm: true } }); toast(`${first} was deleted`); peopleUi.open = null; peopleUi.act = null; return show(); }))];
     }
     return h('div', { class: 'card' },
-      h('div', { class: 'row' }, h('div', { class: 'person' }, avatar(t.name), h('div', null, h('div', { class: 'who' }, t.name), h('div', { class: 'muted small' }, `Inactive since ${shortDay(t.since)}`))), chip('Inactive', 'amber')),
+      h('div', { class: 'row' }, h('div', { class: 'person' }, avatar(t.name), h('div', null, h('div', { class: 'who' }, t.name), h('div', { class: 'muted small' }, `Inactive since ${shortDay(t.since)}${t.backOn ? ` · expected back ${calDay(t.backOn)}` : ''}`))), chip('Inactive', 'amber')),
       h('div', { class: 'quick' }, t.grants.map((g) => chip(when(g), 'grey'))),
       h('div', { class: 'actions' },
         button('Make active', async () => { await api(`/coordinator/inactive-teachers/${t.key}/activate`, { method: 'POST', body: {} }); toast(`${first} is active`); return show(); }, 'good sm'),
@@ -1573,7 +2023,8 @@ async function checkCoverRequests() {
 
 function askCover(r, severalTeachers) {
   return new Promise((resolve) => {
-    const until = [r.absent && `${r.absent} is back`, r.incoming && `${r.incoming} joins`].filter(Boolean).join(' or ') || 'a teacher joins';
+    const who = [r.absent && `${r.absent} is back`, r.incoming && `${r.incoming} joins`].filter(Boolean).join(' or ') || 'a teacher joins';
+    const until = r.until ? `${calDay(r.until)}, or sooner if ${who}` : who;
     const buttons = h('div', { class: 'actions' });
     const answer = async (accept) => {
       for (const b of buttons.querySelectorAll('button')) b.disabled = true;

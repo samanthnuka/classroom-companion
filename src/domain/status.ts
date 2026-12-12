@@ -1,6 +1,8 @@
 // The state model for one student's copy of one assignment ("work").
 // To add a status: add it here, give it a label, and say which actions reach it.
 
+import { POLICY } from '../policy';
+
 export const WORK_STATUSES = [
   'assigned', // sent or waiting to be sent; the student has not responded
   'acknowledged', // tapped "Got it" or replied
@@ -55,6 +57,17 @@ export const TRANSITIONS: Record<Action, { from: readonly WorkStatus[]; to: Work
 };
 
 export const isOpen = (s: string): boolean => (OPEN_STATUSES as readonly string[]).includes(s);
+
+/** When the student's copy of a teacher's feedback leaves the app: this long after the work was marked complete. */
+export const feedbackUntil = (completedAt: string): string => new Date(new Date(completedAt).getTime() + POLICY.feedbackVisibleDays * 86_400_000).toISOString();
+
+/**
+ * Whether the student still sees the teacher's feedback on this work. Work that is not complete keeps its feedback
+ * (a redo is a to-do); work that is complete keeps it for a week, and then it is only a line in the log. The
+ * teachers' own record never loses it.
+ */
+export const feedbackShown = (status: string, completedAt: string, now: Date = new Date()): boolean =>
+  status !== 'completed' || new Date(feedbackUntil(completedAt)).getTime() > now.getTime();
 
 export const isOverdue = (status: string, dueAt: string, now: Date = new Date()): boolean =>
   isOpen(status) && new Date(dueAt).getTime() < now.getTime();

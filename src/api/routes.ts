@@ -1,17 +1,18 @@
 // Mini App API. Identity comes only from validated initData; every route then checks
 // that this person may touch the class, student or piece of work named in the request.
 
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { z } from 'zod';
 import { demoMode, type Env } from '../env';
 import { getSetting, many, marks, nowIso, one, run } from '../lib/db';
-import { log, record } from '../lib/log';
-import { formatWhen, fromLocalInput, inQuietHours, localDayKey, toLocalInput } from '../lib/time';
+import { log, record, recordOnce } from '../lib/log';
+import { formatWhen, fromLocalInput, inQuietHours, isDayFrom, localDayKey, toLocalInput } from '../lib/time';
 import {
   AccessDenied, asChosen, asTeacher, bothSections, deny, loadPrincipal, ownsStudent, requireClassManager, requireCoordinatedClass,
   requireCoordinatedCoverRequest, requireCoordinatedInvite, requireCoordinatedRecord, requireCoordinatedStudent, requireCoordinatedTeacher,
   requireCoordinator, requireCoverRequestFor, requireAttachment, requireOwnWork, requireTeacherAssignment, requireTeacherClass, requireTeacherOfStudent, requireTeacherWork, requireUploads, managedFilter,
+  teacherSeenByCoordinator,
   manages, teachingClassIds, coordinates, teacherNameSql, type Principal, type StudentProfile, type UserRow,
 } from '../domain/access';
 import { attach, MAX_BYTES, MAX_FILES, queueTaskFiles, receiveUpload, sendWorkFiles, taskFiles, UploadRefused, workFiles } from '../domain/attachments';
@@ -24,16 +25,21 @@ import {
 } from '../domain/alerts';
 import { acceptCover, declineCover, endCover, pendingFor, requestCover, withdrawCover } from '../domain/covers';
 import { isCatchUp, studentHistory } from '../domain/transfer';
+import {
+  classTiles, fromNumbers, schoolScope, studentActivity, studentRecord, studentTasks, unjoined, withAttention, withUnjoined, type RecordView,
+} from '../domain/records';
+import { teacherTiles } from '../domain/teachers';
 import { cancelAssignment, createDraft, getAssignment, publishAssignment, sameDayWorkload, updateAssignment } from '../domain/assignments';
+import { setTopic, TOPIC_MAX, topicsOf } from '../domain/topics';
 import { addStudents, createClass, createInvite, moveStudent, reinviteStudent } from '../domain/onboarding';
 import { runReminders } from '../domain/reminders';
 import { classOverview } from '../domain/school';
-import { isOpen, isOverdue, OPEN_STATUSES, statusText, studentStatusText, type WorkStatus } from '../domain/status';
+import { feedbackShown, feedbackUntil, isOpen, isOverdue, OPEN_STATUSES, statusText, studentStatusText, type WorkStatus } from '../domain/status';
 import { buildTriage } from '../domain/triage';
 import { acknowledge, addPages, addSubmission, giveFeedback, getWork, markSeen, receivedInClass, reportBlocked, reportProgress, sendTeacherNote, type SubmitResult } from '../domain/work';
 import { CASES, runCase } from '../llm/golden';
 import { writeReminder } from '../llm/understand';
-import { ASAP, enqueue, flushOutbox } from '../messaging/outbox';
+import { ASAP, enqueue, flushOutbox, REQUEST_SEND_BATCH } from '../messaging/outbox';
 import { downloadFile } from '../telegram/api';
 import { DEMO_JUMPS, describeRun } from '../telegram/demo';
 import { validateInitData } from './auth';
@@ -98,7 +104,7 @@ api.use('*', async (c, next) => {
   c.set('via', via);
   c.set('p', shown == null ? asChosen(full) : shown === '*' ? full : asTeacher(full, decodeName(shown)));
   await next();
-  if (c.req.method !== 'GET') await flushOutbox(c.env);
+  if (c.req.method !== 'GET') await flushOutbox(c.env, new Date(), REQUEST_SEND_BATCH);
 });
 
 /** From inside Telegram only: a link that opens the dashboard, already signed in, in the browser. */
@@ -132,6 +138,15 @@ async function body<T extends z.ZodType>(c: { req: { json: () => Promise<unknown
   return schema.parse(await c.req.json().catch(() => ({})));
 }
 const requestId = z.string().min(8).max(64);
+/** A calendar day as an input sends it (YYYY-MM-DD), or nothing. */
+const dayText = z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, 'Pick a day.').optional();
+/** A last day, or the day someone is expected back: a real day from today in the school's own calendar, within a year. Null when none was given. */
+function checkedDay(day: string | undefined, tz: string | undefined, label: string): string | null {
+  if (!day) return null;
+  const today = localDayKey(new Date(), tz);
+  if (!isDayFrom(day, today) || day > localDayKey(new Date(Date.now() + 366 * 86_400_000), tz)) refuse(`${label} has to be a day from today on, within a year.`);
+  return day;
+}
 const text = (max: number) => z.string().trim().min(1, 'This cannot be empty.').max(max);
 /** Words are optional where a file can say it instead. */
 const maybeText = (max: number) => z.string().trim().max(max).default('');
@@ -178,14 +193,31 @@ api.get('/me', (c) => {
 
 // ================================ teacher ================================
 
-api.get('/teacher/today', async (c) => {
-  // `?class=` narrows the list to one section. A class that is not theirs matches nothing.
-  const all = c.get('p');
+/**
+ * The teacher a read is for: whoever is signed in, as the app is showing them, or, for the coordinator of their
+ * school, one of its teachers (`?as=<staff id>`), seen exactly as that teacher sees their own screens. Reads only.
+ */
+async function teacherOf(c: Context<App>): Promise<{ p: Principal; by: 'teacher' | 'coordinator' }> {
+  const as = c.req.query('as');
+  if (as == null) return { p: c.get('p'), by: 'teacher' };
+  const { teacher } = await teacherSeenByCoordinator(c.env.DB, c.get('p'), idParam(as));
+  return { p: teacher, by: 'coordinator' };
+}
+
+/** `?class=` narrows a list to one section. A class that is not theirs matches nothing. */
+const inSection = (c: Context<App>, all: Principal): Principal => {
   const only = Number(c.req.query('class'));
-  const p = only ? { ...all, teaching: all.teaching.filter((t) => t.classId === only) } : all;
-  // The success measure for the morning list: which teachers open it, on which days.
-  if (p.teaching.length) await record(c.env.DB, { type: 'triage_viewed', actorUserId: p.user.id, schoolId: p.teaching[0].schoolId, detail: 'app' });
-  return c.json(await buildTriage(c.env.DB, p));
+  return only ? { ...all, teaching: all.teaching.filter((t) => t.classId === only) } : all;
+};
+
+api.get('/teacher/today', async (c) => {
+  const { p: all, by } = await teacherOf(c);
+  const p = inSection(c, all);
+  // The success measure for the morning list: which teachers open it, on which days. Not counted when a number's list is
+  // opened (`peek`), nor when the coordinator looks at a teacher's screen.
+  if (by === 'teacher' && !c.req.query('peek') && p.teaching.length) await record(c.env.DB, { type: 'triage_viewed', actorUserId: p.user.id, schoolId: p.teaching[0].schoolId, detail: 'app' });
+  const [triage, notJoined] = await Promise.all([buildTriage(c.env.DB, p), unjoined(c.env.DB, teachingClassIds(p))]);
+  return c.json(withUnjoined(triage, notJoined));
 });
 
 api.get('/teacher/assignments', async (c) => {
@@ -236,6 +268,7 @@ api.get('/teacher/assignments/:id', async (c) => {
     assignment: {
       id: a.id, classId: a.class_id, className: grant.className, subject: a.subject, title: a.title, instructions: a.instructions,
       status: a.status, due: when(a.due_at), dueLocal: toLocalInput(a.due_at, grant.timezone),
+      topic: (await topicsOf(db, [id])).get(id) ?? '',
       files: (await taskFiles(db, [id])).get(id) ?? [],
     },
     work: work.map((w) => ({
@@ -271,7 +304,7 @@ api.post('/teacher/assignments', async (c) => {
   const db = c.env.DB;
   const input = await body(c, z.object({
     classId: z.number().int().optional(), classIds: z.array(z.number().int()).length(2).optional(),
-    title: text(120), instructions: text(1500), dueLocal: z.string(),
+    title: text(120), instructions: text(1500), dueLocal: z.string(), topic: z.string().trim().max(TOPIC_MAX).optional(),
     studentIds: z.array(z.number().int()).max(60).optional(), attachmentIds: fileIds, requestId,
   }));
   if ((input.classId == null) === (input.classIds == null)) throw new BadRequest('Choose a class.');
@@ -293,6 +326,7 @@ api.post('/teacher/assignments', async (c) => {
         instructions: input.instructions, dueAt: dueFrom(input.dueLocal, g.timezone), targetIds: null, sourceKey: `app:${p.user.id}:${input.requestId}:${cls.id}`,
       });
       await attach(db, uploads, { purpose: 'task', assignmentId: assignment.id });
+      await setTopic(db, assignment.id, input.topic);
       made.push({ assignmentId: assignment.id, className: g.className, ...(await publishAssignment(db, assignment.id, p.user.id)) });
     }
     return c.json({
@@ -322,8 +356,34 @@ api.post('/teacher/assignments', async (c) => {
     instructions: input.instructions, dueAt: dueFrom(input.dueLocal, grant.timezone), targetIds, sourceKey: `app:${p.user.id}:${input.requestId}`,
   });
   await attach(db, uploads, { purpose: 'task', assignmentId: assignment.id });
+  await setTopic(db, assignment.id, input.topic);
   const result = await publishAssignment(db, assignment.id, p.user.id);
   return c.json({ assignmentId: assignment.id, ...result });
+});
+
+/**
+ * Edit a task from the app: its title, instructions, due time or topic. Students who already have it are told what changed
+ * (see `updateAssignment`). The form sends the due time as it was, so only a different one has to be in the future.
+ */
+api.patch('/teacher/assignments/:id', async (c) => {
+  const p = c.get('p');
+  const db = c.env.DB;
+  const { id, class_id } = await requireTeacherAssignment(db, p, idParam(c.req.param('id')));
+  const grant = p.teaching.find((t) => t.classId === class_id)!;
+  const input = await body(c, z.object({
+    title: text(120).optional(), instructions: text(1500).optional(), dueLocal: z.string().optional(), topic: z.string().trim().max(TOPIC_MAX).optional(),
+  }));
+  const a = (await getAssignment(db, id))!;
+  const asked = input.dueLocal ? fromLocalInput(input.dueLocal, grant.timezone) : null;
+  const dueAt = asked && asked.toISOString() !== a.due_at ? dueFrom(input.dueLocal!, grant.timezone) : undefined;
+  const r = await updateAssignment(db, id, { title: input.title, instructions: input.instructions, dueAt }, p.user.id);
+  let topicChanged = false;
+  if (input.topic !== undefined && a.status !== 'cancelled') {
+    topicChanged = ((await topicsOf(db, [id])).get(id) ?? '') !== input.topic.replace(/\s+/g, ' ');
+    if (topicChanged) await setTopic(db, id, input.topic);
+  }
+  // `told`: students who already had it were messaged (a topic is for teachers, so changing only that tells nobody).
+  return c.json({ changed: r.changed || topicChanged, told: r.changed });
 });
 
 /** A file added to a task that is already out goes to the students who have it. */
@@ -345,6 +405,49 @@ api.post('/teacher/assignments/:id/publish', async (c) => {
   const p = c.get('p');
   const { id } = await requireTeacherAssignment(c.env.DB, p, idParam(c.req.param('id')));
   return c.json(await publishAssignment(c.env.DB, id, p.user.id));
+});
+
+/** Every student in the sections this teacher takes, one tile each: their numbers in this teacher's subject, and where they stand on the morning list. */
+api.get('/teacher/students', async (c) => {
+  const db = c.env.DB;
+  const p = inSection(c, (await teacherOf(c)).p);
+  const ids = teachingClassIds(p);
+  if (!ids.length) return c.json({ classes: [] });
+  const [tiles, triage] = await Promise.all([classTiles(db, ids, managedFilter(p)), buildTriage(db, p)]);
+  const shown = withAttention(tiles, triage);
+  const sections = [...new Map(p.teaching.map((t) => [t.classId, t.className])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  return c.json({
+    classes: sections.map(([classId, className]) => ({
+      classId, className,
+      subjects: [...new Set(p.teaching.filter((t) => t.classId === classId).map((t) => t.subject).filter(Boolean))],
+      students: shown.filter((x) => x.classId === classId),
+    })),
+  });
+});
+
+/** A teacher reads a student's record only while that student is in a section they teach, and only the tasks they manage. */
+async function teacherReads(c: Context<App>) {
+  const db = c.env.DB;
+  const { p } = await teacherOf(c);
+  const student = await requireTeacherOfStudent(db, p, idParam(c.req.param('studentId') ?? ''));
+  const view: RecordView = { by: 'teacher', scope: managedFilter(p), classIds: teachingClassIds(p), tz: p.teaching.find((t) => t.classId === student.class_id)!.timezone };
+  return { db, student, view };
+}
+
+api.get('/teacher/students/:studentId/record', async (c) => {
+  const { db, student, view } = await teacherReads(c);
+  const out = await studentRecord(db, student.id, view, { link: await inviteLinker(db) });
+  return out ? c.json(out) : deny(db, c.get('p'), `student ${student.id}`);
+});
+
+api.get('/teacher/students/:studentId/tasks', async (c) => {
+  const { db, student, view } = await teacherReads(c);
+  return c.json(await studentTasks(db, student.id, view, { offset: Number(c.req.query('offset')) || 0 }));
+});
+
+api.get('/teacher/students/:studentId/activity', async (c) => {
+  const { db, student, view } = await teacherReads(c);
+  return c.json(await studentActivity(db, student.id, view, { before: Number(c.req.query('before')) || null }));
 });
 
 /** What a student did in their earlier sections, in this teacher's subject: for a student who has moved in. */
@@ -498,7 +601,7 @@ api.get('/student/:studentId/work', async (c) => {
   // a long record of finished work can never push an old open task off the list.
   const listed = (open: boolean, limit: number) => many<any>(
     db,
-    `SELECT w.id, w.status, w.note, a.id AS assignment_id, a.title, a.subject, a.instructions, a.due_at, e.started_at AS enrolled_at,
+    `SELECT w.id, w.status, w.note, w.reviewed_at, w.updated_at, a.id AS assignment_id, a.title, a.subject, a.instructions, a.due_at, e.started_at AS enrolled_at,
             ${teacherNameSql()} AS teacher
        FROM work w JOIN assignments a ON a.id = w.assignment_id
        LEFT JOIN enrolments e ON e.student_id = w.student_id AND e.class_id = a.class_id AND e.active = 1
@@ -508,27 +611,52 @@ api.get('/student/:studentId/work', async (c) => {
     studentId, ...OPEN_STATUSES, ...(subject == null ? [] : [subject.trim()]),
   );
   const rows = [...await listed(true, 60), ...await listed(false, 30)];
-  const submissions = await many<any>(db, `SELECT sub.id, sub.work_id, sub.kind, sub.text, sub.mime, sub.file_name, sub.file_id IS NOT NULL AS has_file, sub.created_at
-    FROM submissions sub JOIN work w ON w.id = sub.work_id WHERE w.student_id = ? ORDER BY sub.id`, studentId);
-  const feedback = await many<any>(db, `SELECT f.work_id, f.source_key, f.text, f.decision, f.created_at FROM feedback f JOIN work w ON w.id = f.work_id WHERE w.student_id = ? ORDER BY f.id`, studentId);
+  // Work the teacher has closed (checked and complete, or called off) is only a line in a log for the student. The answer,
+  // the files and the feedback stay with the teachers: the feedback reached the student as a message when it was given,
+  // and what is still waiting on a teacher, or has to be redone, is shown in full.
+  const closed = (status: string) => status === 'completed' || status === 'cancelled' || status === 'excused';
+  const shown = rows.filter((w) => !closed(w.status));
+  // ...except that the teacher's written feedback on work that was completed stays in the log line for a week.
+  const now = new Date();
+  const withNote = rows.filter((w) => w.status === 'completed' && feedbackShown(w.status, w.reviewed_at ?? w.updated_at, now));
+  const ids = shown.map((w) => w.id);
+  const [submissions, feedback, notes, finishedBy] = await Promise.all([
+    ids.length ? many<any>(db, `SELECT sub.id, sub.work_id, sub.kind, sub.text, sub.mime, sub.file_name, sub.file_id IS NOT NULL AS has_file, sub.created_at
+      FROM submissions sub WHERE sub.work_id IN (${marks(ids.length)}) ORDER BY sub.id`, ...ids) : [],
+    ids.length ? many<any>(db, `SELECT f.work_id, f.source_key, f.text, f.decision, f.created_at FROM feedback f WHERE f.work_id IN (${marks(ids.length)}) ORDER BY f.id`, ...ids) : [],
+    // The words only, not the files, and only what closed the work.
+    withNote.length ? many<any>(db, `SELECT f.work_id, f.text, f.created_at FROM feedback f WHERE f.decision = 'completed' AND f.text <> '' AND f.work_id IN (${marks(withNote.length)}) ORDER BY f.id`, ...withNote.map((w) => w.id)) : [],
+    // How many they have finished, in all: the number stays, the work does not.
+    many<{ subject: string | null; n: number }>(db, `SELECT a.subject, COUNT(*) AS n FROM work w JOIN assignments a ON a.id = w.assignment_id
+      WHERE w.student_id = ? AND a.status <> 'draft' AND w.status = 'completed' GROUP BY a.subject`, studentId),
+  ]);
   const when = (v: string) => formatWhen(v, me.timezone);
   // The teacher's files: on the task itself, and on each piece of feedback.
-  const onTasks = await taskFiles(db, rows.map((w) => w.assignment_id));
+  const onTasks = await taskFiles(db, shown.map((w) => w.assignment_id));
+  const topics = await topicsOf(db, shown.map((w) => w.assignment_id));
   const onFeedback = await workFiles(db, feedback.map((f) => f.work_id), 'feedback');
 
-  const items = rows.map((w) => ({
-    workId: w.id, title: w.title, subject: w.subject, instructions: w.instructions, teacher: w.teacher, due: when(w.due_at), dueAt: w.due_at,
-    status: w.status, statusLabel: studentStatusText(w.status as WorkStatus), overdue: isOverdue(w.status, w.due_at),
-    // Set for a task that was already past due when they joined this section: theirs to catch up on, not late.
-    catchUp: isCatchUp(w.due_at, w.enrolled_at),
-    files: onTasks.get(w.assignment_id) ?? [],
-    submissions: submissions.filter((s) => s.work_id === w.id).map((s) => ({ id: s.id, kind: s.kind, text: s.text, mime: s.mime, fileName: s.file_name, hasFile: !!s.has_file, at: when(s.created_at) })),
-    feedback: feedback.filter((f) => f.work_id === w.id).map((f) => ({ text: f.text, decision: f.decision, at: when(f.created_at), files: onFeedback.get(`${w.id}|${f.source_key}`) ?? [] })),
-  }));
+  const items = rows.map((w) => closed(w.status)
+    ? {
+      workId: w.id, title: w.title, subject: w.subject, teacher: w.teacher, due: when(w.due_at), dueAt: w.due_at,
+      status: w.status, statusLabel: studentStatusText(w.status as WorkStatus), log: true, doneAt: when(w.reviewed_at ?? w.updated_at),
+      instructions: '', overdue: false, catchUp: false, files: [], submissions: [],
+      feedback: notes.filter((f) => f.work_id === w.id).map((f) => ({ text: f.text, decision: 'completed', at: when(f.created_at), files: [] })),
+      feedbackUntil: w.status === 'completed' && notes.some((f) => f.work_id === w.id) ? when(feedbackUntil(w.reviewed_at ?? w.updated_at)) : null,
+    }
+    : {
+      workId: w.id, title: w.title, subject: w.subject, topic: topics.get(w.assignment_id) ?? null, instructions: w.instructions, teacher: w.teacher, due: when(w.due_at), dueAt: w.due_at,
+      status: w.status, statusLabel: studentStatusText(w.status as WorkStatus), overdue: isOverdue(w.status, w.due_at), log: false,
+      // Set for a task that was already past due when they joined this section: theirs to catch up on, not late.
+      catchUp: isCatchUp(w.due_at, w.enrolled_at),
+      files: onTasks.get(w.assignment_id) ?? [],
+      submissions: submissions.filter((x) => x.work_id === w.id).map((x) => ({ id: x.id, kind: x.kind, text: x.text, mime: x.mime, fileName: x.file_name, hasFile: !!x.has_file, at: when(x.created_at) })),
+      feedback: feedback.filter((f) => f.work_id === w.id).map((f) => ({ text: f.text, decision: f.decision, at: when(f.created_at), files: onFeedback.get(`${w.id}|${f.source_key}`) ?? [] })),
+    });
   // What is due soonest first; what they are catching up on after the deadlines they are working to now.
   const todo = items.filter((i) => isOpen(i.status)).sort((a, b) => Number(a.catchUp) - Number(b.catchUp) || a.dueAt.localeCompare(b.dueAt));
   await markSeen(db, todo.map((i) => i.workId)); // they are looking at it right now
-  return c.json({ todo, done: items.filter((i) => !isOpen(i.status)) });
+  return c.json({ todo, done: items.filter((i) => !isOpen(i.status)), finished: { total: finishedBy.reduce((n, x) => n + x.n, 0), bySubject: finishedBy } });
 });
 
 api.post('/student/work/:id/action', async (c) => {
@@ -592,12 +720,13 @@ async function fileResponse(env: Env, fileId: string | null, mime: string | null
 
 api.get('/submissions/:id/file', async (c) => {
   const p = c.get('p');
-  const s = await one<{ file_id: string | null; mime: string | null; student_id: number; class_id: number; teacher_id: number; subject: string | null }>(
+  const s = await one<{ file_id: string | null; mime: string | null; student_id: number; class_id: number; teacher_id: number; subject: string | null; school_id: number }>(
     c.env.DB,
-    `SELECT sub.file_id, sub.mime, w.student_id, a.class_id, a.teacher_id, a.subject FROM submissions sub JOIN work w ON w.id = sub.work_id JOIN assignments a ON a.id = w.assignment_id WHERE sub.id = ?`,
+    `SELECT sub.file_id, sub.mime, w.student_id, a.class_id, a.teacher_id, a.subject, a.school_id FROM submissions sub JOIN work w ON w.id = sub.work_id JOIN assignments a ON a.id = w.assignment_id WHERE sub.id = ?`,
     idParam(c.req.param('id')),
   );
-  if (!s || !(manages(p, s) || ownsStudent(p, s.student_id))) return deny(c.env.DB, p, `file ${c.req.param('id')}`);
+  // The teacher who manages the task, the student it is of, and the coordinator of the school (who reads the record).
+  if (!s || !(manages(p, s) || ownsStudent(p, s.student_id) || coordinates(p, s.school_id))) return deny(c.env.DB, p, `file ${c.req.param('id')}`);
   return fileResponse(c.env, s.file_id, s.mime);
 });
 
@@ -682,7 +811,7 @@ api.get('/coordinator/schools/:id', async (c) => {
   const now = nowIso();
   const weekAgo = new Date(Date.now() - 7 * 86400_000).toISOString();
 
-  // Counts only: a coordinator sees how classes are doing, not what children wrote.
+  // The overview is counts; what a child wrote is in the student's record (read-only, and kept as an audit line).
   const classes = await classOverview(db, schoolId);
   const health = await one<any>(
     db,
@@ -710,6 +839,69 @@ api.get('/coordinator/schools/:id', async (c) => {
 api.get('/coordinator/classes/:classId/roster', async (c) => {
   const cls = await requireClassManager(c.env.DB, c.get('p'), idParam(c.req.param('classId')));
   return c.json({ students: await roster(c.env.DB, cls.id, await inviteLinker(c.env.DB)) });
+});
+
+// ---- the coordinator reads: any student of the school, any teacher, any section ----
+// Read-only, and every opening of a student's record is kept as a line in the audit trail. The coordinator sees all
+// subjects (a subject can be picked to narrow it); a teacher sees only the tasks they manage.
+
+async function coordinatorReads(c: Context<App>) {
+  const db = c.env.DB;
+  const p = c.get('p');
+  const student = await requireCoordinatedStudent(db, p, idParam(c.req.param('studentId') ?? ''));
+  const grant = p.coordinatorOf.find((g) => g.schoolId === student.school_id)!;
+  const view: RecordView = { by: 'coordinator', scope: schoolScope(student.school_id), classIds: null, tz: grant.timezone };
+  const subject = c.req.query('subject') ?? null;
+  return { db, p, student, view, subject };
+}
+
+api.get('/coordinator/students/:studentId/record', async (c) => {
+  const { db, p, student, view, subject } = await coordinatorReads(c);
+  // Kept once an hour for the same reader and student: narrowing the record to a subject is not a new look.
+  await recordOnce(db, { type: 'record_viewed', schoolId: student.school_id, studentId: student.id, actorUserId: p.user.id, detail: 'coordinator' }, 60);
+  const out = await studentRecord(db, student.id, view, { link: await inviteLinker(db), subject });
+  return out ? c.json(out) : deny(db, p, `student ${student.id}`);
+});
+
+api.get('/coordinator/students/:studentId/tasks', async (c) => {
+  const { db, student, view, subject } = await coordinatorReads(c);
+  return c.json(await studentTasks(db, student.id, view, { subject, offset: Number(c.req.query('offset')) || 0 }));
+});
+
+api.get('/coordinator/students/:studentId/activity', async (c) => {
+  const { db, student, view, subject } = await coordinatorReads(c);
+  return c.json(await studentActivity(db, student.id, view, { subject, before: Number(c.req.query('before')) || null }));
+});
+
+/** A section's students, one tile each, in every subject (or one: `?subject=`). */
+api.get('/coordinator/classes/:classId/students', async (c) => {
+  const db = c.env.DB;
+  const cls = await requireCoordinatedClass(db, c.get('p'), idParam(c.req.param('classId')));
+  const tiles = await classTiles(db, [cls.id], schoolScope(cls.school_id, c.req.query('subject') ?? null));
+  const subjects = await many<{ subject: string | null }>(db, `SELECT DISTINCT subject FROM assignments WHERE class_id = ? AND status = 'published' ORDER BY subject`, cls.id);
+  return c.json({ classId: cls.id, className: cls.name, subjects: subjects.map((x) => x.subject).filter(Boolean), students: fromNumbers(tiles) });
+});
+
+/** The teachers of the school, a tile each: who they are, what they take, how their sections are doing. */
+api.get('/coordinator/schools/:id/teachers', async (c) => {
+  const p = c.get('p');
+  const schoolId = idParam(c.req.param('id'));
+  await requireCoordinator(c.env.DB, p, schoolId);
+  const tz = p.coordinatorOf.find((g) => g.schoolId === schoolId)!.timezone;
+  return c.json({ teachers: await teacherTiles(c.env.DB, schoolId, await inviteLinker(c.env.DB), { tz }) });
+});
+
+/** One teacher as they see themselves: their four numbers and the people behind them, and the sections they cover. */
+api.get('/coordinator/teachers/:staffId/overview', async (c) => {
+  const db = c.env.DB;
+  const p = c.get('p');
+  const { row, teacher } = await teacherSeenByCoordinator(db, p, idParam(c.req.param('staffId')));
+  const tz = p.coordinatorOf.find((g) => g.schoolId === row.school_id)!.timezone;
+  const [tiles, triage, notJoined] = await Promise.all([
+    teacherTiles(db, row.school_id, await inviteLinker(db), { tz }), buildTriage(db, teacher), unjoined(db, teachingClassIds(teacher)),
+  ]);
+  const me = tiles.find((t) => t.userId === row.user_id && t.name === row.display_name);
+  return c.json({ teacher: me ?? null, triage: withUnjoined(triage, notJoined) });
 });
 
 api.post('/coordinator/schools/:id/classes', async (c) => {
@@ -837,7 +1029,9 @@ api.post('/coordinator/teachers/:id/replace', async (c) => {
 });
 api.post('/coordinator/teachers/:id/inactivate', async (c) => {
   const t = await activeTeacher(c);
-  if ((await inactivateTeacher(c.env.DB, t, c.get('p').user.id)) !== 'ok') refuse('This teacher only covers another section. End the cover instead.');
+  const input = await body(c, z.object({ backOn: dayText }));
+  const backOn = checkedDay(input.backOn, c.get('p').coordinatorOf.find((g) => g.schoolId === t.schoolId)?.timezone, 'The day they are back');
+  if ((await inactivateTeacher(c.env.DB, t, c.get('p').user.id, backOn)) !== 'ok') refuse('This teacher only covers another section. End the cover instead.');
   return c.json({ ok: true });
 });
 api.post('/coordinator/teachers/:id/delete', async (c) => {
@@ -881,11 +1075,12 @@ api.post('/coordinator/schools/:id/covers', async (c) => {
   const p = c.get('p');
   const schoolId = idParam(c.req.param('id'));
   await requireCoordinator(c.env.DB, p, schoolId);
-  const input = await body(c, z.object({ classId: z.number().int(), subject: text(40), teacherId: z.number().int() }));
+  const input = await body(c, z.object({ classId: z.number().int(), subject: text(40), teacherId: z.number().int(), until: dayText }));
   const target = await requireCoordinatedClass(c.env.DB, p, input.classId);
   const from = await requireCoordinatedTeacher(c.env.DB, p, input.teacherId);
   if (target.school_id !== schoolId || from.school_id !== schoolId) await deny(c.env.DB, p, `cover ${input.classId}`);
-  const r = await requestCover(c.env.DB, schoolId, target.id, input.subject, from, p.user.id);
+  const until = checkedDay(input.until, p.coordinatorOf.find((g) => g.schoolId === schoolId)?.timezone, 'The last day');
+  const r = await requestCover(c.env.DB, schoolId, target.id, input.subject, from, p.user.id, until);
   if (!r.ok) return refuse(r.error === 'has_teacher' ? `${from.subject} in ${target.name} already has a teacher.` : 'A cover teaches the same subject in another section.');
   return c.json({ ok: true, requested: true, id: r.id, teacher: from.display_name });
 });

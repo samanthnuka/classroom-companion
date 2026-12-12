@@ -252,6 +252,21 @@ export async function requireCoordinatedTeacher(db: D1Database, p: Principal, st
   return row;
 }
 
+/**
+ * A teacher as the coordinator of their school sees them: the very grants that teacher has, so every
+ * list built from them is the list the teacher sees, read by someone else. It is only ever handed to
+ * routes that read. An id from another school, or one that is not a teacher's, is the usual refusal.
+ */
+export async function teacherSeenByCoordinator(db: D1Database, p: Principal, staffId: number): Promise<{ row: StaffRow; teacher: Principal }> {
+  const row = await requireCoordinatedTeacher(db, p, staffId);
+  const user = await one<UserRow>(db, 'SELECT * FROM users WHERE id = ?', row.user_id);
+  if (!user) return deny(db, p, `teacher ${staffId}`);
+  const whole = await loadPrincipal(db, user);
+  const teacher = asTeacher({ ...whole, teaching: whole.teaching.filter((t) => t.schoolId === row.school_id) }, row.display_name);
+  if (!teacher.teaching.length) return deny(db, p, `teacher ${staffId}`);
+  return { row, teacher };
+}
+
 /** A note the school keeps in `settings` about someone in it (a teacher made inactive): its coordinator's only. */
 export async function requireCoordinatedRecord<T extends { schoolId: number }>(db: D1Database, p: Principal, key: string): Promise<T> {
   const raw = await getSetting(db, key);
@@ -426,7 +441,7 @@ export interface AttachmentRow extends UploadRow {
 /**
  * Who may open a file. An upload nobody attached yet: the person who sent it. A task's file: the teacher
  * who manages the task, and each student it was given to. A reply's or feedback's file: the teacher who
- * manages that work and the student whose work it is. A coordinator sees neither.
+ * manages that work and the student whose work it is. The coordinator of the school reads any of them.
  */
 export async function requireAttachment(db: D1Database, p: Principal, id: number): Promise<AttachmentRow> {
   await ensureAttachments(db);
@@ -439,6 +454,9 @@ export async function requireAttachment(db: D1Database, p: Principal, id: number
   let allowed = false;
   if (!row.purpose) {
     allowed = row.uploaded_by === p.user.id;
+  } else if (coordinates(p, row.school_id)) {
+    // The coordinator reads what is attached to tasks and work in their school (the student record shows it); never a file nobody attached.
+    allowed = true;
   } else if (row.purpose === 'task' && row.assignment_id) {
     const task = await one<{ id: number; class_id: number; teacher_id: number; subject: string | null }>(
       db, 'SELECT id, class_id, teacher_id, subject FROM assignments WHERE id = ?', row.assignment_id);

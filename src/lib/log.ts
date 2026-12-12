@@ -48,3 +48,23 @@ export function eventStatement(db: D1Database, e: EventInput): D1PreparedStateme
       e.type, e.detail ?? null, nowIso(),
     );
 }
+
+/**
+ * A line that means "looked at": kept once for the same person and student within `minutes`, so reopening a
+ * screen (or narrowing it to one subject) is not news. Anything past that is a new line.
+ */
+export async function recordOnce(db: D1Database, e: EventInput, minutes: number) {
+  const now = new Date();
+  log(e.type, { schoolId: e.schoolId ?? undefined, studentId: e.studentId ?? undefined, actorUserId: e.actorUserId ?? undefined });
+  await db
+    .prepare(
+      `INSERT INTO events (school_id, class_id, assignment_id, student_id, actor_user_id, type, detail, created_at)
+       SELECT ?,?,?,?,?,?,?,?
+        WHERE NOT EXISTS (SELECT 1 FROM events WHERE type = ? AND student_id IS ? AND actor_user_id IS ? AND created_at > ?)`,
+    )
+    .bind(
+      e.schoolId ?? null, e.classId ?? null, e.assignmentId ?? null, e.studentId ?? null, e.actorUserId ?? null, e.type, e.detail ?? null, nowIso(now),
+      e.type, e.studentId ?? null, e.actorUserId ?? null, nowIso(new Date(now.getTime() - minutes * 60_000)),
+    )
+    .run();
+}

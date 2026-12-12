@@ -18,10 +18,10 @@ right time, and turns forty messages into one short list.
 
 | In the bot chat | In the Mini App |
 |---|---|
-| Teacher types or says a task, a change, a question; a photo or file sent with it goes to the students | Today: who needs attention, what to review |
-| Draft card: tick students, or keep the whole class → **Send** | Tasks: every student's status, submissions, feedback history |
+| Teacher types or says a task, a change, a question; a photo or file sent with it goes to the students | Today: four tiles (**To review**, **Talk to**, **On track**, **Not joined yet**), each opening the list of students behind its number |
+| Draft card: tick students, or keep the whole class → **Send** | Tasks: every student's status, submissions, feedback history. **Students**: a tile for every student of a section, and a record behind each |
 | Student gets the task: **Got it / I'm stuck / I'll show it in class** | Student: a tile for each subject with the teacher's name, to do, done, feedback |
-| Student replies in plain words, sends photos, files, voice | Coordinator: classes at a glance, add classes, people, quiet hours |
+| Student replies in plain words, sends photos, files, voice | Coordinator: classes at a glance, add classes, people, quiet hours. **Teachers**: a tile for each, then their sections, then their students |
 | Teacher answers a stuck student, in words or with a photo or file | Attach a file to a task, feedback or a reply; a student hands in a photo or PDF |
 | Reminders, alerts, feedback, morning briefing; swipe to reply on an alert | A task form that works with no language model |
 | Student asks what is pending; coordinator asks how each class is doing | 🔔 Alerts on every dashboard, with a number on the tab |
@@ -76,8 +76,9 @@ Students who have not joined are counted on one line of their own: in a new clas
 the roll. Anyone else who has not replied, with time still left, is named on a "No reply yet" line
 and is never counted as on track. The same view says what students did in the last 24 hours.
 
-The coordinator sees counts per class, not individual pupils' work. A class is marked **Falling
-behind** when under 60% of the work that came due in the last 7 days has been handed in. Excused
+The coordinator's home shows counts per class, and she can open a teacher, a section or a student from
+there (see *Students, records and who can read them*). A class is marked **Falling behind** when under 60% of
+the work that came due in the last 7 days has been handed in. Excused
 work is left out, work sent back for a redo counts as not handed in, and pupils who have not joined
 are counted. In chat, `/today` (or any message from a coordinator who teaches no class) gives the
 same counts.
@@ -90,6 +91,39 @@ tasks are not also listed as "overdue": they fell due before the student came.
 The list is computed by rules from stored facts ([src/domain/triage.ts](src/domain/triage.ts)).
 The model only writes a one-or-two-line introduction, which is dropped if it names a student who
 is not on the list.
+
+## Students, records and who can read them
+
+**Every number opens its people.** A teacher's Today has four tiles: **To review**, **Talk to**, **On track**
+and **Not joined yet**. Each opens the students behind it, with the reason (a task handed in and waiting, the
+most urgent thing, who has not replied, who still needs an invite). A **Students** tab has a tile for every
+student of the section (a teacher of two sections switches between them), searchable, with a state on each
+(needs you, handed in, stuck, quiet, on track, not joined, moved in). Opening a tile gives the student's
+**record**: who they are and which sections they have been in, their **tasks** (filter by status; what they
+wrote or sent, the feedback they got, the dates) and **Everything they did**, a log from the first day.
+
+**What a teacher sees of a student.** Only students in a section they teach now, and only the tasks they
+manage (their own subject): Farah sees Farah's English tasks, never Anita's Maths. A teacher of another
+section, a student, or a stranger gets the same 404 as for a record that does not exist.
+
+**Meera sees all of it, read only.** **Teachers** shows a tile per teacher (active, inactive or invited) with
+their subjects and sections. Opening one shows that teacher's own four tiles, exactly as the teacher sees them
+("view as"), the sections they take (with who they cover for and until when), then a section's students, then
+a student, with a chip per subject to look at one teacher's tasks at a time. She cannot change a task or write
+to a child from there. This is a deliberate widening: before it, the coordinator saw counts only. Each student
+record she opens is written to the log as `record_viewed` (once an hour per student, so scrolling does not
+flood it), and it is the same for every school: the coordinator of another school gets a 404.
+
+**What a student keeps.** Once a teacher marks work **complete**, the student's app keeps one line (title,
+subject, date, *Complete*) and a count, not the task, the answer or the attachments, and the teacher's words
+stay beside the line for **7 days** (text only; the same rule applies to the Alerts tab). Work handed in and
+waiting to be checked, and work sent back for a redo, stay in full. The teacher and the coordinator keep
+everything. Code: [src/domain/records.ts](src/domain/records.ts), [src/domain/teachers.ts](src/domain/teachers.ts),
+tests in [test/records.test.ts](test/records.test.ts).
+
+**Cost.** A record, a list or a teacher's tiles is a handful of queries (6 to 17 measured), never one per
+student, because a request has a budget of 50. The tests print each endpoint's count
+(`SHOW_COSTS=1 npx vitest run test/records.test.ts`).
 
 ## Architecture
 
@@ -161,8 +195,10 @@ family phone can hold two siblings, and one adult can be a teacher and a coordin
 | Tasks they set, or in their subject in that class | | full | |
 | Another subject's task in a shared class | | title and teacher only, in the same-day warning | |
 | Class roster and invite codes | | own classes | own school |
-| Student work and submitted files | own | tasks they manage | never |
-| Files a teacher attached (to a task, feedback or a reply) | those on their own work | those on tasks they manage | never |
+| A student's record: tasks, what they handed in, feedback, a log of what they did | the part above | students of their sections, their own subject's tasks | any student of own school, every subject (`record_viewed` is logged) |
+| A teacher's dashboard as the teacher sees it, and their sections | | | own school, read only |
+| Student work and submitted files | own; once complete, a line in a log (and the teacher's words for 7 days) | tasks they manage | read only, any student of own school (logged) |
+| Files a teacher attached (to a task, feedback or a reply) | those on their own work | those on tasks they manage | read only, own school |
 | A file chosen but not yet attached | only the person who chose it | only the person who chose it | |
 | Class counts, teachers, quiet hours | | | own school |
 | Accept or decline a request to cover a subject | | only the teacher it was put to | |
@@ -181,12 +217,12 @@ transferred, and a teacher is active or inactive.
 |---|---|---|
 | Student | **Add** | She chooses the section (8A or 8B) while making the code. |
 | Student | **Move** | To the other section. Work still owed in the old one is closed; what they handed in stays theirs. They get the new section's earlier tasks to catch up on, **except** work like what they already did. Every teacher of both sections is told. [Details below](#when-a-student-moves-section). |
-| Student | **Make inactive**, **Make active** | Owes no work and gets no messages, and the bot says the account is not active. Nothing is deleted. Making them active again re-opens what is still due and brings in what they missed. The teachers of the section are told when they are made inactive. |
-| Student | **Transferred** | A transfer certificate (TC) was given: a date and an optional TC number or note. Like inactive, and the invite code stops working. The record stays. The teachers of the section are told. **Re-admit** brings them back with a fresh code. |
+| Student | **Make inactive**, **Make active** | Owes no work and gets no messages, and the bot says the account is not active. Nothing is deleted. Making them active again re-opens what is still due and brings in what the section set meanwhile, like a move (except work like what they already did); the teachers of the section are told. The teachers of the section are told when they are made inactive. |
+| Student | **Transferred** | A transfer certificate (TC) was given: a date and an optional TC number or note. Like inactive, and the invite code stops working. The record stays. The teachers of the section are told. **Re-admit** brings them back with a fresh code, with the same catch-up and notice as for inactive. |
 | Student | **Delete** | Erases the student and all their work, answers and messages. For a record made by mistake. Needs a second tap. |
 | Teacher | **Add** | Name, subject and sections. One invite code per section. |
 | Teacher | **Replace** | The old teacher loses access at once. The new name gets a code per section and takes over the tasks. |
-| Teacher | **Make inactive**, **Make active** | Loses access without being deleted. Tasks and history stay. |
+| Teacher | **Make inactive**, **Make active** | Loses access without being deleted. Tasks and history stay. Optionally the day they are **expected back**: Meera is reminded that day, once. Nothing changes by itself: they stay inactive until she makes them active. |
 | Teacher | **Delete** | Removes the teacher. What they set stays with the subject. |
 
 **A subject with no teacher.** A student's question or "I'm stuck" goes to whoever teaches that
@@ -210,8 +246,17 @@ teacher it was put to can answer it, the first answer wins, and a question that 
 teacher joined first) can no longer be accepted. Asking someone else, or **Take back**, withdraws the
 question that was waiting.
 
+**An unanswered question is chased**, once each: the teacher who was asked gets a reminder after **24 hours** (with the
+same two buttons), and Meera is told after **48 hours** so she can ask someone else. Neither goes out once the question
+is answered or taken back.
+
+**A cover can have a last day.** Meera may give one when she asks ("until Fri 18 Dec"); the question and the students'
+message say so. The cover ends when that day is over by the school's own calendar, the students and Meera are told, and
+the subject has nobody again until she asks someone else. A cover without one lasts until a teacher joins or the teacher
+returns, as below. There is no *start* day: a cover begins when the teacher says yes.
+
 The cover ends by itself when a teacher of that subject joins the section or the teacher comes back (made
-active), or Meera ends it, or the covering teacher is made inactive. The students are told each time. A
+active), or its last day passes, or Meera ends it, or the covering teacher is made inactive. The students are told each time. A
 covering teacher teaches the subject in both sections, so the Both button appears for them.
 
 ### When a student moves section
@@ -244,8 +289,15 @@ the student is in now can open it. Reminders do not chase the earlier tasks: the
 student came, so they are the teacher's to follow up. A student who is made inactive or given a transfer
 certificate also tells the teachers of the section they leave.
 
-Not covered: making a student **active again** after inactive or transferred brings back what they missed as before,
-but does not run this catch-up or tell the teachers.
+Making a student **active again** (after inactive or a transfer certificate) does the same, into the section Meera
+chooses: the earlier tasks they missed are put on their list to catch up on, except work like what they already did,
+and **the teachers of that section** are told ("is back in 8B"; the old section's are not, they were told when the
+student left). The student's welcome says "welcome back" and their record says "Back in 8B".
+
+**A chapter or topic on a task.** Optional, a few words ("Linear equations"), set on the task form. When two tasks'
+topics are both given and differ, they are different work whatever their titles; when the topics are the same, tasks
+whose titles look alone different are treated as alike (the numbers in the titles still keep "chapter 5" and
+"chapter 6" apart). When one or neither has a topic, only titles are compared, as before.
 
 ## Alerts
 
@@ -254,7 +306,7 @@ by itself: the bot's messages are unchanged, this is what the app shows.
 
 | For | What is in it | Where it goes |
 |---|---|---|
-| Student | A new task, a reminder, feedback, a redo request, a changed due date, a cancelled task, a message from the teacher, a task due within a day or overdue | The subject tile it belongs to, and the Alerts tab |
+| Student | A new task, a reminder, feedback (for a week after the work is complete), a redo request, a changed due date, a cancelled task, a message from the teacher, a task due within a day or overdue; who teaches a subject for now and when that ends; a welcome on moving in or coming back | The subject tile it belongs to, and the Alerts tab |
 | Teacher | Someone stuck, a question, a student who says they never got it, a file that would not send, work handed in to check | The Alerts tab; opens that student's work |
 | Coordinator | A subject with no teacher, a class falling behind. Counts and subject names only, never what a child wrote | The Alerts tab; the first goes to People → Teachers |
 
@@ -298,7 +350,7 @@ b = 2, what is c?” needs no file. A file is an extra, and every screen says so
   already out goes only to students who still have it open; a cancelled task sends none.
 - **Access.** Opening a file (`GET /api/attachments/:id/file`) is checked like any other id, in
   [src/domain/access.ts](src/domain/access.ts): the teacher who manages the task, or a student who has that work,
-  and for feedback and replies the student it was written to. The coordinator never opens files. A stranger's id is the
+  and for feedback and replies the student it was written to. The coordinator of the school may open them, read only. A stranger's id is the
   same 404 as one that does not exist, logged as `access_denied`. The table is created on first use, so a deploy
   needs no setup step.
 
@@ -400,8 +452,12 @@ The numbers are in one file: [src/policy.ts](src/policy.ts).
 | Not linked, or blocked the bot | Nothing to the student; shown to the teacher |
 | Fell due before the student joined the section (they moved in) | Nothing: the teacher follows up. Tasks set after they joined are chased as usual |
 | The task message is still waiting (quiet hours) | No nudge until it has been sent |
+| A request to cover a subject, no answer for 24 hours | The teacher who was asked is reminded once, with the same two buttons |
+| ...and still none after 48 hours | The coordinator who asked is told once, so she can ask someone else |
+| A cover's last day is over / a teacher's expected-back day comes | The students and the coordinator are told / the coordinator is reminded. Nothing else changes |
 
-The catch-up numbers are in the same file: `catchUpDays` (30), `catchUpMax` (40), `movedInDays` (14: how long a
+The cover reminders (`coverNudgeAfterHours` 24, `coverEscalateAfterHours` 48) and how long the teacher's words stay in a
+student's app (`feedbackVisibleDays` 7) are in the same file, as are the catch-up numbers: `catchUpDays` (30), `catchUpMax` (40), `movedInDays` (14: how long a
 moved student can be on the Talk to list) and `movedInSettleDays` (2: how long they are there even with nothing open).
 
 Limits: at most 2 a day per student across all subjects, at least 3 hours apart, one of each kind
@@ -562,6 +618,12 @@ Automated versions are in `test/`; these can be repeated by hand.
    turn quiet hours off first.)
 3. **Wrong class and reused code.** Anita sends `8A: do exercise 1 tomorrow` → refused. Another
    account sends Aarav's used code → "That code didn't work".
+4. **Every number opens its people.** As Anita, tap *To review* on Today: the students with work waiting. Open
+   **Students**, tap Aarav's tile: his tasks, what he handed in, the feedback, and *Everything they did*. As Meera,
+   open **Teachers**, tap Anita, tap *Talk to*: the same list Anita sees; tap a section, then a student.
+5. **A teacher is away, a cover has a last day.** Meera makes Anita inactive (optionally with a day she is expected
+   back), then asks Prakash to cover Maths 8B until a chosen day. Nothing moves until he accepts; the students are
+   told the day; after that day the cover ends and Meera is told.
 
 ## Logs
 
@@ -598,9 +660,9 @@ feed the Activity tab. Names and message text stay in the database and are not p
   use up the free AI allowance or hit a rate limit, which falls back to buttons.
 - One reminder pass reads at most 1,000 open items, those still worth reminding first. A larger
   deployment needs paging per school or a queue.
-- Morning briefings go out two a minute between 7 and 10 am, so about 360 teachers fit.
-- No schema migrations: tables are created if missing, never altered. (The `attachments` table is created
-  the first time a file is used, so adding it needed no setup step.)
+- Morning briefings go out one a minute between 7 and 10 am, so about 180 teachers fit across all schools.
+- No schema migrations: tables are created if missing, never altered. (The `attachments`, `cover_requests` and
+  `assignment_topics` tables are created the first time they are used, so adding them needed no setup step.)
 - The golden set is small and written for this project, not collected from the school. Fixes were
   tuned against it, so its score overstates how well new messages will be read.
 - The setup page is protected only by a long secret, with no rate limit.
@@ -612,14 +674,24 @@ feed the Activity tab. Names and message text stay in the database and are not p
   the model provider may receive.
 - A subject with no teacher holds its alerts until a teacher the coordinator asked accepts, or a teacher
   joins. It never picks a covering teacher by itself, and it never gives one a section they have not accepted.
-- A request to cover waits as long as it takes: there is no timeout, so Meera takes it back or asks someone
-  else if the answer does not come. A covering teacher who is not using the app or the bot sees nothing.
+- A request to cover is chased (24 hours, 48 hours) but never times out: Meera takes it back or asks someone
+  else. A teacher who is not using the app or the bot sees nothing.
+- A cover has a last day but no first day: it begins when the teacher says yes. Starting it on a later date would
+  mean making the other teacher inactive on that date by the clock, which is deliberately not done. "Expected back" is
+  a reminder to Meera; it never makes anyone active.
+- The coordinator can read any student's work and files in her school. That is a decision for the school and the
+  parents (see below), and every student record she opens is in the log. Inactive and invited teachers have a tile
+  but nothing to open.
+- The home **Not joined yet** tile counts every enrolled student who has not joined; the morning briefing counts the
+  ones with something waiting, as before. Only the teacher's words (not files) stay in a student's app for 7 days.
 - The "same task" check compares titles and subjects only, by rules; it never reads what a student wrote or what a
   task asks. It will miss a task whose title looks nothing like work already done, and leaves out a task whose title
   merely looks like it (the teacher is told which, and sets it again if it should be repeated).
 - A task is carried to a moved student only if it is for the whole section and fell due in the last 30 days. Tasks
   set for named students, cancelled tasks and older ones are not, and the 40 most recent are the most that is given.
 - A student who moved in before this change has no "moved in" record and gets none of the above retroactively.
+- A task's chapter or topic is compared as words, so "Fractions" and "Fractions and decimals" are left to the titles; it
+  never reads what a task asks.
 - Testing used one real Telegram account that switched roles with `/switch`, plus many fake accounts in
   the automated tests. A pilot needs each person on their own phone, and that has not been tried.
 - The Mini App's file picker and file links were tried in desktop Chrome and Telegram Web, not in a phone's

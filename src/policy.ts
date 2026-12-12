@@ -26,4 +26,10 @@ export const POLICY = {
   movedInDays: 14,
   /** ...and for at least this long, after which they leave it as soon as they have nothing left to catch up on. */
   movedInSettleDays: 2,
+  /** A student keeps the teacher's written feedback in the app this long after the work was marked complete; then only the line in their log stays. */
+  feedbackVisibleDays: 7,
+  /** A cover request nobody has answered: the teacher who was asked is reminded after this long... */
+  coverNudgeAfterHours: 24,
+  /** ...and the coordinator who asked is told after this long, so she can ask someone else. */
+  coverEscalateAfterHours: 48,
 };

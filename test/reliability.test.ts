@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { listOpenInvites, runSetup } from '../src/admin/setup';
 import { validateInitData } from '../src/api/auth';
 import { app } from '../src/index';
+import { POLICY } from '../src/policy';
 import { MONDAY_10AM, ORIGIN, PEOPLE, TOKEN, workId, World } from './helpers/harness';
 
 beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(MONDAY_10AM); });
@@ -308,6 +309,14 @@ describe('identity and access', () => {
   });
 });
 
+describe('policy numbers', () => {
+  it('chase a cover request in order: the teacher first, the coordinator later, and keep a week of feedback', () => {
+    expect(POLICY.coverNudgeAfterHours).toBeGreaterThan(0);
+    expect(POLICY.coverEscalateAfterHours).toBeGreaterThan(POLICY.coverNudgeAfterHours);
+    expect(POLICY.feedbackVisibleDays).toBe(7);
+  });
+});
+
 describe('growth', () => {
   it('still reminds about the newest task when old overdue work fills the reminder pass', async () => {
     const w = await classroom();
@@ -347,7 +356,8 @@ describe('growth', () => {
        SELECT c.school_id, u.id, 'teacher', c.id, 'Subject ' || u.id, u.tg_name, ? FROM users u, classes c
         WHERE u.tg_id > 50000 AND c.id = (SELECT MIN(id) FROM classes)`,
     ).bind(stamp).run();
-    for (let i = 0; i < 70; i++) await w.tick(new Date(at.getTime() + i * 60_000));
+    // One briefing a minute, inside a three-hour morning window: 101 teachers take under two hours, so all get one.
+    for (let i = 0; i < 110; i++) await w.tick(new Date(at.getTime() + i * 60_000));
     const done = await w.rows<{ n: number }>("SELECT COUNT(DISTINCT dedupe_key) AS n FROM outbox WHERE kind = 'digest'");
     expect(done[0].n).toBe(101); // Anita and the 100 added here
   });

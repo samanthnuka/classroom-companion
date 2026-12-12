@@ -11,6 +11,7 @@
 // Rules only. The model is not involved: who is told, and what is given, is decided here.
 
 import { getSetting, many, marks, nowIso } from '../lib/db';
+import { ensureTopics } from '../schema';
 import { eventStatement } from '../lib/log';
 import { formatWhen } from '../lib/time';
 import { enqueueStatement } from '../messaging/outbox';
@@ -32,6 +33,8 @@ export const isCatchUp = (dueAt: string, enrolledAt: string | null | undefined) 
 /** Kept so teachers can see, after the fact, what was given and what was left out. */
 export interface MoveRecord {
   schoolId: number;
+  /** They came back (from inactive or a transfer certificate) rather than moved in from another section. */
+  back?: boolean;
   from: string;
   to: string;
   at: string;
@@ -41,15 +44,20 @@ export interface MoveRecord {
 }
 
 /** Read this BEFORE the move: it is what they have done, in whichever section. */
-export const doneBefore = (db: D1Database, studentId: number) =>
-  many<Done>(
+export async function doneBefore(db: D1Database, studentId: number): Promise<Done[]> {
+  await ensureTopics(db);
+  return many<Done>(
     db,
-    `SELECT a.subject, a.title, a.class_id FROM work w JOIN assignments a ON a.id = w.assignment_id
+    `SELECT a.subject, a.title, a.class_id, t.topic FROM work w JOIN assignments a ON a.id = w.assignment_id
+       LEFT JOIN assignment_topics t ON t.assignment_id = a.id
       WHERE w.student_id = ? AND w.status IN ('completed','submitted') ORDER BY w.updated_at DESC LIMIT 300`,
     studentId,
   );
+}
 
 export interface Moved {
+  /** Back from inactive or a transfer certificate, not moved from another section: only the section they come back to is told. */
+  returned?: boolean;
   studentId: number;
   name: string;
   schoolId: number;
@@ -62,12 +70,13 @@ export interface Moved {
   done: Done[];
 }
 
-interface TaskRow { id: number; title: string; subject: string | null; due_at: string }
+interface TaskRow { id: number; title: string; subject: string | null; due_at: string; topic: string | null }
 
 export interface CarryResult { added: number; late: number; skipped: number }
 
 /** Called by `moveStudent` once the student is enrolled in the new section and the old section's open work is closed. */
 export async function carryForward(db: D1Database, m: Moved): Promise<CarryResult> {
+  await ensureTopics(db);
   const at = nowIso();
   // Back in a section they were in before: what was closed there while they were away is theirs again.
   await restoreExcusedWork(db, m.studentId);
@@ -75,7 +84,7 @@ export async function carryForward(db: D1Database, m: Moved): Promise<CarryResul
   const since = new Date(Date.now() - POLICY.catchUpDays * 86_400_000).toISOString();
   const tasks = await many<TaskRow>(
     db,
-    `SELECT a.id, a.title, a.subject, a.due_at FROM assignments a
+    `SELECT a.id, a.title, a.subject, a.due_at, t.topic FROM assignments a LEFT JOIN assignment_topics t ON t.assignment_id = a.id
       WHERE a.class_id = ? AND a.status = 'published' AND a.target_ids IS NULL AND a.due_at > ?
         AND NOT EXISTS (SELECT 1 FROM work w WHERE w.assignment_id = a.id AND w.student_id = ?)
       ORDER BY a.due_at DESC LIMIT ?`,
@@ -101,7 +110,7 @@ export async function carryForward(db: D1Database, m: Moved): Promise<CarryResul
   await queueAssignmentMessages(db, 'w.student_id = ? AND a.due_at > ?', m.studentId, at);
 
   const staff = await many<{ user_id: number; display_name: string; class_id: number; subject: string | null }>(
-    db, `SELECT user_id, display_name, class_id, subject FROM staff WHERE role = 'teacher' AND class_id IN (?, ?)`, m.fromId, m.toId);
+    db, `SELECT user_id, display_name, class_id, subject FROM staff WHERE role = 'teacher' AND class_id IN (?, ?)`, m.returned ? m.toId : m.fromId, m.toId);
   const teachers = new Map<string, { userId: number; name: string; toSubjects: string[]; fromSubjects: string[] }>();
   for (const s of staff) {
     const t = teachers.get(`${s.user_id}|${s.display_name}`) ?? { userId: s.user_id, name: s.display_name, toSubjects: [], fromSubjects: [] };
@@ -113,7 +122,7 @@ export async function carryForward(db: D1Database, m: Moved): Promise<CarryResul
     !subjects.length || subjects.includes('') || !x.subject || subjects.some((s) => s.toLowerCase() === x.subject!.toLowerCase());
 
   const record: MoveRecord = {
-    schoolId: m.schoolId, from: m.fromName, to: m.toName, at, enrolmentId: m.enrolmentId,
+    schoolId: m.schoolId, ...(m.returned ? { back: true } : {}), from: m.fromName, to: m.toName, at, enrolmentId: m.enrolmentId,
     caughtUp: given.map((t) => ({ title: t.title, subject: t.subject, dueAt: t.due_at })), skipped,
   };
   await db.batch([
@@ -122,7 +131,7 @@ export async function carryForward(db: D1Database, m: Moved): Promise<CarryResul
     ...(late.length || skipped.length ? [enqueueStatement(db, {
       schoolId: m.schoolId, kind: 'catch_up', studentId: m.studentId, dedupeKey: `catchup:${m.enrolmentId}`,
       payload: {
-        from: m.fromName, to: m.toName, late: late.length, soon: given.length - late.length, skipped: skipped.length,
+        from: m.fromName, to: m.toName, back: !!m.returned, late: late.length, soon: given.length - late.length, skipped: skipped.length,
         items: late.slice(0, 5).map((t) => ({ subject: t.subject, title: t.title, dueAt: t.due_at })),
       },
     })] : []),
@@ -134,7 +143,7 @@ export async function carryForward(db: D1Database, m: Moved): Promise<CarryResul
         schoolId: m.schoolId, kind: 'student_moved', studentId: m.studentId, userId: t.userId, dedupeKey: `moved:${m.enrolmentId}:${t.userId}:${t.name}`,
         payload: {
           student: m.name, from: m.fromName, to: m.toName, teacher: t.name, subjects: subjects.filter(Boolean),
-          joins: here, leaves: t.fromSubjects.length > 0,
+          back: !!m.returned, joins: here, leaves: t.fromSubjects.length > 0,
           added: here ? given.filter((x) => theirs(t.toSubjects, x)).length : 0,
           late: here ? late.filter((x) => theirs(t.toSubjects, x)).length : 0,
           skipped: here ? skipped.filter((x) => theirs(t.toSubjects, x)).length : 0,
@@ -144,7 +153,7 @@ export async function carryForward(db: D1Database, m: Moved): Promise<CarryResul
     }),
     eventStatement(db, {
       type: 'student_moved', schoolId: m.schoolId, classId: m.toId, studentId: m.studentId, actorUserId: m.actorUserId,
-      detail: `${m.name}: ${m.fromName} → ${m.toName} · ${given.length} given, ${skipped.length} left out as already done`,
+      detail: `${m.name}: ${m.returned ? `back in ${m.toName}` : `${m.fromName} → ${m.toName}`} · ${given.length} given, ${skipped.length} left out as already done`,
     }),
   ]);
   return { added: given.length, late: late.length, skipped: skipped.length };
@@ -153,6 +162,8 @@ export async function carryForward(db: D1Database, m: Moved): Promise<CarryResul
 export interface History {
   name: string;
   className: string;
+  /** They came back (from inactive or a transfer certificate) rather than moved in. */
+  back: boolean;
   /** The section they came from and when, if they moved in. */
   from: string | null;
   movedAt: string | null;
@@ -186,7 +197,7 @@ export async function studentHistory(db: D1Database, p: Principal, s: TaughtStud
   const current = rec && rec.to === s.class_name ? rec : null;
 
   return {
-    name: s.name, className: s.class_name, from: current?.from ?? null, movedAt: current ? formatWhen(current.at, tz) : null,
+    name: s.name, className: s.class_name, back: !!current?.back, from: current?.from ?? null, movedAt: current ? formatWhen(current.at, tz) : null,
     earlier: earlier.filter((e) => mine(e.subject)).slice(0, 40)
       .map((e) => ({ title: e.title, subject: e.subject, className: e.class_name, due: formatWhen(e.due_at, tz), status: STATUS_LABEL[e.status] ?? e.status })),
     given: (current?.caughtUp ?? []).filter((g) => mine(g.subject)).map((g) => ({ title: g.title, subject: g.subject, due: formatWhen(g.dueAt, tz) })),

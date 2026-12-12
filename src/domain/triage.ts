@@ -28,10 +28,16 @@ export interface TriagePerson {
   score: number;
   items: TriageItem[];
 }
-export interface ReviewItem { workId: number; assignmentId: number; name: string; className: string; title: string; submittedAt: string | null }
+export interface ReviewItem { workId: number; assignmentId: number; studentId: number; name: string; className: string; title: string; submittedAt: string | null }
+/** One student, for the lists behind the numbers on the home screen. */
+export interface StudentRef { studentId: number; name: string; className: string }
 /** What students did in the last 24 hours. */
 export interface Recent { handedIn: number; stuck: number; asked: number }
-export interface Triage { needsYou: TriagePerson[]; toReview: ReviewItem[]; noReply: string[]; notJoined: string[]; onTrack: number; total: number; recent: Recent }
+export interface Triage {
+  needsYou: TriagePerson[]; toReview: ReviewItem[]; noReply: string[]; notJoined: string[]; onTrack: number; total: number; recent: Recent;
+  /** The students behind "on track", "no reply" and "not joined yet", so a tile can open its list. */
+  students: { onTrack: StudentRef[]; noReply: StudentRef[]; notJoined: StudentRef[] };
+}
 
 interface Row {
   work_id: number; status: WorkStatus; flag: string | null; note: string | null; delivered_at: string | null; seen_at: string | null;
@@ -87,7 +93,7 @@ export function reasonFor(r: Row, now: Date): { code: string; label: string; sco
 
 export async function buildTriage(db: D1Database, p: Principal, now: Date = new Date()): Promise<Triage> {
   const recent: Recent = { handedIn: 0, stuck: 0, asked: 0 };
-  if (!p.teaching.length) return { needsYou: [], toReview: [], noReply: [], notJoined: [], onTrack: 0, total: 0, recent };
+  if (!p.teaching.length) return { needsYou: [], toReview: [], noReply: [], notJoined: [], onTrack: 0, total: 0, recent, students: { onTrack: [], noReply: [], notJoined: [] } };
   const mine = managedFilter(p);
   const rows = await many<Row>(
     db,
@@ -123,14 +129,18 @@ export async function buildTriage(db: D1Database, p: Principal, now: Date = new 
   const waiting = new Set<number>(); // a task due soon has not reached them yet
   const since = nowIso(new Date(now.getTime() - 24 * HOUR));
   const movers = new Map<number, Mover>();
+  const refs = new Map<number, StudentRef>();
   for (const r of rows) {
     if (r.submitted_at && r.submitted_at >= since) recent.handedIn++;
     if (r.status === 'blocked' && r.blocked_at && r.blocked_at >= since) recent.stuck++;
     if (r.flag === 'question' && r.flag_at && r.flag_at >= since) recent.asked++;
     if (r.status === 'submitted') {
-      toReview.push({ workId: r.work_id, assignmentId: r.assignment_id, name: r.student_name, className: r.class_name, title: r.title, submittedAt: r.submitted_at });
+      toReview.push({ workId: r.work_id, assignmentId: r.assignment_id, studentId: r.student_id, name: r.student_name, className: r.class_name, title: r.title, submittedAt: r.submitted_at });
       continue;
     }
+    // They have left this section: what they owed here was closed, and they are on none of its lists. (What they handed in is still to review, above.)
+    if (!r.enrolled_at) continue;
+    refs.set(r.student_id, { studentId: r.student_id, name: r.student_name, className: r.class_name });
     // Moved in from another section: what fell due before they came is theirs to catch up on, and is told as one line below.
     const catching = isOpen(r.status) && isCatchUp(r.due_at, r.enrolled_at);
     if (r.moved_from && r.enrolled_at) {
@@ -170,7 +180,15 @@ export async function buildTriage(db: D1Database, p: Principal, now: Date = new 
   toReview.sort((a, b) => (a.submittedAt ?? '').localeCompare(b.submittedAt ?? ''));
   const noReply = [...quiet].filter(([id]) => !people.has(id)).map(([, name]) => name).sort();
   const notJoined = [...absent.values()].sort();
-  return { needsYou, toReview, noReply, notJoined, onTrack, total: rows.length, recent };
+  const refsOf = (ids: Iterable<number>) => [...ids].map((id) => refs.get(id)).filter((x): x is StudentRef => !!x).sort((a, b) => a.name.localeCompare(b.name));
+  return {
+    needsYou, toReview, noReply, notJoined, onTrack, total: rows.length, recent,
+    students: {
+      onTrack: refsOf([...fine].filter((id) => !people.has(id) && !quiet.has(id) && !waiting.has(id) && !absent.has(id))),
+      noReply: refsOf([...quiet.keys()].filter((id) => !people.has(id))),
+      notJoined: refsOf(absent.keys()),
+    },
+  };
 }
 
 interface Mover { studentId: number; name: string; className: string; from: string; at: string; open: number }

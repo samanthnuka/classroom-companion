@@ -12,11 +12,11 @@
 import { getSetting, many, marks, nowIso, one, run, settingsWithPrefix } from '../lib/db';
 import { eventStatement, record } from '../lib/log';
 import { backfillStudent } from './assignments';
-import { coverFlagsOf, coverKey, endCovers, findGaps, INACTIVE_PREFIX, releaseAlerts, requestsInSchool, type InactiveRecord } from './covers';
+import { coverFlagsOf, coverKey, endCovers, findGaps, INACTIVE_PREFIX, releaseAlerts, requestsInSchool, type CoverFlag, type InactiveRecord } from './covers';
 import { noticeStudents } from '../messaging/outbox';
 import { createInvite, inviteStatement, newCode } from './onboarding';
 import type { StaffRow } from './access';
-import { moveKey, noticeLeft } from './transfer';
+import { carryForward, doneBefore, moveKey, noticeLeft } from './transfer';
 import { excuseOpenWork } from './work';
 
 const clean = (s: string, max = 80) => s.trim().replace(/\s+/g, ' ').slice(0, max);
@@ -58,6 +58,11 @@ export async function activateStudent(
   if (!s || !target || target.school_id !== s.school_id) return { result: 'invalid' };
   if (s.class_id != null) return { result: 'already' };
 
+  // What they did before, and the section they were last in: read first, they are what the catch-up below is judged against.
+  const [done, last] = await Promise.all([
+    doneBefore(db, studentId),
+    one<{ class_id: number; name: string }>(db, `SELECT e.class_id, c.name FROM enrolments e JOIN classes c ON c.id = e.class_id WHERE e.student_id = ? ORDER BY e.id DESC LIMIT 1`, studentId),
+  ]);
   const [added] = await db.batch([
     // The condition is what keeps this to one active section however many times it is tapped.
     db.prepare(`INSERT INTO enrolments (student_id, class_id, started_at) SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM enrolments WHERE student_id = ? AND active = 1)`)
@@ -66,6 +71,12 @@ export async function activateStudent(
   ]);
   if (!added.meta.changes) return { result: 'already' };
   await backfillStudent(db, studentId);
+  // Back after being inactive or given a transfer certificate: like a student who moves in, they get what the section did meanwhile
+  // to catch up on (except work like what they already did), and their teachers are told.
+  await carryForward(db, {
+    returned: true, studentId, name: s.name, schoolId: s.school_id, fromId: last?.class_id ?? classId, fromName: last?.name ?? target.name,
+    toId: classId, toName: target.name, enrolmentId: Number(added.meta.last_row_id), actorUserId, done,
+  });
 
   // Someone who never joined (or whose code was cancelled with the transfer) needs a code to join with.
   let code: string | null = null;
@@ -257,17 +268,18 @@ export async function replaceTeacher(
 }
 
 /** Out of every section, for now. Their sections are kept so that Make active puts them back. */
-export async function inactivateTeacher(db: D1Database, t: Teacher, actorUserId: number): Promise<'ok' | 'only_covers'> {
+export async function inactivateTeacher(db: D1Database, t: Teacher, actorUserId: number, backOn: string | null = null): Promise<'ok' | 'only_covers'> {
   const sections = t.grants.filter((g) => !g.cover);
   if (!sections.length) return 'only_covers';
   const rec: InactiveRecord = {
     schoolId: t.schoolId, userId: t.userId, name: t.name, on: nowIso(),
     grants: sections.map((g) => ({ classId: g.classId, subject: g.subject })),
+    ...(backOn ? { backOn } : {}),
   };
   await db.batch([
     db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').bind(`${INACTIVE_PREFIX}${crypto.randomUUID()}`, JSON.stringify(rec)),
     ...removal(db, t),
-    eventStatement(db, { type: 'teacher_inactivated', schoolId: t.schoolId, actorUserId, detail: `${t.name} · ${sections.map((g) => `${g.subject ?? 'all'} ${g.className}`).join(', ')}` }),
+    eventStatement(db, { type: 'teacher_inactivated', schoolId: t.schoolId, actorUserId, detail: `${t.name} · ${sections.map((g) => `${g.subject ?? 'all'} ${g.className}`).join(', ')}${backOn ? ` · expected back ${backOn}` : ''}` }),
   ]);
   return 'ok';
 }
@@ -334,13 +346,18 @@ export async function peopleOverview(db: D1Database, schoolId: number, link: (co
     findGaps(db, schoolId),
     requestsInSchool(db, schoolId),
   ]);
+  // The last day a pending question asked for is only looked up when there is a question.
+  const untils = asked.some((r) => r.status === 'pending')
+    ? new Map((await settingsWithPrefix(db, 'coveruntil:')).map((r) => [r.key, r.value]))
+    : new Map<string, string>();
 
-  const coverKeys = new Set(covers.map((f) => f.key));
-  const teachers = new Map<string, { id: number; userId: number; name: string; grants: { staffId: number; classId: number; className: string; subject: string | null; cover: boolean }[] }>();
+  const coverFlags = new Map(covers.map((f) => [f.key, JSON.parse(f.value) as CoverFlag]));
+  const teachers = new Map<string, { id: number; userId: number; name: string; grants: { staffId: number; classId: number; className: string; subject: string | null; cover: boolean; until: string | null }[] }>();
   for (const g of staff) {
     const key = `${g.user_id}|${g.display_name}`;
     const t = teachers.get(key) ?? { id: g.id, userId: g.user_id, name: g.display_name, grants: [] };
-    t.grants.push({ staffId: g.id, classId: g.class_id, className: g.class_name, subject: g.subject, cover: !!g.subject && coverKeys.has(coverKey(g.class_id, g.subject, g.user_id)) });
+    const flag = g.subject ? coverFlags.get(coverKey(g.class_id, g.subject, g.user_id)) : undefined;
+    t.grants.push({ staffId: g.id, classId: g.class_id, className: g.class_name, subject: g.subject, cover: !!flag, until: flag?.until ?? null });
     teachers.set(key, t);
   }
 
@@ -363,7 +380,7 @@ export async function peopleOverview(db: D1Database, schoolId: number, link: (co
     classes: classes.map((c) => ({ classId: c.id, name: c.name, students: c.students })),
     teachers: [...teachers.values()].map((t) => ({ ...t, covering: t.grants.some((g) => g.cover) })),
     inactiveTeachers: away.map((r) => ({
-      key: r.key, name: r.rec.name, since: r.rec.on,
+      key: r.key, name: r.rec.name, since: r.rec.on, backOn: r.rec.backOn ?? null,
       grants: r.rec.grants.map((g) => ({ classId: g.classId, className: classes.find((c) => c.id === g.classId)?.name ?? '', subject: g.subject })),
     })),
     teacherInvites: invites.map((i) => ({ code: i.code, name: i.display_name, subject: i.subject, className: i.class_name, link: link(i.code) })),
@@ -375,7 +392,7 @@ export async function peopleOverview(db: D1Database, schoolId: number, link: (co
       return {
         ...g,
         away: awayIn(g.classId, g.subject),
-        request: waiting ? { id: waiting.id, teacherName: waiting.teacherName, at: waiting.at } : null,
+        request: waiting ? { id: waiting.id, teacherName: waiting.teacherName, at: waiting.at, until: untils.get(`coveruntil:${waiting.id}`) ?? null } : null,
         declined: !waiting && no ? { teacherName: no.teacherName, at: no.at } : null,
         candidates: [...new Map(staff
           .filter((t) => subjectOf(t.subject) === subjectOf(g.subject) && t.class_id !== g.classId)

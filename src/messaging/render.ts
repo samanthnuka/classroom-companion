@@ -2,14 +2,15 @@
 // when they are queued, so one held overnight can never carry a stale due date, and one
 // for a cancelled or finished task is dropped.
 
-import { formatWhen } from '../lib/time';
+import { formatDay, formatWhen } from '../lib/time';
 import { isOpen, SHOW_IN_CLASS } from '../domain/status';
 import type { Button } from '../telegram/api';
 
 export type OutboxKind =
   | 'assignment' | 'change' | 'cancel' | 'reminder' | 'feedback'
   | 'teacher_alert' | 'teacher_note' | 'digest' | 'vacancy' | 'file'
-  | 'cover_request' | 'cover_reply' | 'cover_start' | 'cover_end' | 'student_moved' | 'catch_up';
+  | 'cover_request' | 'cover_reply' | 'cover_start' | 'cover_end' | 'student_moved' | 'catch_up'
+  | 'cover_nudge' | 'cover_stale' | 'back_due' | 'cover_over';
 
 export interface RenderContext {
   kind: OutboxKind;
@@ -31,9 +32,14 @@ export interface RenderContext {
 /** `file` means "send this Telegram file with the text as its caption" instead of a message. */
 export interface Rendered { text: string; buttons?: Button[][]; file?: { kind: 'photo' | 'document'; fileId: string } }
 
-/** "until Anita is back or Rahul joins", from whoever is known to be away and whoever is coming. */
-const untilLine = (p: Record<string, any>) =>
-  [p.absent && `${p.absent} is back`, p.incoming && `${p.incoming} joins`].filter(Boolean).join(' or ') || 'a teacher joins';
+/**
+ * "until Anita is back or Rahul joins", from whoever is known to be away and whoever is coming; with a last day,
+ * "until Fri 18 Dec, or sooner if Anita is back".
+ */
+export const untilLine = (p: Record<string, any>) => {
+  const who = [p.absent && `${p.absent} is back`, p.incoming && `${p.incoming} joins`].filter(Boolean).join(' or ') || 'a teacher joins';
+  return p.until ? `${formatDay(p.until)}, or sooner if ${who}` : who;
+};
 
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -168,6 +174,39 @@ export function render(c: RenderContext): Rendered | null {
           buttons: c.publicUrl ? [[{ text: 'Open People', webApp: `${c.publicUrl.replace(/\/+$/, '')}/?people=1` }]] : undefined,
         };
     }
+    // To the teacher who was asked a day ago and has not answered. The same two buttons, so it can be answered from here.
+    case 'cover_nudge': {
+      const p = c.payload;
+      return {
+        text: `⏰ Still waiting for your answer: can you cover ${p.subject} for ${p.className}?\n\n${p.by ?? 'The coordinator'} asked you on ${formatWhen(p.askedAt, c.tz)}${p.until ? `, until ${formatDay(p.until)}` : ''}. Its students' questions have nobody to go to until someone takes it. Nothing is yours until you accept.`,
+        buttons: [[{ text: '✅ Accept and take over', data: `cvy:${p.requestId}` }, { text: "✋ I can't", data: `cvn:${p.requestId}` }], openApp(c.publicUrl)],
+      };
+    }
+    // To the coordinator who asked, two days on: so that she can ask someone else.
+    case 'cover_stale': {
+      const p = c.payload;
+      return {
+        text: `⏳ ${p.cover} has not answered yet. You asked on ${formatWhen(p.askedAt, c.tz)} for ${p.subject} in ${p.className} to be covered. Nothing has moved, and what its students say is still waiting.\n\nAsk someone else, or add a teacher, under People in the app.`,
+        buttons: c.publicUrl ? [[{ text: 'Open People', webApp: `${c.publicUrl.replace(/\/+$/, '')}/?people=1` }]] : undefined,
+      };
+    }
+    // To the coordinator when a cover reaches its last day: nobody has the subject in that section again.
+    case 'cover_over': {
+      const p = c.payload;
+      return {
+        text: `📅 ${p.name}'s cover of ${p.subject} in ${p.className} ended, as planned (its last day was ${formatDay(p.until)}).\n\nNobody teaches ${p.subject} there now, so what its students say will wait. Ask another teacher to cover it, or add one, under People in the app.`,
+        buttons: c.publicUrl ? [[{ text: 'Open People', webApp: `${c.publicUrl.replace(/\/+$/, '')}/?people=1` }]] : undefined,
+      };
+    }
+    // To the coordinator on the day a teacher who was made inactive is expected back. Nothing is changed for her.
+    case 'back_due': {
+      const p = c.payload;
+      const where = (p.sections as string[] | undefined)?.join(', ');
+      return {
+        text: `📅 ${p.name} is expected back${p.backOn === p.today ? ' today' : ` on ${formatDay(p.backOn)}`}.${where ? `\n\nTheir sections: ${where}.` : ''}\n\nThey stay inactive until you make them active again, under People in the app.`,
+        buttons: c.publicUrl ? [[{ text: 'Open People', webApp: `${c.publicUrl.replace(/\/+$/, '')}/?people=1` }]] : undefined,
+      };
+    }
     // To the students of the section whose subject has a new teacher for now.
     case 'cover_start': {
       const p = c.payload;
@@ -180,6 +219,7 @@ export function render(c: RenderContext): Rendered | null {
       const p = c.payload;
       const line = p.how === 'returned' ? `${p.name} is back and teaches ${p.subject} again. ${p.cover}'s cover is over.`
         : p.how === 'joined' ? `${p.name} has joined as your new ${p.subject} teacher. ${p.cover}'s cover is over.`
+        : p.how === 'dated' ? `${p.cover}'s cover for ${p.subject} in ${p.className} has come to its planned end. Your school will tell you who takes it next.`
         : `${p.cover} no longer covers ${p.subject} for ${p.className}. Your school will tell you who takes it next.`;
       return { text: `📣 ${who}, ${p.subject} in ${p.className}\n\n${line}\n\nYour ${p.subject} homework stays as it is.` };
     }
@@ -197,7 +237,7 @@ export function render(c: RenderContext): Rendered | null {
       const close = p.late
         ? 'These were set before you came, so none of them is late. Your teachers know you are new and will help you plan what to do first.'
         : 'Your teachers know you are new and will help you settle in.';
-      return { text: `👋 ${who}, welcome to ${p.to}!\n\n${parts}\n\n${close}`, buttons: [openApp(c.publicUrl)] };
+      return { text: `👋 ${who}, welcome ${p.back ? 'back to' : 'to'} ${p.to}!\n\n${parts}\n\n${close}`, buttons: [openApp(c.publicUrl)] };
     }
 
     // To every teacher of both sections when a student moves. Counts and titles only, no words of the student's.
@@ -209,6 +249,17 @@ export function render(c: RenderContext): Rendered | null {
       }
       if (p.why === 'inactive') {
         return { text: `⏸️ ${p.student} is not active in ${p.from} for now. (For ${who})\n\nTheir unfinished work is closed, and comes back if they do.` };
+      }
+      if (p.back) {
+        return {
+          text: [
+            `📥 ${p.student} is back in ${p.to}. (For ${who})`,
+            p.added ? `${count(p.added, 'earlier task')} ${p.added === 1 ? 'is' : 'are'} on their list to catch up${p.late ? `, ${p.late} already past due` : ''}.` : 'No earlier task was added to their list.',
+            p.skipped ? `${count(p.skipped, 'task')} left out, because ${p.skipped === 1 ? 'it looks' : 'they look'} like work they already did. If ${p.skipped === 1 ? 'it' : 'one'} should be done again, set it as a new task.` : null,
+            'Please check in with them and help them get on track.',
+          ].filter(Boolean).join('\n\n'),
+          buttons: [openApp(c.publicUrl, 'Open Talk to list')],
+        };
       }
       if (!p.joins) {
         return { text: `📤 ${p.student} has moved from ${p.from} to ${p.to}. (For ${who})\n\nTheir unfinished ${p.from} work is closed.${p.finished ? ` What they handed in (${count(p.finished, 'task')}) stays on record.` : ''}` };

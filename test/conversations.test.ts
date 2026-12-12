@@ -327,7 +327,8 @@ describe('the whole pilot school in conversation', () => {
     expect([...roster.map((r) => r.name), ...TEACHERS.map(([who]) => who), 'meera'].filter((who) => !spoke.has(who))).toEqual([]);
     expect(w.problems()).toEqual([]);
     const heaviest = w.invocations.reduce((a, b) => (b.queries > a.queries ? b : a));
-    expect(heaviest.queries, `heaviest request: ${heaviest.what}`).toBeLessThanOrEqual(50);
+    // The free plan allows 50 a request. 62 students and 4 teachers use 39 at most; this is the tripwire that keeps some room.
+    expect(heaviest.queries, `heaviest request: ${heaviest.what}`).toBeLessThanOrEqual(42);
     expect(Math.max(...w.sent.map((m) => m.text.length))).toBeLessThan(4096);
 
     if (process.env.TRANSCRIPT) {

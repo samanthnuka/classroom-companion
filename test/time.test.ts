@@ -1,6 +1,6 @@
 // Relative deadlines are worked out by code, in the school's timezone.
 import { describe, expect, it } from 'vitest';
-import { formatWhen, inQuietHours, quietEndsAt, resolveDeadline, type DeadlineSpec } from '../src/lib/time';
+import { formatDay, formatWhen, inQuietHours, isDayFrom, localDayKey, quietEndsAt, resolveDeadline, type DeadlineSpec } from '../src/lib/time';
 import { groundDeadline, withoutDueClause } from '../src/llm/understand';
 
 const at = (iso: string) => new Date(`${iso}+05:30`);
@@ -95,5 +95,32 @@ describe('quiet hours', () => {
     }
     expect(quietEndsAt(at('2026-12-14T22:00:00'), '07:00', 'Asia/Kolkata')).toEqual(at('2026-12-15T07:00:00'));
     expect(quietEndsAt(at('2026-12-15T05:00:00'), '07:00', 'Asia/Kolkata')).toEqual(at('2026-12-15T07:00:00'));
+  });
+});
+
+describe('calendar days', () => {
+  it('writes a day as the date itself, whatever the time zone', () => {
+    expect(formatDay('2026-12-18')).toBe('Fri 18 Dec');
+    expect(formatDay('2027-01-01')).toBe('Fri 1 Jan');
+  });
+
+  it('knows today in the school\'s own calendar, which is not always the same date as UTC', () => {
+    expect(localDayKey(at('2026-12-14T00:10:00'), 'Asia/Kolkata')).toBe('2026-12-14'); // 18:40 UTC the day before
+    expect(localDayKey(at('2026-12-14T23:50:00'), 'Asia/Kolkata')).toBe('2026-12-14');
+    expect(localDayKey(at('2026-12-15T00:10:00'), 'Asia/Kolkata')).toBe('2026-12-15');
+  });
+
+  it('accepts a real day that is today or later, and nothing else', () => {
+    expect(isDayFrom('2026-12-14', '2026-12-14')).toBe(true);
+    expect(isDayFrom('2027-02-28', '2026-12-14')).toBe(true);
+    expect(isDayFrom('2026-12-13', '2026-12-14')).toBe(false); // yesterday
+    expect(isDayFrom('2026-02-30', '2026-01-01')).toBe(false); // there is no 30 February
+    expect(isDayFrom('2027-02-29', '2026-01-01')).toBe(false); // not a leap year
+    expect(isDayFrom('2028-02-29', '2026-01-01')).toBe(true);
+    expect(isDayFrom('2026-13-01', '2026-01-01')).toBe(false);
+    expect(isDayFrom('tomorrow', '2026-01-01')).toBe(false);
+    expect(isDayFrom('2026-12-1', '2026-01-01')).toBe(false);
+    expect(isDayFrom(20261215, '2026-01-01')).toBe(false);
+    expect(isDayFrom(undefined, '2026-01-01')).toBe(false);
   });
 });

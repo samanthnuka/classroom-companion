@@ -3,10 +3,11 @@ import { runSetup } from './admin/setup';
 import { safeEqual, webhookSecret } from './api/auth';
 import { api } from './api/routes';
 import { purgeUploads } from './domain/attachments';
+import { chaseCovers, watchLeave } from './domain/covers';
 import { sendMorningDigests } from './domain/digest';
 import { runReminders } from './domain/reminders';
 import type { Env } from './env';
-import { getSetting, nowIso, run, setSetting } from './lib/db';
+import { getSetting, nowIso, setSetting } from './lib/db';
 import { log } from './lib/log';
 import { checkModel } from './llm/understand';
 import { flushOutbox } from './messaging/outbox';
@@ -66,19 +67,26 @@ export async function tick(env: Env, now: Date = new Date()) {
   };
   await step('reminders', () => runReminders(env, { asOf: now }));
   await step('digests', () => sendMorningDigests(env, now));
+  // Time passing for the coordinator's questions: an unanswered cover request, a cover's last day, a teacher's expected return.
+  await step('covers', async () => {
+    await chaseCovers(env.DB, now);
+    await watchLeave(env.DB, now);
+  });
   await step('outbox', () => flushOutbox(env, now));
   await step('housekeeping', async () => {
-    await setSetting(env.DB, 'last_tick', nowIso(now));
-    if (now.getUTCMinutes() === 0) {
-      await run(env.DB, `DELETE FROM updates_seen WHERE received_at < ?`, nowIso(new Date(now.getTime() - 3 * 86400_000)));
-      await run(env.DB, `DELETE FROM chat_state WHERE expires_at < ?`, nowIso(now));
+    if (now.getUTCMinutes() !== 0) return setSetting(env.DB, 'last_tick', nowIso(now));
+    // Once an hour, in one round trip.
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO settings (key, value) VALUES ('last_tick', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).bind(nowIso(now)),
+      env.DB.prepare(`DELETE FROM updates_seen WHERE received_at < ?`).bind(nowIso(new Date(now.getTime() - 3 * 86400_000))),
+      env.DB.prepare(`DELETE FROM chat_state WHERE expires_at < ?`).bind(nowIso(now)),
       // A dashboard link is dead after ten minutes; its used-up mark is only kept a day.
-      await run(env.DB, `DELETE FROM settings WHERE key LIKE 'link:%' AND value < ?`, nowIso(new Date(now.getTime() - 86400_000)));
+      env.DB.prepare(`DELETE FROM settings WHERE key LIKE 'link:%' AND value < ?`).bind(nowIso(new Date(now.getTime() - 86400_000))),
       // An album's claim (see the teacher's chat) only matters for a minute.
-      await run(env.DB, `DELETE FROM settings WHERE key LIKE 'album:%' AND json_extract(value, '$.at') < ?`, nowIso(new Date(now.getTime() - 3_600_000)));
-      // A file someone chose but never attached is forgotten after two days.
-      await purgeUploads(env.DB, now);
-    }
+      env.DB.prepare(`DELETE FROM settings WHERE key LIKE 'album:%' AND json_extract(value, '$.at') < ?`).bind(nowIso(new Date(now.getTime() - 3_600_000))),
+    ]);
+    // A file someone chose but never attached is forgotten after two days.
+    await purgeUploads(env.DB, now);
   });
 }
 

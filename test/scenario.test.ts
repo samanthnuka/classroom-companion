@@ -72,9 +72,19 @@ describe('minimum live scenario', () => {
     expect(feedback.text).toContain('Check the sign in question 5');
     expect(feedback.text).toContain('Marked complete');
 
+    // Checked and complete: the student keeps a line in a log and a count, not the work. The teacher's words stay beside the line for a
+    // week (text only); they reached the student as the message above, too.
     const mine = (await w.api('aarav', `/student/${await studentId(w, 'Aarav Sharma')}/work`)).body;
-    expect(mine.done[0]).toMatchObject({ status: 'completed' });
+    expect(mine.done[0]).toMatchObject({ status: 'completed', log: true, instructions: '', submissions: [], files: [] });
+    expect(mine.done[0].feedback).toHaveLength(1);
+    expect(mine.done[0].feedback[0]).toMatchObject({ decision: 'completed', files: [] });
     expect(mine.done[0].feedback[0].text).toContain('question 5');
+    expect(mine.done[0].feedbackUntil).toBeTruthy();
+    expect(mine.finished.total).toBe(1);
+    // The teacher's record of the student keeps all of it: the answer and the feedback.
+    const record = (await w.api('anita', `/teacher/students/${await studentId(w, 'Aarav Sharma')}/tasks`)).body;
+    expect(record.tasks[0]).toMatchObject({ status: 'completed', submissions: [{ kind: 'photo' }] });
+    expect(record.tasks[0].feedback[0].text).toContain('question 5');
     const assignment = (await w.rows<{ id: number }>('SELECT id FROM assignments'))[0].id;
     const detail = (await w.api('anita', `/teacher/assignments/${assignment}`)).body;
     expect(detail.work).toHaveLength(31); // the whole of 8B

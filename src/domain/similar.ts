@@ -6,7 +6,7 @@
 // task that was different) the teacher can fix by setting it again. So when it is unclear, it is left out,
 // and the teacher is told what was left out and why.
 
-export interface Piece { subject: string | null; title: string }
+export interface Piece { subject: string | null; title: string; topic?: string | null }
 
 /** Words that say what kind of task it is, not which one. */
 const FILLER = new Set([
@@ -43,15 +43,43 @@ export type Match = 'same' | 'similar' | 'different';
  */
 export function compare(a: Piece, b: Piece): Match {
   if (a.subject && b.subject && a.subject.trim().toLowerCase() !== b.subject.trim().toLowerCase()) return 'different';
-  const x = tokens(a.title);
-  const y = tokens(b.title);
+  // When both teachers say which chapter or topic it is, that settles what the titles cannot: another topic is other work,
+  // and the same topic is at least like it (the numbers in the titles can still say they are different pieces).
+  const topics = compareTopics(a.topic, b.topic);
+  if (topics === 'different') return 'different';
+  const byTitle = compareTitles(a.title, b.title);
+  return byTitle === 'different' && topics === 'same' && !numbersDiffer(a.title, b.title) ? 'similar' : byTitle;
+}
+
+/**
+ * Two topics, read like titles (case, spacing and plurals do not matter). 'none' when one is missing or has nothing but filler.
+ * 'unclear' when one names more than the other ("Fractions" and "Fractions and decimals"): then the titles decide.
+ */
+function compareTopics(a?: string | null, b?: string | null): 'none' | 'same' | 'unclear' | 'different' {
+  const x = tokens(a ?? '');
+  const y = tokens(b ?? '');
+  if (!(x.words.size + x.numbers.size) || !(y.words.size + y.numbers.size)) return 'none';
+  if (sameSet(x.words, y.words) && sameSet(x.numbers, y.numbers)) return 'same';
+  const oneInsideTheOther = (p: Set<string>, q: Set<string>) => inside(p, q) || inside(q, p);
+  return oneInsideTheOther(x.words, y.words) && oneInsideTheOther(x.numbers, y.numbers) ? 'unclear' : 'different';
+}
+
+/** Both name numbers and neither's are inside the other's: chapter 5, not chapter 6; questions 1 to 8, not 9 to 15. */
+function numbersDiffer(a: string, b: string): boolean {
+  const x = tokens(a).numbers;
+  const y = tokens(b).numbers;
+  return x.size > 0 && y.size > 0 && !inside(x, y) && !inside(y, x);
+}
+
+function compareTitles(a: string, b: string): Match {
+  const x = tokens(a);
+  const y = tokens(b);
   // Nothing but numbers or filler left on either side: only an identical title counts.
   if (!x.words.size || !y.words.size) {
-    return clean(a.title).join(' ') === clean(b.title).join(' ') && clean(a.title).length ? 'same' : 'different';
+    return clean(a).join(' ') === clean(b).join(' ') && clean(a).length ? 'same' : 'different';
   }
-  // Both name numbers and neither's are inside the other's: chapter 5, not chapter 6; questions 1 to 8, not 9 to 15.
   // Where one only adds to the other ("exercise 4.2" and "exercise 4.2, questions 1 to 8") it is unclear, so not different.
-  if (x.numbers.size && y.numbers.size && !inside(x.numbers, y.numbers) && !inside(y.numbers, x.numbers)) return 'different';
+  if (numbersDiffer(a, b)) return 'different';
   if (sameSet(x.words, y.words)) return sameSet(x.numbers, y.numbers) ? 'same' : 'similar';
   const shared = [...x.words].filter((w) => y.words.has(w)).length;
   if (!shared) return 'different';

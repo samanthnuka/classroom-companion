@@ -31,8 +31,10 @@ as good as the state behind it, so capture must be as easy as WhatsApp: type the
 
 **In:** invite linking; assign, change and cancel in plain words or voice, one section per task; student
 replies, photos, files and voice; **optional** files on tasks, replies, feedback and hand-ins; reminders that
-treat stuck, silent and done differently; the Talk to list; feedback; a Mini App for the teacher, the student
-(a tile per subject, an alerts tab) and the coordinator (people, and asking a teacher to cover a subject, which the teacher has to accept); a student who moves section keeps what they did, gets the new section's earlier tasks except work like what they already did, and every teacher of both sections is told; server-side access checks.
+treat stuck, silent and done differently; the Talk to list; feedback; a Mini App for the teacher (four tiles that each open their students, a tile for every
+student and a record behind it), the student (a tile per subject, an alerts tab, a one-line log of finished work) and the coordinator
+(the same screens for any teacher, section or student, read only; people; and asking a teacher to cover a subject, which the teacher has to accept,
+chased after 24 and 48 hours, with an optional last day); a student who moves section keeps what they did, gets the new section's earlier tasks except work like what they already did, and every teacher of both sections is told; server-side access checks.
 
 **Cut, and why:**
 
@@ -44,6 +46,8 @@ treat stuck, silent and done differently; the Talk to list; feedback; a Mini App
 | One task to several classes | Two messages are cheap; a wrong-class post is not. Only a teacher of the same subject in both sections gets a **Both** button |
 | Reading what a student wrote to decide whether a moved student already did a task | Titles and subjects are compared by rules; when unclear the task is left out and the teacher is told, which costs a minute, where a wrong guess costs a child an evening |
 | The system choosing a covering teacher | A wrong guess puts a child's question in front of the wrong adult; the coordinator asks, and that teacher accepts |
+| A start date for a cover ("from Monday") | It needs the other teacher made inactive by the clock; a cover begins when the teacher says yes, and "expected back" is only a reminder to the coordinator |
+| Keeping finished work in the student's app | A child needs the next task, not the last one; the teacher's words stay a week, the teacher and the coordinator keep everything |
 | Answering homework questions, an in-app PDF viewer | The bot is not a tutor; the teacher answers. Files open on the phone |
 
 **Non-goals:** SSO, native apps, design system, payments, school administration, multi-tenant scaling.

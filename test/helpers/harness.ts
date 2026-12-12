@@ -170,8 +170,14 @@ export class World {
 
   private async counted<T>(what: string, run: () => T | Promise<T>): Promise<T> {
     const before = this.db.queries;
+    // SHOW_HEAVY=40 prints what any request that makes more than 40 queries spent them on.
+    const watch = Number(process.env.SHOW_HEAVY) || 0;
+    if (watch) this.db.trace = [];
     const result = await run();
-    this.invocations.push({ what, queries: this.db.queries - before });
+    const used = this.db.queries - before;
+    this.invocations.push({ what, queries: used });
+    if (watch && used > watch) process.stdout.write(`\n== ${used} queries: ${what}\n${this.db.trace!.map((t, i) => `${String(i + 1).padStart(3)} ${t}`).join('\n')}\n`);
+    this.db.trace = undefined;
     return result;
   }
 

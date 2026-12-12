@@ -84,7 +84,7 @@ async function classDigest(env: Env, p: Principal, now: Date, triage?: Triage): 
 }
 
 /** Morning push, once per teacher per school day. Run by the cron job, a few teachers a minute. */
-export async function sendMorningDigests(env: Env, now: Date = new Date(), limit = 2) {
+export async function sendMorningDigests(env: Env, now: Date = new Date(), limit = 1) {
   const teachers = await many<UserRow & { timezone: string }>(
     env.DB,
     `SELECT DISTINCT u.*, sc.timezone FROM staff st JOIN users u ON u.id = st.user_id JOIN schools sc ON sc.id = st.school_id

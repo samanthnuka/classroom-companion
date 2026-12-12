@@ -5,7 +5,7 @@ import { getSetting, nowIso, one, run } from '../lib/db';
 import { log, record } from '../lib/log';
 import { AccessDenied, asChosen, loadPrincipal, ownsStudent, persona, requireTeacherWork, type UserRow } from '../domain/access';
 import { normaliseCode } from '../domain/onboarding';
-import { flushOutbox } from '../messaging/outbox';
+import { flushOutbox, REQUEST_SEND_BATCH } from '../messaging/outbox';
 import { openApp } from '../messaging/render';
 import { sendMessage, tg } from './api';
 import { handleCallback } from './callbacks';
@@ -101,7 +101,7 @@ export async function handleUpdate(env: Env, update: TgUpdate, now: Date = new D
       await say(ctx, 'Sorry, something went wrong on my side. Please try that again.', [openApp(ctx.publicUrl)]).catch(() => {});
     }
   }
-  await flushOutbox(env, now);
+  await flushOutbox(env, now, REQUEST_SEND_BATCH);
 }
 
 async function handleMessage(ctx: Ctx, message: TgMessage) {

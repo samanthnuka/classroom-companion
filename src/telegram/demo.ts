@@ -4,7 +4,7 @@
 import { demoMode } from '../env';
 import { deny, managedFilter } from '../domain/access';
 import { KIND_LABEL, runReminders, type ReminderKind, type ReminderLine } from '../domain/reminders';
-import { flushOutbox } from '../messaging/outbox';
+import { flushOutbox, REQUEST_SEND_BATCH } from '../messaging/outbox';
 import { formatWhen } from '../lib/time';
 import { say, type Ctx } from './context';
 
@@ -49,7 +49,7 @@ export async function remindRun(ctx: Ctx, hours: number) {
   if (!DEMO_JUMPS.includes(hours)) return;
   const asOf = new Date(ctx.now.getTime() + hours * 3600_000);
   const lines = await runReminders(ctx.env, { asOf, only: managedFilter(ctx.p) });
-  await flushOutbox(ctx.env, ctx.now);
+  await flushOutbox(ctx.env, ctx.now, REQUEST_SEND_BATCH);
   const tz = ctx.p.teaching[0].timezone;
   return say(ctx, `⏱ Reminder job, as of ${formatWhen(asOf, tz)}\n\n${describeRun(lines)}`);
 }

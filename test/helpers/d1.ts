@@ -1,7 +1,13 @@
 // A D1-compatible database over Node's built-in SQLite, so tests run the real SQL.
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 
-export interface Stats { queries: number }
+export interface Stats {
+  queries: number;
+  /** When set, the start of each counted statement is pushed here (for finding what a heavy request spends its queries on). */
+  trace?: string[];
+}
+
+const head = (sql: string) => sql.replace(/\s+/g, ' ').trim().slice(0, 110);
 
 class Statement {
   constructor(private db: DatabaseSync, private stats: Stats, private sql: string, private params: SQLInputValue[] = []) {}
@@ -17,14 +23,17 @@ class Statement {
 
   async first<T>() {
     this.stats.queries++;
+    this.stats.trace?.push(head(this.sql));
     return (this.db.prepare(this.sql).get(...this.params) ?? null) as T | null;
   }
   async all<T>() {
     this.stats.queries++;
+    this.stats.trace?.push(head(this.sql));
     return this.execute<T>();
   }
   async run() {
     this.stats.queries++;
+    this.stats.trace?.push(head(this.sql));
     return this.execute();
   }
 
@@ -47,6 +56,7 @@ export function createD1(stats: Stats = { queries: 0 }): D1Database {
     prepare: (sql: string) => new Statement(db, stats, sql),
     async batch(statements: Statement[]) {
       stats.queries++;
+      stats.trace?.push(`BATCH of ${statements.length}: ${statements.map((s) => head((s as any).sql).slice(0, 40)).slice(0, 3).join(' | ')}`);
       db.exec('BEGIN');
       try {
         const out = statements.map((s) => s.execute());

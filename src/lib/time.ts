@@ -65,6 +65,21 @@ export function formatWhen(iso: string | Date, tz = DEFAULT_TZ): string {
   return `${day[0].toUpperCase()}${day.slice(1)} ${p.day} ${MONTHS[p.month - 1]}, ${h}:${mm} ${p.hour < 12 ? 'am' : 'pm'}`;
 }
 
+/** "Fri 18 Dec" for a calendar day written YYYY-MM-DD. It is the date itself, so no time zone is involved. */
+export function formatDay(day: string): string {
+  const [y, m, d] = day.split('-').map(Number);
+  const weekday = WEEKDAYS[new Date(Date.UTC(y, m - 1, d, 12)).getUTCDay()];
+  return `${weekday[0].toUpperCase()}${weekday.slice(1)} ${d} ${MONTHS[m - 1]}`;
+}
+
+/** A calendar day, YYYY-MM-DD, that is real (no 30 February) and not before `today` (also YYYY-MM-DD). */
+export const isDayFrom = (day: unknown, today: string): day is string => {
+  if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day < today) return false;
+  const [y, m, d] = day.split('-').map(Number);
+  const made = new Date(Date.UTC(y, m - 1, d, 12));
+  return made.getUTCFullYear() === y && made.getUTCMonth() === m - 1 && made.getUTCDate() === d;
+};
+
 export function localDayKey(date: Date | string, tz = DEFAULT_TZ): string {
   const p = localParts(new Date(date), tz);
   return `${p.year}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`;

@@ -15,9 +15,10 @@ import { formatWhen } from '../lib/time';
 import { teacherNameSql, type Principal, type StudentProfile } from './access';
 import { findGaps, requestsInSchool } from './covers';
 import { classOverview } from './school';
-import { isOpen, isOverdue, OPEN_STATUSES, SHOW_IN_CLASS } from './status';
+import { feedbackShown, isOpen, isOverdue, OPEN_STATUSES, SHOW_IN_CLASS } from './status';
 import { buildTriage } from './triage';
 import { isCatchUp } from './transfer';
+import { untilLine } from '../messaging/render';
 
 export type Tone = 'red' | 'amber' | 'blue' | 'green' | 'grey';
 
@@ -105,9 +106,36 @@ function summarise(items: AlertItem[]): AlertList {
 
 // ---- a student ----
 
+/** What a student is told when their subject changes hands for a while, or when they move into a section (the same facts as the message). */
+function sectionNotice(kind: string, p: Record<string, any>, className: string | null): { kind: string; title: string; detail: string | null } {
+  if (kind === 'cover_start') {
+    return {
+      kind: 'cover', title: `${p.subject}: ${p.cover} is your teacher for now`,
+      detail: [p.absent ? `${p.absent} is away` : null, `until ${untilLine(p)}`, 'Your homework stays as it is'].filter(Boolean).join(' · '),
+    };
+  }
+  if (kind === 'cover_end') {
+    const [title, detail] =
+      p.how === 'returned' ? [`${p.subject}: ${p.name} is back`, `${p.cover}'s cover is over`]
+      : p.how === 'joined' ? [`${p.subject}: ${p.name} is your new teacher`, `${p.cover}'s cover is over`]
+      : p.how === 'dated' ? [`${p.subject}: ${p.cover}'s cover has ended`, 'It came to its planned end. Your school will tell you who takes it next']
+      : [`${p.subject}: ${p.cover} no longer covers`, 'Your school will tell you who takes it next'];
+    return { kind: 'cover', title, detail: `${detail}${className ? ` · ${className}` : ''}` };
+  }
+  const late = Number(p.late ?? 0);
+  const left = Number(p.skipped ?? 0);
+  return {
+    kind: 'moved', title: `Welcome ${p.back ? 'back to' : 'to'} ${p.to ?? 'your section'}`,
+    detail: [
+      late ? `${late} earlier ${late === 1 ? 'task is' : 'tasks are'} on your list to catch up. None of them is late` : null,
+      left ? `${left} left out as work you already did` : null,
+    ].filter(Boolean).join(' · ') || null,
+  };
+}
+
 interface WorkRow {
   work_id: number; status: string; assignment_id: number; title: string; subject: string | null; due_at: string; enrolled_at: string | null;
-  a_status: string; published_at: string; cancelled_at: string | null; teacher: string | null;
+  a_status: string; published_at: string; cancelled_at: string | null; teacher: string | null; done_at: string;
 }
 
 /**
@@ -125,7 +153,8 @@ export async function studentAlerts(
   const work = await many<WorkRow>(
     db,
     `SELECT w.id AS work_id, w.status, a.id AS assignment_id, a.title, a.subject, a.due_at, a.status AS a_status, e.started_at AS enrolled_at,
-            COALESCE(a.published_at, a.created_at) AS published_at, a.cancelled_at, ${teacherNameSql('a')} AS teacher
+            COALESCE(a.published_at, a.created_at) AS published_at, a.cancelled_at, ${teacherNameSql('a')} AS teacher,
+            COALESCE(w.reviewed_at, w.updated_at) AS done_at
        FROM work w JOIN assignments a ON a.id = w.assignment_id
        LEFT JOIN enrolments e ON e.student_id = w.student_id AND e.class_id = a.class_id AND e.active = 1
       WHERE w.student_id = ? AND a.status IN ('published','cancelled') AND w.status <> 'excused'
@@ -143,7 +172,7 @@ export async function studentAlerts(
   const messages = await many<{ id: number; kind: string; work_id: number | null; payload: string; at: string }>(
     db,
     `SELECT o.id, o.kind, o.work_id, o.payload, COALESCE(o.sent_at, o.created_at) AS at FROM outbox o
-      WHERE o.student_id = ? AND o.kind IN ('reminder','change','teacher_note') AND o.status IN ('sent','pending','sending') AND o.created_at > ?
+      WHERE o.student_id = ? AND o.kind IN ('reminder','change','teacher_note','cover_start','cover_end','catch_up') AND o.status IN ('sent','pending','sending') AND o.created_at > ?
       ORDER BY o.id DESC LIMIT 80`,
     student.studentId, since,
   );
@@ -186,6 +215,7 @@ export async function studentAlerts(
   for (const f of feedback) {
     const r = byWork.get(f.work_id);
     if (!r) continue;
+    if (!feedbackShown(r.status, r.done_at, now)) continue; // work finished more than a week ago: only its line in the log is left
     const redo = f.decision === 'needs_revision';
     const waiting = redo && r.status === 'needs_revision' && latest.get(f.work_id) === f.id; // still theirs to redo
     items.push({
@@ -197,9 +227,15 @@ export async function studentAlerts(
   }
 
   for (const m of messages) {
+    const payload = json(m.payload);
+    // Notices about the section rather than one task: a teacher covering a subject for now, and a move into a section.
+    if (m.kind === 'cover_start' || m.kind === 'cover_end' || m.kind === 'catch_up') {
+      const note = sectionNotice(m.kind, payload, student.className);
+      items.push({ id: `${note.kind}:${m.id}`, tone: 'blue', subject: payload.subject ?? null, className: student.className, at: m.at, new: m.at > looked(payload.subject ?? null), action: false, ...note });
+      continue;
+    }
     const r = m.work_id ? byWork.get(m.work_id) : undefined;
     if (!r) continue;
-    const payload = json(m.payload);
     const fresh = m.at > looked(r.subject);
     if (m.kind === 'reminder') {
       items.push({

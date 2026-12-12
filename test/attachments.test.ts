@@ -187,7 +187,7 @@ describe('a teacher answers a student, with or without a file', () => {
     return { w, work, id: made.body.assignmentId as number };
   }
 
-  it('can send feedback that is only a file, and the student can open it (and nobody else can)', async () => {
+  it('can send feedback that is only a file, and the student can open it (and nobody outside the class and the school can)', async () => {
     const { w, work, id } = await submitted();
     const file = await upload(w, 'anita', 'corrected.jpg', 4000, 'image/jpeg');
     const sent = await post(w, 'anita', `/teacher/work/${work}/feedback`, { text: '', decision: 'needs_revision', attachmentIds: [file], requestId: rid('fb') });
@@ -203,7 +203,7 @@ describe('a teacher answers a student, with or without a file', () => {
     expect(await opens(w, 'aarav', back.files[0].id)).toBe(200);
     expect(await opens(w, 'diya', back.files[0].id)).toBe(404); // a classmate
     expect(await opens(w, 'kavita', back.files[0].id)).toBe(404); // the Science teacher of the same class
-    expect(await opens(w, 'meera', back.files[0].id)).toBe(404); // the coordinator
+    expect(await opens(w, 'meera', back.files[0].id)).toBe(200); // the school's coordinator reads the record (test/records.test.ts: another school's cannot)
     expect(await opens(w, 'anita', back.files[0].id)).toBe(200);
 
     // The teacher's own screen shows what was attached to the feedback, and can open it.
