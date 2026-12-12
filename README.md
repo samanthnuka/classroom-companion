@@ -31,9 +31,9 @@ fastest way to say something; a screen is the fastest way to understand where th
 
 Each person gets a dashboard made for them, in Telegram or in a browser tab (see *Dashboard in a browser*):
 a teacher sees who to talk to, what is waiting for review and how each open task is going; a student sees
-what to do next, a progress ring for the week and a five-step tracker on every task; a phone shared by
-siblings opens on a *Who's studying?* picker; the coordinator sees each class at a glance. It follows the
-light or dark theme of Telegram or the browser and has a side menu on a wide screen.
+what to do next, a progress ring for the week and a five-step tracker on every task; the coordinator sees
+each class at a glance. A person with a single role sees no switcher at all. It follows the light or dark
+theme of Telegram or the browser and has a side menu on a wide screen.
 
 **Subjects and alerts.** A student opens on **Subjects**: one tile per subject of their section with the
 teacher's name, what is to do and when the next thing is due, and a red number for what is new or waiting
@@ -261,9 +261,12 @@ Code: [src/domain/attachments.ts](src/domain/attachments.ts); tests in
   the child it was about. Text typed after a teacher taps *Give feedback* or *Reply* stays the
   teacher's, whatever `/switch` says.
 - One account holding several teachers (a one-phone demo) also gets *Only <teacher>* in `/switch`. The Mini App's
-  role list has the same choice: one entry per teacher, plus "all of them". The app tells the API which one it shows
-  (`x-teacher`); the header only narrows what the account already holds, and a task needs one teacher chosen.
-  It then sees and changes that teacher's classes and subjects, nothing else.
+  role list has the same choice: one entry per teacher, and it opens on the first. There is no combined "all
+  teachers" screen, and no separate "Who's studying?" picker: the same list at the top switches between
+  siblings. The app tells the API which one it shows (`x-teacher`); the header only narrows what the account
+  already holds. It then sees and changes that teacher's classes and subjects, nothing else. A link to a task
+  (`?assignment=`) opens as the teacher the task belongs to. A real teacher or student has one account of their
+  own and never sees the list.
 - **Sections never share a task.** The same homework for 8A and 8B is two tasks. A teacher of both is
   asked which, can move the draft between the two before sending, and sees them listed apart. A
   change that could apply to either asks which one.

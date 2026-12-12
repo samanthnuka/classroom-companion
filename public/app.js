@@ -236,9 +236,9 @@ const teacherLabel = (t) => `${t.name} (${[t.subjects, t.classes.map((c) => c.cl
 function hats(me) {
   const teachers = me.teachers ?? [];
   return [
-    // An account that holds several teachers lists each one, and "all of them" for the whole picture.
+    // A teacher has one entry. Only an account that holds several teachers (a one-phone demo) lists each by name.
     ...(teachers.length > 1
-      ? [{ key: 'teacher:*', label: 'All teachers on this phone' }, ...teachers.map((t) => ({ key: `teacher:${t.name}`, label: teacherLabel(t) }))]
+      ? teachers.map((t) => ({ key: `teacher:${t.name}`, label: teacherLabel(t) }))
       : teachers.length ? [{ key: 'teacher:*', label: 'Teacher' }] : []),
     ...me.coordinator.map((c) => ({ key: `coordinator:${c.schoolId}`, label: `Coordinator · ${c.schoolName}` })),
     ...me.students.map((s) => ({ key: `student:${s.studentId}`, label: `${s.name} (student)` })),
@@ -253,14 +253,12 @@ const TABS = {
 const role = () => state.hat.split(':')[0];
 const hatId = () => Number(state.hat.split(':')[1]);
 
-/** The teacher on screen, or null for all of them. */
+/** The teacher on screen by name, or null on an account that has just one teacher (all its classes are theirs). */
 const shownTeacher = () => (role() === 'teacher' && state.hat !== 'teacher:*' ? state.me.teachers.find((t) => t.name === state.hat.slice(8)) ?? null : null);
-/** Their classes: one teacher's, or every class on the account. */
+/** Their classes: the named teacher's, or every class on a one-teacher account. */
 const myClasses = () => shownTeacher()?.classes ?? state.me.teacher;
 /** The teacher this screen is for, when there is one: the chosen one, or the only one on the phone. */
 const thisTeacher = () => shownTeacher() ?? (state.me.teachers?.length === 1 ? state.me.teachers[0] : null);
-/** One phone holding several teachers: a task needs one of them chosen, because the subject is theirs. */
-const needsTeacher = () => role() === 'teacher' && state.hat === 'teacher:*' && (state.me.teachers?.length ?? 0) > 1;
 
 function chrome() {
   const me = state.me;
@@ -471,7 +469,6 @@ tg?.BackButton?.onClick?.(() => { state.detail = null; show(); });
 const backLink = () => (tg?.BackButton ? null : h('div', { style: 'margin:4px 0 12px' }, button('← Back', () => { state.detail = null; return show(); }, 'ghost sm')));
 
 function fab() {
-  if (needsTeacher()) return;
   document.body.append(button('＋ New task', () => open({ type: 'form' }), 'fab'));
 }
 
@@ -568,7 +565,6 @@ VIEWS['teacher.today'] = async (ctx) => {
         chip(new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })),
         t.total ? [handedIn ? chip(`${handedIn} handed in (24 h)`) : null, stuck ? chip(`${stuck} got stuck`) : null, asked ? chip(`${asked} asked a question`) : null] : null),
       picked ? h('div', { class: 'seg' }, classes.map((c) => h('button', { class: c.classId === state.todayClass ? 'on' : '', onclick: () => { state.todayClass = c.classId; show(); } }, c.className))) : null),
-    needsTeacher() ? h('div', { class: 'warn' }, 'This phone holds several teachers. To add a task, choose one at the top.') : null,
     alertBar(alerts, goTeacher),
     h('div', { class: 'tiles' },
       tile(urgent, 'to talk to', '🗣️', 'red', urgent > 0), tile(t.toReview.length, 'to review', '📝', 'amber', t.toReview.length > 0),
@@ -928,17 +924,9 @@ function workCard(w, actions, { feature = false, expanded = false, isNew = false
       ] : null));
 }
 
-/** One phone, several children: a big friendly picker, not a menu. */
-const kidPicker = () => (state.me.students.length > 1
-  ? [h('div', { class: 'kids-label' }, "Who's studying?"), h('div', { class: 'kids' }, state.me.students.map((s) =>
-    h('button', { type: 'button', class: `kid ${s.studentId === hatId() ? 'on' : ''}`, onclick: () => { state.hat = `student:${s.studentId}`; forgetCount(); show(); } },
-      avatar(s.name), h('div', null, h('b', null, s.name.split(' ')[0]), h('span', null, s.className ?? 'no class')))))]
-  : null);
-
 /** Made inactive or transferred: no section, nothing owed, and nothing to show but why. */
 const inactiveView = (me) => [
   h('section', { class: 'hero' }, h('h2', null, `Hi ${me.name.split(' ')[0]} 👋`), h('p', null, 'Your account is not active at school right now.')),
-  kidPicker(),
   h('div', { class: 'card', style: 'margin-top:14px' }, emptyState('🏫', 'You have no work to do for now. If this looks wrong, please ask the school coordinator.')),
 ];
 
@@ -963,7 +951,6 @@ VIEWS['student.todo'] = async () => {
         h('p', null, todo.length ? `${plural(todo.length, 'thing')} to do.${soonest ? ` Next one is ${soonest.text}.` : ''}` : 'Nothing due. Nice work! 🎉'),
         h('div', { class: 'chips' }, me?.className ? chip(`Class ${me.className}`) : null, waiting.length ? chip(`${waiting.length} waiting for your teacher`) : null)),
       total ? h('div', { class: 'ring', style: `--p:${pct}`, role: 'img', 'aria-label': `${handedIn} of ${total} handed in this week` }, h('b', null, h('div', null, `${handedIn}/${total}`, h('small', null, 'handed in')))) : null)),
-    kidPicker(),
     todo.length ? [sectionTitle('⭐ Up next'), workCard(todo[0], true, { feature: true })] : h('div', { class: 'card', style: 'margin-top:14px' }, emptyState('🎉', 'Nothing due right now. Enjoy your free time!')),
     todo.length > 1 ? [sectionTitle('Coming up', todo.length - 1), h('div', { class: 'stack' }, todo.slice(1).map((w) => workCard(w, true)))] : null,
     waiting.length ? [sectionTitle('📨 Sent, waiting for your teacher', waiting.length), h('div', { class: 'stack' }, waiting.map((w) => workCard(w, true)))] : null,
@@ -976,7 +963,6 @@ VIEWS['student.done'] = async () => {
   const { done } = await api(`/student/${hatId()}/work`);
   const finished = done.filter((w) => w.status !== 'submitted');
   return [
-    kidPicker(),
     finished.length ? [sectionTitle('✅ Done & feedback', finished.length), h('div', { class: 'stack' }, finished.map((w, i) => workCard(w, false, { expanded: i === 0 || (w.feedback.length > 0 && i < 3) })))]
       : emptyState('🌟', 'Finished work and your teacher’s feedback will show here.'),
   ];
@@ -1014,7 +1000,6 @@ VIEWS['student.subjects'] = async (ctx) => {
       h('h2', null, `${greeting()}, ${first} 👋`),
       h('p', null, open_ ? `${plural(open_, 'thing')} to do in ${plural(busy, 'subject')}.` : subjects.length ? 'Nothing due. Nice work! 🎉' : 'Your subjects will show up here.'),
       h('div', { class: 'chips' }, me?.className ? chip(`Class ${me.className}`) : null, late ? chip(`${late} overdue`) : null)),
-    kidPicker(),
     alertBar({ items: latest, count }, goStudent),
     subjects.length
       ? [sectionTitle('Your subjects', subjects.length), h('div', { class: 'subjects' }, subjects.map(subjectTile))]
@@ -1078,7 +1063,6 @@ VIEWS['student.alerts'] = async (ctx) => {
   };
   draw();
   return [
-    kidPicker(),
     h('section', { class: 'hero' },
       h('h2', null, '🔔 Alerts'),
       h('p', null, need ? `${plural(need, 'thing')} waiting for you.` : list.items.length ? 'Nothing is waiting for you. 🎉' : 'Nothing yet.'),
@@ -1528,6 +1512,19 @@ async function signInFromLink() {
   await api('/session', { method: 'POST', body: { link } });
 }
 
+/** On a phone that holds several teachers, a link to a task opens as the teacher the task belongs to. */
+async function chooseOwner(assignmentId) {
+  const res = await fetch(`/api/teacher/assignments/${assignmentId}`, { headers: { ...authHeaders(), 'x-teacher': '*' } }).catch(() => null);
+  if (!res?.ok) return;
+  const { assignment: a } = await res.json();
+  const takes = (t) => t.classes.some((c) => c.classId === a.classId);
+  const owner = state.me.teachers.find((t) => takes(t) && (t.subjects ?? '').split(', ').includes(a.subject ?? '')) ?? state.me.teachers.find(takes);
+  if (owner) {
+    state.hat = `teacher:${owner.name}`;
+    state.tab = TABS.teacher[0][0];
+  }
+}
+
 async function start() {
   try {
     if (!inTelegram) await signInFromLink();
@@ -1548,7 +1545,10 @@ async function start() {
   state.tab = TABS[role()][0][0];
 
   const assignment = Number(params.get('assignment'));
-  if (role() === 'teacher' && assignment) state.detail = { type: 'assignment', id: assignment };
+  if (role() === 'teacher' && assignment) {
+    if (state.me.teachers.length > 1) await chooseOwner(assignment);
+    state.detail = { type: 'assignment', id: assignment };
+  }
   else if (role() === 'teacher' && params.get('new')) state.detail = { type: 'form' };
   else if (role() === 'coordinator' && params.get('people')) { state.tab = 'people'; peopleUi.sub = 'teachers'; }
   await show();
