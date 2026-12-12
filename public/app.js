@@ -40,6 +40,8 @@ function h(tag, props, ...children) {
   return el;
 }
 const $ = (id) => document.getElementById(id);
+/** replaceChildren() prints the word "null" for a null or false argument, so every screen fills a box through this. */
+const fill = (el, ...kids) => el.replaceChildren(...kids.flat(Infinity).filter((k) => k != null && k !== false));
 const uid = () => crypto.randomUUID();
 const chip = (label, colour = 'grey') => h('span', { class: `chip c-${colour}` }, label);
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -203,9 +205,10 @@ function fileList(files) {
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? 'Could not load the file');
       const blob = await res.blob(); // the server labels only plain images as such, so nothing here can run
       const url = URL.createObjectURL(blob);
-      shown.append(
+      // append() would print the word "null" for a file that is not an image
+      shown.append(...[
         blob.type.startsWith('image/') ? h('img', { class: 'preview', src: url, alt: f.name }) : null,
-        h('a', { class: 'file-save', href: url, download: f.name }, `Save ${f.name}`));
+        h('a', { class: 'file-save', href: url, download: f.name }, `Save ${f.name}`)].filter(Boolean));
       open.remove();
     }, 'ghost sm');
     return h('div', { class: 'file-item' }, open, shown);
@@ -1118,7 +1121,7 @@ DETAIL.student = async ({ studentId, subject: preset }) => {
     const { person: p, summary: s, subjects } = ui.rec;
     const standing = p.state === 'active' ? (p.linked ? chip('Joined', 'green') : chip('Not joined', 'grey')) : p.state === 'inactive' ? chip('Inactive', 'amber') : chip('Transferred', 'blue');
     const notStarted = Math.max(0, s.total - s.done - s.toReview - s.working - s.stuck);
-    head.replaceChildren(
+    fill(head,
       h('section', { class: 'hero' },
         h('div', { class: 'row', style: 'justify-content:flex-start;gap:14px' }, avatar(p.name, 'lg'),
           h('div', null, h('h2', null, p.name), h('p', null, p.className ? `Class ${p.className}` : p.state === 'transferred' ? 'Transferred' : 'Not in a section'))),
@@ -1219,7 +1222,7 @@ DETAIL.section = async ({ classId, className, as, teacherName }) => {
       try { data = await load(); } catch (err) { toast(err.message); }
       draw();
     };
-    holder.replaceChildren(
+    fill(holder,
       h('section', { class: 'hero' },
         h('h2', null, `👥 Class ${className}`),
         h('p', null, ui.mode === 'teacher' ? `As ${teacherName} sees it: their subject only.` : ui.subject != null ? `${ui.subject || 'Other work'} only.` : 'Every subject.'),
@@ -1596,12 +1599,12 @@ DETAIL.teacher = async ({ tile: first }) => {
             h('div', { class: 'actions' }, button('Manage in People', () => { peopleUi.sub = 'teachers'; state.tab = 'people'; home(); return show(); }, 'ghost sm'))]
           : [h('p', null, 'Invited, has not joined yet. They get a home screen like this one as soon as they do.'),
             t.invite ? h('div', { class: 'actions' }, h('span', { class: 'muted pre small' }, t.invite.code), button('Copy invite link', () => copy(t.invite.link), 'ghost sm')) : null]),
+    sectionTitle('Sections', t.classes.length),
+    t.classes.length ? h('div', { class: 'cards' }, t.classes.map(sectionCard)) : h('div', { class: 'card' }, emptyState('🏫', 'No section yet.')),
     triage?.needsYou.length ? [
       sectionTitle('🗣️ Talk to first', triage.needsYou.length, triage.needsYou.length > 3 ? h('button', { class: 'more', onclick: listOf('talk') }, `See all ${triage.needsYou.length}`) : null),
       h('div', { class: 'stack' }, triage.needsYou.slice(0, 3).map((p) => personCard(p, { as, subject }))),
     ] : null,
-    sectionTitle('Sections', t.classes.length),
-    t.classes.length ? h('div', { class: 'cards' }, t.classes.map(sectionCard)) : h('div', { class: 'card' }, emptyState('🏫', 'No section yet.')),
   ];
 };
 
@@ -1726,7 +1729,7 @@ function studentsTab(data) {
     // Only the first screenful is drawn; the one being managed always stays on screen.
     const visible = rows.slice(0, peopleUi.shown);
     if (open && !visible.includes(open)) visible.push(open);
-    list.replaceChildren(...(rows.length ? visible.map((s) => studentRow(s)) : [h('p', { class: 'muted' }, 'No one matches.')]),
+    fill(list, ...(rows.length ? visible.map((s) => studentRow(s)) : [h('p', { class: 'muted' }, 'No one matches.')]),
       rows.length > visible.length ? h('div', { class: 'actions' }, button(`Show more (${rows.length - visible.length} left)`, () => { peopleUi.shown += 20; drawList(); }, 'ghost sm')) : null);
     filters.replaceChildren(...[
       ['all', `All ${students.length}`],
