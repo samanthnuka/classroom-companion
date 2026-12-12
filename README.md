@@ -111,9 +111,10 @@ on top of any of them (a student with work handed in is under To review even if 
 answered or started what was sent, and nothing is waiting for the teacher to check. The home tile counts pieces of work
 for To review (two things handed in by one student is two pieces; the list says "2 pieces of work from 1 student"),
 and every other count is students. All counts on a screen come from the same list the screen opens
-(`triageOf` in [src/domain/triage.ts](src/domain/triage.ts)), and
-[test/numbers-match-lists.test.ts](test/numbers-match-lists.test.ts) holds the rule for every teacher, every section
-and the coordinator.
+(`triageOf` in [src/domain/triage.ts](src/domain/triage.ts)), and two test files hold the rule for every teacher,
+every section and the coordinator: [test/numbers-match-lists.test.ts](test/numbers-match-lists.test.ts) against the
+API, and [test/app-ui.test.ts](test/app-ui.test.ts), which runs the real Mini App in a fake page, taps every tile, chip
+and tab, and compares the number on the button with the people on the screen it opens.
 
 **What a teacher sees of a student.** Only students in a section they teach now, and only the tasks they
 manage (their own subject): Farah sees Farah's English tasks, never Anita's Maths. A teacher of another
@@ -722,9 +723,13 @@ feed the Activity tab. Names and message text stay in the database and are not p
   the automated tests. A pilot needs each person on their own phone, and that has not been tried.
 - The Mini App's file picker and file links were tried in desktop Chrome and Telegram Web, not in a phone's
   in-app browser. On a phone, check **Attach files** and opening a file once.
-- The Mini App has no browser-based test. The screens were looked at in desktop Chrome through the live bot, and
-  `test/app-dom.test.ts` scans the code for one known mistake (a null handed to the DOM prints the word "null"). A
-  test that clicks through every screen in a simulated browser would be the next step.
+- The Mini App is tested in a simulated page, not a real browser. `test/app-ui.test.ts` runs `public/app.js` in
+  happy-dom against the real Worker and database, signs in as each teacher, the coordinator and students, taps every
+  tile, chip, filter and tab it can, and checks that each number on a button is the number of people or tasks on the
+  screen it opens. `test/app-dom.test.ts` also scans the code for one known mistake (a null handed to the DOM prints
+  the word "null"). What a simulated page cannot say: how it looks (layout, colours, tap sizes) and how it behaves
+  in Telegram's phone browser. The screens were looked at in desktop Chrome, and at a phone's width in a narrow
+  window, through the live bot; nobody has used them on a phone yet.
 
 **Production next:** a queue for sending, migrations, per-school settings and onboarding import,
 names replaced before model calls, alerting on `model_failure` and `send_failed`, retention rules.
