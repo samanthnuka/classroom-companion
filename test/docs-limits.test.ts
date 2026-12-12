@@ -1,0 +1,20 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+// The assignment asks for an implementation note of up to 500 words. It once grew to nearly twice that, a feature at a time,
+// so the limit is checked here. Detail that does not fit belongs in the README.
+const words = (file: string) => readFileSync(join(import.meta.dirname, '..', file), 'utf8').split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+
+describe('the documents that are submitted', () => {
+  it('keeps the implementation note to 500 words', () => {
+    expect(words('docs/IMPLEMENTATION_NOTE.md')).toBeLessThanOrEqual(500);
+  });
+
+  it('still covers what the assignment asks the note to cover', () => {
+    const note = readFileSync(join(import.meta.dirname, '../docs/IMPLEMENTATION_NOTE.md'), 'utf8');
+    for (const heading of ['Assumptions', 'Domain and access model', 'State model', 'Reminder policy', 'Failures handled', 'Next']) {
+      expect(note, heading).toContain(`## ${heading}`);
+    }
+  });
+});
