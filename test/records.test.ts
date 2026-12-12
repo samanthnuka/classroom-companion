@@ -414,6 +414,8 @@ describe('what each list costs', () => {
       ['anita', `/teacher/students/${aarav}/activity`], ['meera', `/coordinator/students/${aarav}/record`], ['meera', `/coordinator/students/${aarav}/tasks`],
       ['meera', `/coordinator/students/${aarav}/activity`], ['meera', `/coordinator/classes/${eightB}/students`], ['meera', `/coordinator/schools/${school}/teachers`],
       ['meera', `/coordinator/teachers/${anita}/overview`], ['meera', `/teacher/students?as=${anita}`], ['aarav', `/student/${aarav}/work`], ['aarav', `/alerts?for=student:${aarav}`],
+      // The Students tab: everyone in the school, once, and then narrowed to a subject.
+      ['meera', `/coordinator/schools/${school}/students`], ['meera', `/coordinator/schools/${school}/students?subject=Maths`], ['meera', `/coordinator/schools/${school}`],
     ];
     for (const [who, path] of calls) expect((await get(w, who, path)).status, path).toBe(200);
     const cost = (path: string) => w.invocations.find((i) => i.what === `GET /api${path}` || i.what === `GET ${path}`)!.queries;

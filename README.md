@@ -98,9 +98,22 @@ is not on the list.
 and **Not joined yet**. Each opens the students behind it, with the reason (a task handed in and waiting, the
 most urgent thing, who has not replied, who still needs an invite). A **Students** tab has a tile for every
 student of the section (a teacher of two sections switches between them), searchable, with a state on each
-(needs you, handed in, stuck, quiet, on track, not joined, moved in). Opening a tile gives the student's
-**record**: who they are and which sections they have been in, their **tasks** (filter by status; what they
-wrote or sent, the feedback they got, the dates) and **Everything they did**, a log from the first day.
+(needs you, handed in, stuck, quiet, on track, not joined, moved in) and filters that say how many each will show.
+Opening a tile gives the student's **record**: who they are and which sections they have been in, their **tasks**
+(filter by status; what they wrote or sent, the feedback they got, the dates) and **Everything they did**, a log
+from the first day.
+
+**A number and its list are the same people.** A tile once said "1 on track" over an empty list: a student who had
+handed work in was counted as on track and also listed under To review. The rule now: **Talk to**, **On track** and
+**Not joined** are separate groups, so a student is in one of them; **To review** and **No reply** are marks that can sit
+on top of any of them (a student with work handed in is under To review even if another subject has them stuck).
+**On track** means they have work, nothing needs the teacher (not stuck, not overdue, nothing to redo), they have
+answered or started what was sent, and nothing is waiting for the teacher to check. The home tile counts pieces of work
+for To review (two things handed in by one student is two pieces; the list says "2 pieces of work from 1 student"),
+and every other count is students. All counts on a screen come from the same list the screen opens
+(`triageOf` in [src/domain/triage.ts](src/domain/triage.ts)), and
+[test/numbers-match-lists.test.ts](test/numbers-match-lists.test.ts) holds the rule for every teacher, every section
+and the coordinator.
 
 **What a teacher sees of a student.** Only students in a section they teach now, and only the tasks they
 manage (their own subject): Farah sees Farah's English tasks, never Anita's Maths. A teacher of another
@@ -114,6 +127,17 @@ to a child from there. This is a deliberate widening: before it, the coordinator
 record she opens is written to the log as `record_viewed` (once an hour per student, so scrolling does not
 flood it), and it is the same for every school: the coordinator of another school gets a 404.
 
+**Meera's Students tab: everyone, at a glance.** One list of every student in the school, A to Z with letter
+headings, the section on each tile, a search box and a short status on each (needs a word, work to review, no reply,
+on track, not joined) with the share of tasks done and when they were last active. Filters narrow it: **Section**
+(8A, 8B, 8C), **Class** (only once the school has more than one grade, so today it is not shown), **Subject** (every
+number on the tiles then becomes that subject's: Maths done 1 of 2, rather than all subjects), **Show** (Talk to,
+To review, No reply, On track, Not joined, each with its count) and **Order** (A to Z, or the students who need
+attention first). Tapping a student opens the record with a **Subjects and teachers** card: each subject, who teaches
+it now (or "No teacher right now"), how many are done, waiting for review, stuck or overdue; tapping a subject shows only
+that subject's tasks. The class cards on her Classes tab and the section cards under each teacher carry the same
+counts as chips, and tapping a chip opens exactly those students. Read only; every record she opens is logged.
+
 **What a student keeps.** Once a teacher marks work **complete**, the student's app keeps one line (title,
 subject, date, *Complete*) and a count, not the task, the answer or the attachments, and the teacher's words
 stay beside the line for **7 days** (text only; the same rule applies to the Alerts tab). Work handed in and
@@ -121,8 +145,8 @@ waiting to be checked, and work sent back for a redo, stay in full. The teacher 
 everything. Code: [src/domain/records.ts](src/domain/records.ts), [src/domain/teachers.ts](src/domain/teachers.ts),
 tests in [test/records.test.ts](test/records.test.ts).
 
-**Cost.** A record, a list or a teacher's tiles is a handful of queries (6 to 17 measured), never one per
-student, because a request has a budget of 50. The tests print each endpoint's count
+**Cost.** A record, a list or a teacher's tiles is a handful of queries (6 to 18 measured; the whole school's
+student list is 9), never one per student, because a request has a budget of 50. The tests print each endpoint's count
 (`SHOW_COSTS=1 npx vitest run test/records.test.ts`).
 
 ## Architecture
@@ -620,7 +644,9 @@ Automated versions are in `test/`; these can be repeated by hand.
    account sends Aarav's used code → "That code didn't work".
 4. **Every number opens its people.** As Anita, tap *To review* on Today: the students with work waiting. Open
    **Students**, tap Aarav's tile: his tasks, what he handed in, the feedback, and *Everything they did*. As Meera,
-   open **Teachers**, tap Anita, tap *Talk to*: the same list Anita sees; tap a section, then a student.
+   open **Teachers**, tap Anita, tap *Talk to*: the same list Anita sees; tap a section, then a student. Then open
+   **Students**: everyone A to Z; pick a section or a subject, tap *To review*, then a student: each subject with its
+   teacher and how far along they are.
 5. **A teacher is away, a cover has a last day.** Meera makes Anita inactive (optionally with a day she is expected
    back), then asks Prakash to cover Maths 8B until a chosen day. Nothing moves until he accepts; the students are
    told the day; after that day the cover ends and Meera is told.

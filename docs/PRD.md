@@ -20,7 +20,7 @@ as good as the state behind it, so capture must be as easy as WhatsApp: type the
 
 | Metric | How it is measured | Target by week 4 |
 |---|---|---|
-| **Teachers open the list** (north star) | `triage_viewed` per teacher | 3 of 5 school days |
+| **Teachers open the list** | `triage_viewed` per teacher | 3 of 5 school days (north star) |
 | Silent work | still no reply at the deadline | half of week 1 |
 | Help for a stuck student | `work_blocked` → teacher reply | by next school day |
 | Cheap capture | task typed → Send tapped | under 1 minute |
@@ -30,11 +30,11 @@ as good as the state behind it, so capture must be as easy as WhatsApp: type the
 ## MVP cut
 
 **In:** invite linking; assign, change and cancel in plain words or voice, one section per task; student
-replies, photos, files and voice; **optional** files on tasks, replies, feedback and hand-ins; reminders that
-treat stuck, silent and done differently; the Talk to list; feedback; a Mini App for the teacher (four tiles that each open their students, a tile for every
-student and a record behind it), the student (a tile per subject, an alerts tab, a one-line log of finished work) and the coordinator
-(the same screens for any teacher, section or student, read only; people; and asking a teacher to cover a subject, which the teacher has to accept,
-chased after 24 and 48 hours, with an optional last day); a student who moves section keeps what they did, gets the new section's earlier tasks except work like what they already did, and every teacher of both sections is told; server-side access checks.
+replies as text, photo, file or voice (files are **optional** on tasks, feedback and hand-ins); reminders that
+treat stuck, silent and done differently; the Talk to list; feedback; a Mini App for the teacher (four tiles that open their students, a tile and a record for every
+student), the student (a tile per subject, an alerts tab, a one-line log of finished work) and the coordinator
+(the same screens for any teacher, section or student, read only; a Students tab (everyone A to Z, filtered by section, subject or status); people; and asking a teacher to cover a subject, which they must accept,
+chased after 24 and 48 hours, with an optional last day); a student who moves keeps their history, gets the new section's earlier tasks except work like what they already did, and both sections' teachers are told; server-side access checks.
 
 **Cut, and why:**
 

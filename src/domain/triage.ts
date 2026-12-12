@@ -91,10 +91,24 @@ export function reasonFor(r: Row, now: Date): { code: string; label: string; sco
   return null;
 }
 
+const NOTHING: Triage = {
+  needsYou: [], toReview: [], noReply: [], notJoined: [], onTrack: 0, total: 0, recent: { handedIn: 0, stuck: 0, asked: 0 },
+  students: { onTrack: [], noReply: [], notJoined: [] },
+};
+
+/** What a teacher sees on the home screen: the verdicts over the tasks they manage. */
 export async function buildTriage(db: D1Database, p: Principal, now: Date = new Date()): Promise<Triage> {
+  if (!p.teaching.length) return structuredClone(NOTHING);
+  return triageOf(db, managedFilter(p), now);
+}
+
+/**
+ * The same verdicts over any set of tasks, given as a condition on `assignments a`. A teacher's is the tasks
+ * they manage; the coordinator's is every task of the school (or of one subject), so her lists and her numbers
+ * are worked out by exactly the rules the teachers' are.
+ */
+export async function triageOf(db: D1Database, mine: { sql: string; params: unknown[] }, now: Date = new Date()): Promise<Triage> {
   const recent: Recent = { handedIn: 0, stuck: 0, asked: 0 };
-  if (!p.teaching.length) return { needsYou: [], toReview: [], noReply: [], notJoined: [], onTrack: 0, total: 0, recent, students: { onTrack: [], noReply: [], notJoined: [] } };
-  const mine = managedFilter(p);
   const rows = await many<Row>(
     db,
     `SELECT w.id AS work_id, w.status, w.flag, w.note, w.delivered_at, w.seen_at, w.submitted_at, w.blocked_at, w.flag_at,
@@ -175,8 +189,11 @@ export async function buildTriage(db: D1Database, p: Principal, now: Date = new 
   // The first item is the one the briefing names, so the most urgent goes first.
   for (const person of people.values()) person.items.sort((a, b) => b.score - a.score);
   const needsYou = [...people.values()].sort((a, b) => b.score - a.score || b.items.length - a.items.length || a.name.localeCompare(b.name));
-  // Counted in students, like the list: someone with nothing left to chase on any task.
-  const onTrack = [...fine].filter((id) => !people.has(id) && !quiet.has(id) && !waiting.has(id) && !absent.has(id)).length;
+  // On track: someone with nothing left to chase on any task and nothing handed in that waits for a check.
+  // Counted in students, and from the same set as the list behind it, so the number and the list cannot differ.
+  const reviewing = new Set(toReview.map((r) => r.studentId));
+  const onTrackIds = [...fine].filter((id) => !people.has(id) && !quiet.has(id) && !waiting.has(id) && !absent.has(id) && !reviewing.has(id));
+  const onTrack = onTrackIds.length;
   toReview.sort((a, b) => (a.submittedAt ?? '').localeCompare(b.submittedAt ?? ''));
   const noReply = [...quiet].filter(([id]) => !people.has(id)).map(([, name]) => name).sort();
   const notJoined = [...absent.values()].sort();
@@ -184,7 +201,7 @@ export async function buildTriage(db: D1Database, p: Principal, now: Date = new 
   return {
     needsYou, toReview, noReply, notJoined, onTrack, total: rows.length, recent,
     students: {
-      onTrack: refsOf([...fine].filter((id) => !people.has(id) && !quiet.has(id) && !waiting.has(id) && !absent.has(id))),
+      onTrack: refsOf(onTrackIds),
       noReply: refsOf([...quiet.keys()].filter((id) => !people.has(id))),
       notJoined: refsOf(absent.keys()),
     },

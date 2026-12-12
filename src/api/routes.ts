@@ -26,7 +26,7 @@ import {
 import { acceptCover, declineCover, endCover, pendingFor, requestCover, withdrawCover } from '../domain/covers';
 import { isCatchUp, studentHistory } from '../domain/transfer';
 import {
-  classTiles, fromNumbers, schoolScope, studentActivity, studentRecord, studentTasks, unjoined, withAttention, withUnjoined, type RecordView,
+  classTiles, schoolScope, schoolStudents, stateCounts, studentActivity, studentRecord, studentTasks, unjoined, withAttention, withUnjoined, type RecordView,
 } from '../domain/records';
 import { teacherTiles } from '../domain/teachers';
 import { cancelAssignment, createDraft, getAssignment, publishAssignment, sameDayWorkload, updateAssignment } from '../domain/assignments';
@@ -35,7 +35,7 @@ import { addStudents, createClass, createInvite, moveStudent, reinviteStudent } 
 import { runReminders } from '../domain/reminders';
 import { classOverview } from '../domain/school';
 import { feedbackShown, feedbackUntil, isOpen, isOverdue, OPEN_STATUSES, statusText, studentStatusText, type WorkStatus } from '../domain/status';
-import { buildTriage } from '../domain/triage';
+import { buildTriage, triageOf } from '../domain/triage';
 import { acknowledge, addPages, addSubmission, giveFeedback, getWork, markSeen, receivedInClass, reportBlocked, reportProgress, sendTeacherNote, type SubmitResult } from '../domain/work';
 import { CASES, runCase } from '../llm/golden';
 import { writeReminder } from '../llm/understand';
@@ -812,7 +812,9 @@ api.get('/coordinator/schools/:id', async (c) => {
   const weekAgo = new Date(Date.now() - 7 * 86400_000).toISOString();
 
   // The overview is counts; what a child wrote is in the student's record (read-only, and kept as an audit line).
-  const classes = await classOverview(db, schoolId);
+  const [overview, everyone] = await Promise.all([classOverview(db, schoolId), schoolStudents(db, schoolId)]);
+  // The numbers on a class card are counted from the very list they open (the Students tab), so the two cannot differ.
+  const classes = overview.map((x) => ({ ...x, states: stateCounts(everyone.students.filter((s) => s.classId === x.classId)) }));
   const health = await one<any>(
     db,
     `SELECT (SELECT COUNT(*) FROM outbox WHERE school_id = ?1 AND status = 'pending') AS pendingMessages,
@@ -877,9 +879,25 @@ api.get('/coordinator/students/:studentId/activity', async (c) => {
 api.get('/coordinator/classes/:classId/students', async (c) => {
   const db = c.env.DB;
   const cls = await requireCoordinatedClass(db, c.get('p'), idParam(c.req.param('classId')));
-  const tiles = await classTiles(db, [cls.id], schoolScope(cls.school_id, c.req.query('subject') ?? null));
-  const subjects = await many<{ subject: string | null }>(db, `SELECT DISTINCT subject FROM assignments WHERE class_id = ? AND status = 'published' ORDER BY subject`, cls.id);
-  return c.json({ classId: cls.id, className: cls.name, subjects: subjects.map((x) => x.subject).filter(Boolean), students: fromNumbers(tiles) });
+  // Where each student stands is worked out by the rules of a teacher's home screen, over every task of the school (or of one subject).
+  const scope = schoolScope(cls.school_id, c.req.query('subject') ?? null);
+  const [tiles, triage, subjects] = await Promise.all([
+    classTiles(db, [cls.id], scope),
+    triageOf(db, scope),
+    many<{ subject: string | null }>(db, `SELECT DISTINCT subject FROM assignments WHERE class_id = ? AND status = 'published' ORDER BY subject`, cls.id),
+  ]);
+  return c.json({ classId: cls.id, className: cls.name, subjects: subjects.map((x) => x.subject).filter(Boolean), students: withAttention(tiles, triage) });
+});
+
+/**
+ * Every student of the school, A to Z, one tile each, in every subject (or one: `?subject=`). The coordinator's Students tab.
+ * Read-only; the lists of students are not logged, a student's record is (when she opens it).
+ */
+api.get('/coordinator/schools/:id/students', async (c) => {
+  const db = c.env.DB;
+  const schoolId = idParam(c.req.param('id'));
+  await requireCoordinator(db, c.get('p'), schoolId);
+  return c.json(await schoolStudents(db, schoolId, { subject: c.req.query('subject') ?? null }));
 });
 
 /** The teachers of the school, a tile each: who they are, what they take, how their sections are doing. */
@@ -897,11 +915,15 @@ api.get('/coordinator/teachers/:staffId/overview', async (c) => {
   const p = c.get('p');
   const { row, teacher } = await teacherSeenByCoordinator(db, p, idParam(c.req.param('staffId')));
   const tz = p.coordinatorOf.find((g) => g.schoolId === row.school_id)!.timezone;
-  const [tiles, triage, notJoined] = await Promise.all([
-    teacherTiles(db, row.school_id, await inviteLinker(db), { tz }), buildTriage(db, teacher), unjoined(db, teachingClassIds(teacher)),
+  const ids = teachingClassIds(teacher);
+  const [tiles, triage, notJoined, roster] = await Promise.all([
+    teacherTiles(db, row.school_id, await inviteLinker(db), { tz }), buildTriage(db, teacher), unjoined(db, ids), classTiles(db, ids, managedFilter(teacher)),
   ]);
   const me = tiles.find((t) => t.userId === row.user_id && t.name === row.display_name);
-  return c.json({ teacher: me ?? null, triage: withUnjoined(triage, notJoined) });
+  // Each section's numbers are counted from the list the teacher has for it, as the coordinator sees that list.
+  const shown = withAttention(roster, triage);
+  const states = Object.fromEntries(ids.map((id) => [id, stateCounts(shown.filter((x) => x.classId === id))]));
+  return c.json({ teacher: me ?? null, triage: withUnjoined(triage, notJoined), states });
 });
 
 api.post('/coordinator/schools/:id/classes', async (c) => {

@@ -13,7 +13,7 @@ import { workFiles, type FileOut } from './attachments';
 import { OPEN_STATUSES, isOverdue, statusText, type WorkStatus } from './status';
 import { topicsOf } from './topics';
 import { isCatchUp, moveKey, type MoveRecord } from './transfer';
-import type { StudentRef, Triage } from './triage';
+import { triageOf, type StudentRef, type Triage } from './triage';
 
 /** A condition on `assignments a`, and its parameters. */
 export interface Scope { sql: string; params: unknown[] }
@@ -79,11 +79,19 @@ export async function classTiles(db: D1Database, classIds: number[], scope: Scop
 
 /** Where a student stands for the teacher, in the words of the Today screen. */
 export type TileState = 'notjoined' | 'talk' | 'review' | 'quiet' | 'ontrack' | 'new';
-export interface TileOut extends StudentTile { state: TileState; why: string | null }
+export interface TileOut extends StudentTile {
+  /** The one that names them: not joined, then talk to, then to review, then no reply, then on track. */
+  state: TileState;
+  /** In the "no reply" list of the home screen, whatever else they are. (To review is `toReview > 0`.) */
+  quiet: boolean;
+  why: string | null;
+}
 
 /**
  * The same verdict the Today screen gives: a student the teacher should talk to, one with work to check, one who
- * has not replied, one on track. It comes from the same triage, so the two screens cannot disagree.
+ * has not replied, one on track. It comes from the same triage, so the screens cannot disagree. `state` is the
+ * one word that names a student; a list of "to review" or "no reply" is everyone who is that, so a student can be
+ * in it and be named by something more urgent.
  */
 export function withAttention(tiles: StudentTile[], t: Triage): TileOut[] {
   const talk = new Map(t.needsYou.map((p) => [p.studentId, p]));
@@ -93,19 +101,7 @@ export function withAttention(tiles: StudentTile[], t: Triage): TileOut[] {
   return tiles.map((x) => {
     const p = talk.get(x.studentId);
     const state: TileState = !x.linked ? 'notjoined' : p ? 'talk' : review.has(x.studentId) ? 'review' : quiet.has(x.studentId) ? 'quiet' : fine.has(x.studentId) ? 'ontrack' : 'new';
-    return { ...x, state, why: p ? p.items[0]?.label ?? null : null };
-  });
-}
-
-/**
- * Without a triage (the coordinator looking at a whole section, in every subject): from the numbers alone.
- * Stuck first, then overdue, then work to check.
- */
-export function fromNumbers(tiles: StudentTile[]): TileOut[] {
-  return tiles.map((x) => {
-    const state: TileState = !x.linked ? 'notjoined' : x.stuck ? 'talk' : x.overdue ? 'talk' : x.toReview ? 'review' : x.total ? 'ontrack' : 'new';
-    const why = x.stuck ? `${x.stuck} stuck` : x.overdue ? `${x.overdue} overdue` : null;
-    return { ...x, state, why };
+    return { ...x, state, quiet: x.linked && quiet.has(x.studentId), why: p ? p.items[0]?.label ?? null : null };
   });
 }
 
@@ -129,6 +125,79 @@ export function withUnjoined(t: Triage, extra: StudentRef[]): Triage {
   const have = new Set(t.students.notJoined.map((x) => x.studentId));
   const all = [...t.students.notJoined, ...extra.filter((x) => !have.has(x.studentId))].sort((a, b) => a.name.localeCompare(b.name));
   return { ...t, notJoined: all.map((x) => x.name), students: { ...t.students, notJoined: all } };
+}
+
+// ================================ the whole school ================================
+
+/** "8A" is grade 8, section A. A name that is not a number and a letter is its own grade, with no section. */
+export function splitSectionName(name: string): { grade: string; section: string } {
+  const m = /^\s*(\d+)\s*[-–]?\s*(.*?)\s*$/.exec(name);
+  return m ? { grade: m[1], section: m[2] } : { grade: name.trim(), section: '' };
+}
+
+export interface SchoolStudent extends TileOut {
+  grade: string;
+  section: string;
+  /** The last time they themselves did something in the app (opened a task, got stuck, handed in), within the last 30 days. */
+  lastActiveIso: string | null;
+}
+
+export interface SchoolStudents {
+  sections: { classId: number; name: string; grade: string; section: string; students: number }[];
+  /** The subjects that have tasks, for the "one subject" filter. */
+  subjects: string[];
+  /** Everyone in the school's sections, A to Z. */
+  students: SchoolStudent[];
+}
+
+/** How far back "last active" looks. */
+const LAST_ACTIVE_DAYS = 30;
+
+/**
+ * Every student in the school, one tile each, with where they stand by the same rules as a teacher's home screen,
+ * but over every subject (or one: `subject`). It is what the coordinator reads in her Students tab, and the numbers on her class cards
+ * are counted from it, so a number and the list behind it come from the same people. Four queries.
+ */
+export async function schoolStudents(db: D1Database, schoolId: number, opts: { subject?: string | null; now?: Date } = {}): Promise<SchoolStudents> {
+  const now = opts.now ?? new Date();
+  const scope = schoolScope(schoolId, opts.subject);
+  const classes = await many<{ id: number; name: string }>(db, 'SELECT id, name FROM classes WHERE school_id = ? ORDER BY name', schoolId);
+  const since = nowIso(new Date(now.getTime() - LAST_ACTIVE_DAYS * 86400_000));
+  const byStudent = [...BY_STUDENT];
+  const [tiles, triage, last, subjects] = await Promise.all([
+    classTiles(db, classes.map((c) => c.id), scope, now),
+    triageOf(db, scope, now),
+    many<{ studentId: number; at: string }>(
+      db,
+      `SELECT student_id AS studentId, MAX(created_at) AS at FROM events
+        WHERE school_id = ? AND created_at > ? AND student_id IS NOT NULL AND type IN (${marks(byStudent.length)}) GROUP BY student_id`,
+      schoolId, since, ...byStudent),
+    many<{ subject: string | null }>(db, `SELECT DISTINCT subject FROM assignments WHERE school_id = ? AND status = 'published' AND subject IS NOT NULL AND subject <> '' ORDER BY subject`, schoolId),
+  ]);
+  const lastAt = new Map(last.map((r) => [r.studentId, r.at]));
+  const split = new Map(classes.map((c) => [c.id, splitSectionName(c.name)]));
+  const students = withAttention(tiles, triage)
+    .map((x): SchoolStudent => ({ ...x, ...(split.get(x.classId) ?? { grade: x.className, section: '' }), lastActiveIso: lastAt.get(x.studentId) ?? null }))
+    .sort((a, b) => a.name.localeCompare(b.name) || a.className.localeCompare(b.className));
+  return {
+    sections: classes.map((c) => ({ classId: c.id, name: c.name, ...split.get(c.id)!, students: tiles.filter((t) => t.classId === c.id).length })),
+    subjects: subjects.map((x) => x.subject!),
+    students,
+  };
+}
+
+/** How many students are what, in one section: the numbers on a class card. Each is the length of the list it opens. */
+export interface StateCounts { students: number; joined: number; talk: number; review: number; quiet: number; ontrack: number; notjoined: number }
+export function stateCounts(students: TileOut[]): StateCounts {
+  return {
+    students: students.length,
+    joined: students.filter((x) => x.linked).length,
+    talk: students.filter((x) => x.state === 'talk').length,
+    review: students.filter((x) => x.toReview > 0).length,
+    quiet: students.filter((x) => x.quiet).length,
+    ontrack: students.filter((x) => x.state === 'ontrack').length,
+    notjoined: students.filter((x) => x.state === 'notjoined').length,
+  };
 }
 
 // ================================ one student ================================
@@ -173,12 +242,27 @@ export interface Summary {
 
 export interface Stay { className: string; from: string; to: string | null; current: boolean }
 
+export interface SubjectLine {
+  /** An empty name is work with no subject. */
+  subject: string;
+  /** Who teaches it to their section now; null when nobody does. */
+  teacher: string | null;
+  total: number;
+  done: number;
+  toReview: number;
+  working: number;
+  stuck: number;
+  overdue: number;
+}
+
 export interface RecordOut {
   person: Person;
   stays: Stay[];
   summary: Summary;
   /** The subjects that have tasks in view, so the coordinator can narrow to one. */
   subjects: string[];
+  /** The coordinator's: each subject the student has, with who teaches it and their numbers in it (every subject, whatever one the record is narrowed to). */
+  bySubject: SubjectLine[];
   /** The latest move: what was given and what was left out as already done. */
   move: { back: boolean; from: string; to: string; at: string; given: { title: string; subject: string | null }[]; skipped: { title: string; subject: string | null; because: string }[] } | null;
 }
@@ -192,7 +276,7 @@ export async function studentRecord(
   const now = opts.now ?? new Date();
   const sub = bySubject(opts.subject);
 
-  const [kid, stays, summary, subjects, rawTransfer, rawMove] = await Promise.all([
+  const [kid, stays, summary, subjects, rawTransfer, rawMove, perSubject] = await Promise.all([
     one<{ id: number; name: string; user_id: number | null; linked_at: string | null; created_at: string; class_id: number | null; class_name: string | null; enrolled_at: string | null }>(
       db,
       `SELECT s.id, s.name, s.user_id, s.linked_at, s.created_at, e.class_id, c.name AS class_name, e.started_at AS enrolled_at
@@ -219,6 +303,19 @@ export async function studentRecord(
       studentId, ...view.scope.params),
     view.by === 'coordinator' ? getSetting(db, `transferred:${studentId}`) : Promise.resolve(null),
     getSetting(db, moveKey(studentId)),
+    view.by === 'coordinator'
+      ? many<Record<string, unknown>>(
+        db,
+        `SELECT lower(COALESCE(a.subject, '')) AS k, MIN(COALESCE(a.subject, '')) AS subject, COUNT(*) AS total,
+                SUM(w.status = 'completed') AS done, SUM(w.status = 'submitted') AS toReview,
+                SUM(w.status IN ('acknowledged','in_progress','needs_revision')) AS working, SUM(w.status = 'blocked') AS stuck,
+                SUM(w.status IN (${OPEN}) AND a.due_at < ? AND (en.started_at IS NULL OR a.due_at > en.started_at)) AS overdue
+           FROM work w JOIN assignments a ON a.id = w.assignment_id AND a.status = 'published'
+           LEFT JOIN enrolments en ON en.student_id = w.student_id AND en.class_id = a.class_id AND en.active = 1
+          WHERE w.student_id = ? AND w.status NOT IN ('cancelled','excused') AND ${view.scope.sql}
+          GROUP BY lower(COALESCE(a.subject, ''))`,
+        nowIso(now), studentId, ...view.scope.params)
+      : Promise.resolve([] as Record<string, unknown>[]),
   ]);
   if (!kid) return null;
 
@@ -238,6 +335,22 @@ export async function studentRecord(
     ? { back: !!rec.back, from: rec.from, to: rec.to, at: formatWhen(rec.at, view.tz), given: rec.caughtUp.map((g) => ({ title: g.title, subject: g.subject })), skipped: rec.skipped }
     : null;
 
+  // Every subject the section has a teacher for, and every subject the student has work in (a subject can have either without the other).
+  const lines = new Map<string, SubjectLine>();
+  for (const t of teachers) {
+    if (!t.subject) continue;
+    const k = t.subject.trim().toLowerCase();
+    const line = lines.get(k) ?? { subject: t.subject, teacher: null, total: 0, done: 0, toReview: 0, working: 0, stuck: 0, overdue: 0 };
+    line.teacher = line.teacher ? `${line.teacher} and ${t.display_name}` : t.display_name;
+    lines.set(k, line);
+  }
+  for (const r of perSubject) {
+    const k = String(r.k);
+    const line = lines.get(k) ?? { subject: String(r.subject), teacher: null, total: 0, done: 0, toReview: 0, working: 0, stuck: 0, overdue: 0 };
+    Object.assign(line, { total: num(r.total), done: num(r.done), toReview: num(r.toReview), working: num(r.working), stuck: num(r.stuck), overdue: num(r.overdue) });
+    lines.set(k, line);
+  }
+
   const s = summary ?? {};
   return {
     person: {
@@ -254,6 +367,7 @@ export async function studentRecord(
       notStarted: num(s.notStarted), overdue: num(s.overdue), catchUp: num(s.catchUp), late: num(s.late),
     },
     subjects: [...new Set(subjects.map((x) => x.subject ?? ''))],
+    bySubject: view.by === 'coordinator' ? [...lines.values()].sort((a, b) => (a.subject || '~').localeCompare(b.subject || '~')) : [],
     move,
   };
 }

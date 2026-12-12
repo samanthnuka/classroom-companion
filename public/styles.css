@@ -366,3 +366,20 @@ button.chip.pick { border: 0; cursor: pointer; font: inherit; font-size: 12px; f
 /* an optional date box on a form: the label above, the box below */
 .daybox { margin-top: 10px; }
 .daybox input[type="date"] { width: 100%; max-width: 220px; }
+
+/* ------------------------------------------------ the coordinator's Students tab --- */
+.filters-card { margin-top: 14px; }
+.filters-card .toolbar { margin: 0 0 2px; }
+.pickrow { display: flex; align-items: center; gap: 10px; margin-top: 10px; min-width: 0; }
+.pick-label { flex: none; width: 58px; font-size: 11px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.pickrow .filters { margin: 0; flex: 1; min-width: 0; }
+.letter { grid-column: 1 / -1; padding: 8px 2px 0; font-size: 13px; font-weight: 800; letter-spacing: .06em; color: var(--muted); }
+.letter:first-child { padding-top: 0; }
+.states { margin-top: 12px; }
+button.chip.pick.c-red, button.chip.pick.c-amber, button.chip.pick.c-green, button.chip.pick.c-blue, button.chip.pick.c-grey { color: var(--c); }
+.subject-row { --h: 220; display: flex; align-items: flex-start; gap: 12px; width: 100%; margin-top: 8px; padding: 10px; text-align: left; border: 1.5px solid var(--line); border-radius: 14px; background: var(--surface); color: inherit; cursor: pointer; }
+.subject-row.on { border-color: var(--brand); background: var(--brand-soft); }
+.subject-row .badge { width: 40px; height: 40px; flex: none; border-radius: 12px; display: grid; place-items: center; font-size: 20px; background: hsl(var(--h) 85% 92%); }
+[data-theme="dark"] .subject-row .badge { background: hsl(var(--h) 38% 25%); }
+.subject-row .who { font-weight: 800; }
+.subject-row .bar { margin: 8px 0 4px; }

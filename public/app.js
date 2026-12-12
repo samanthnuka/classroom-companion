@@ -254,7 +254,7 @@ function hats(me) {
 const TABS = {
   teacher: [['today', 'Today', '🏠'], ['alerts', 'Alerts', '🔔'], ['tasks', 'Tasks', '📋'], ['students', 'Students', '👥'], ['activity', 'Activity', '🕑']],
   student: [['subjects', 'Subjects', '📚'], ['todo', 'My work', '✏️'], ['done', 'Done', '✅'], ['alerts', 'Alerts', '🔔']],
-  coordinator: [['classes', 'Classes', '🏫'], ['teachers', 'Teachers', '🧑‍🏫'], ['alerts', 'Alerts', '🔔'], ['people', 'People', '🔑'], ['health', 'Health', '💚']],
+  coordinator: [['classes', 'Classes', '🏫'], ['teachers', 'Teachers', '🧑‍🏫'], ['students', 'Students', '🧑‍🎓'], ['alerts', 'Alerts', '🔔'], ['people', 'People', '🔑'], ['health', 'Health', '💚']],
 };
 const role = () => state.hat.split(':')[0];
 const hatId = () => Number(state.hat.split(':')[1]);
@@ -931,16 +931,40 @@ const STANDING = {
   notjoined: ['Not joined', 'grey'], new: ['No tasks yet', 'grey'],
 };
 
-function studentTile(x, onOpen) {
+/**
+ * Which tiles each filter keeps. A tile is named by one word (`state`), but "to review" and "no reply" are everyone who is that,
+ * whatever more urgent thing names them, because those are the lists the home screen opens. A filter's count is the length of its list.
+ */
+const IS = {
+  talk: (t) => t.state === 'talk',
+  review: (t) => t.toReview > 0,
+  quiet: (t) => Boolean(t.quiet),
+  ontrack: (t) => t.state === 'ontrack',
+  notjoined: (t) => t.state === 'notjoined',
+};
+const FILTERS = [['all', 'All'], ['talk', 'Talk to'], ['review', 'To review'], ['quiet', 'No reply'], ['ontrack', 'On track'], ['notjoined', 'Not joined']];
+
+/** What a section's students are, as buttons: each says how many, and opens exactly those students. */
+const STATE_CHIPS = [['talk', 'to talk to', 'red'], ['review', 'to review', 'amber'], ['quiet', 'no reply', 'blue'], ['ontrack', 'on track', 'green'], ['notjoined', 'not joined', 'grey']];
+const stateChips = (counts, onPick) => h('div', { class: 'quick states' }, STATE_CHIPS.filter(([key]) => counts[key]).map(([key, label, colour]) =>
+  h('button', { type: 'button', class: `chip c-${colour} pick`, onclick: () => onPick(key) }, `${counts[key]} ${label}`)));
+
+function studentTile(x, onOpen, { showSection = false } = {}) {
   const [label, colour] = STANDING[x.state] ?? STANDING.new;
   const notStarted = Math.max(0, x.total - x.done - x.toReview - x.working - x.stuck);
+  const progress = x.total ? `${x.done} of ${x.total} done${x.toReview && x.state === 'review' ? ` · ${x.toReview} to review` : ''}` : x.state === 'new' ? null : 'No tasks yet';
   return h('button', { type: 'button', class: 'stile', style: `--c:var(--${colour})`, onclick: () => onOpen(x) },
     h('div', { class: 'srow' }, avatar(x.name), h('div', { class: 'grow' },
       h('div', { class: 'sname' }, x.name),
-      h('div', { class: 'muted small' }, x.total ? `${x.done} of ${x.total} done${x.toReview ? ` · ${x.toReview} to review` : ''}` : x.state === 'new' ? null : 'No tasks yet'))),
-    h('div', { class: 'quick' }, chip(label, colour), x.catchUp ? chip(`${x.catchUp} to catch up`, 'blue') : null),
+      h('div', { class: 'muted small' }, [showSection ? `Class ${x.className}` : null, progress].filter(Boolean).join(' · ') || ' '))),
+    h('div', { class: 'quick' },
+      chip(label, colour),
+      x.toReview && x.state !== 'review' ? chip(`${x.toReview} to review`, 'amber') : null,
+      x.quiet && x.state !== 'quiet' ? chip('No reply', 'blue') : null,
+      x.catchUp ? chip(`${x.catchUp} to catch up`, 'blue') : null),
     x.why ? h('div', { class: 'muted small clamp' }, x.why) : null,
-    x.total ? bar([[x.done, 'green', 'done'], [x.toReview, 'amber', 'to review'], [x.working, 'blue', 'working'], [x.stuck, 'red', 'stuck'], [notStarted, 'grey', 'not started']], x.total) : null);
+    x.total ? bar([[x.done, 'green', 'done'], [x.toReview, 'amber', 'to review'], [x.working, 'blue', 'working'], [x.stuck, 'red', 'stuck'], [notStarted, 'grey', 'not started']], x.total) : null,
+    showSection && x.linked ? h('div', { class: 'muted small' }, x.lastActiveIso ? `Active ${ago(x.lastActiveIso)}` : 'Not active lately') : null);
 }
 
 /** Tiles with a search box and filter chips. They redraw in place; nothing is fetched again. */
@@ -948,10 +972,9 @@ function studentGrid(tiles, ui, onOpen, { empty = 'No students here yet.' } = {}
   const box = h('div', { class: 'sgrid' });
   const filters = h('div', { class: 'seg filters' });
   const search = h('input', { type: 'search', placeholder: 'Find a student', value: ui.q, autocomplete: 'off', 'aria-label': 'Find a student' });
-  const FILTERS = [['all', 'All'], ['talk', 'Talk to'], ['review', 'To review'], ['quiet', 'No reply'], ['ontrack', 'On track'], ['notjoined', 'Not joined']];
-  const count = (key) => (key === 'all' ? tiles.length : tiles.filter((t) => t.state === key).length);
+  const count = (key) => (key === 'all' ? tiles.length : tiles.filter(IS[key]).length);
   const draw = () => {
-    const rows = tiles.filter((t) => (ui.filter === 'all' || t.state === ui.filter) && (!ui.q || t.name.toLowerCase().includes(ui.q.toLowerCase())));
+    const rows = tiles.filter((t) => (ui.filter === 'all' || IS[ui.filter](t)) && (!ui.q || t.name.toLowerCase().includes(ui.q.toLowerCase())));
     box.replaceChildren(...(rows.length ? rows.map((t) => studentTile(t, onOpen)) : [h('div', { class: 'card', style: 'grid-column:1/-1' }, emptyState('🔍', tiles.length ? 'No one matches.' : empty))]));
     filters.replaceChildren(...FILTERS.filter(([key]) => key === 'all' || count(key) || ui.filter === key).map(([key, label]) =>
       h('button', { type: 'button', class: ui.filter === key ? 'on' : '', onclick: () => { ui.filter = key; draw(); } }, `${label} ${count(key)}`)));
@@ -1108,6 +1131,7 @@ DETAIL.student = async ({ studentId, subject: preset }) => {
 
   const head = h('div');
   const body = h('div');
+  const side = h('div', { class: 'stack' });
   const switchSubject = async (value) => {
     ui.subject = value;
     ui.events = null;
@@ -1116,6 +1140,7 @@ DETAIL.student = async ({ studentId, subject: preset }) => {
       if (ui.view === 'history') await loadEvents();
     } catch (err) { toast(err.message); }
     drawHead();
+    drawSide();
     drawBody();
   };
 
@@ -1149,7 +1174,7 @@ DETAIL.student = async ({ studentId, subject: preset }) => {
       kv('In the section since', p.enrolledAt),
       kv('On the bot', p.linked ? `Joined ${p.linkedAt ?? ''}`.trim() : 'Not joined yet'),
       kv('Added to the school', p.addedAt),
-      p.teachers.length ? kv('Teachers', h('div', null, p.teachers.map((t) => h('div', null, [t.subject, t.name].filter(Boolean).join(' · '))))) : null,
+      p.teachers.length && !(coordinator && ui.rec.bySubject?.length) ? kv('Teachers', h('div', null, p.teachers.map((t) => h('div', null, [t.subject, t.name].filter(Boolean).join(' · '))))) : null,
       p.transfer ? kv('Transferred', [shortDay(p.transfer.on), p.transfer.note].filter(Boolean).join(' · ')) : null,
       p.invite ? [kv('Invite code', h('span', { class: 'pre' }, p.invite.code)), h('div', { class: 'actions' }, button('Copy invite link', () => copy(p.invite.link), 'ghost sm'))] : null,
       stays.length > 1 ? kv('Sections so far', h('div', null, stays.map((x) => h('div', null, `${x.className}: ${x.from} → ${x.to ?? 'now'}`)))) : null,
@@ -1158,6 +1183,29 @@ DETAIL.student = async ({ studentId, subject: preset }) => {
         move.given.length ? [h('div', { class: 'muted', style: 'margin-top:6px' }, 'Put on their list to catch up:'), h('div', { class: 'quick' }, move.given.map((g) => chip(g.title, 'blue')))] : null,
         move.skipped.length ? [h('div', { class: 'muted', style: 'margin-top:6px' }, 'Left out, looks like work they already did:'), h('div', { class: 'quick' }, move.skipped.map((g) => chip(g.title, 'grey')))] : null) : null);
   };
+
+  /** The coordinator's: each subject the student is in, who teaches it, and how they are doing in it. Tap one to read only that subject. */
+  const subjectsCard = () => {
+    const lines = ui.rec.bySubject ?? [];
+    if (!coordinator || !lines.length) return null;
+    return h('div', { class: 'card' },
+      h('h3', null, 'Subjects and teachers'),
+      lines.map((l) => {
+        const look = subjectLook(l.subject);
+        const notStarted = Math.max(0, l.total - l.done - l.toReview - l.working - l.stuck);
+        const on = ui.subject === l.subject;
+        return h('button', { type: 'button', class: `subject-row ${on ? 'on' : ''}`, 'aria-pressed': String(on), style: `--h:${look.hue}`, onclick: () => switchSubject(on ? null : l.subject) },
+          h('span', { class: 'badge', 'aria-hidden': 'true' }, look.emoji),
+          h('div', { class: 'grow' },
+            h('div', { class: 'row' }, h('span', { class: 'who' }, l.subject || 'Other work'), l.teacher ? h('span', { class: 'muted small' }, l.teacher) : chip('No teacher right now', 'amber')),
+            l.total
+              ? [bar([[l.done, 'green', 'done'], [l.toReview, 'amber', 'to review'], [l.working, 'blue', 'working'], [l.stuck, 'red', 'stuck'], [notStarted, 'grey', 'not started']], l.total),
+                h('div', { class: 'muted small' }, [`${l.done} of ${l.total} done`, l.toReview ? `${l.toReview} to review` : null, l.stuck ? `${l.stuck} stuck` : null, l.overdue ? `${l.overdue} overdue` : null].filter(Boolean).join(' · '))]
+              : h('div', { class: 'muted small' }, 'No tasks yet')));
+      }),
+      h('p', { class: 'muted small' }, ui.subject != null ? 'Showing one subject. Tap it again to see them all.' : 'Tap a subject to read only its tasks and history.'));
+  };
+  const drawSide = () => side.replaceChildren(...[subjectsCard(), about()].filter(Boolean));
 
   const taskNodes = () => {
     const rows = ui.tasks.filter((t) => ui.filter === 'all' || (ui.filter === 'open' ? ACTIVE.includes(t.status) : t.status === ui.filter));
@@ -1193,19 +1241,20 @@ DETAIL.student = async ({ studentId, subject: preset }) => {
   };
 
   drawHead();
+  drawSide();
   drawBody();
   return [
     backLink(),
     head,
-    h('div', { class: 'record-grid' }, about(), body),
+    h('div', { class: 'record-grid' }, side, body),
     coordinator ? h('p', { class: 'muted small note-line' }, 'Read-only. Each time a record is opened, it is logged.') : null,
   ];
 };
 
 // ---- a section's students, for the coordinator ----
 /** One section as tiles: in every subject (or one), or, through a teacher, exactly as that teacher sees it. */
-DETAIL.section = async ({ classId, className, as, teacherName }) => {
-  const ui = { mode: as ? 'teacher' : 'all', subject: null, filter: 'all', q: '' };
+DETAIL.section = async ({ classId, className, as, teacherName, filter }) => {
+  const ui = { mode: as ? 'teacher' : 'all', subject: null, filter: filter ?? 'all', q: '' };
   const load = async () => {
     if (ui.mode === 'teacher') {
       const r = await api(`/teacher/students?class=${classId}&as=${as}`);
@@ -1474,23 +1523,24 @@ VIEWS['coordinator.classes'] = async (ctx) => {
   const students = data.classes.reduce((n, c) => n + c.students, 0);
   const joined = data.classes.reduce((n, c) => n + c.linked, 0);
   const behind = data.classes.filter((c) => c.fallingBehind);
-  const stuck = data.classes.reduce((n, c) => n + c.stuck, 0);
+  const talkTo = data.classes.reduce((n, c) => n + c.states.talk, 0);
   return [
     h('section', { class: 'hero' },
       h('h2', null, `${greeting()} 👋`),
       h('p', null, !data.classes.length ? 'No classes yet. Create the first one below.'
         : behind.length ? `${plural(behind.length, 'class', 'classes')} falling behind: ${behind.map((c) => c.name).join(', ')}.` : 'Every class is keeping up.'),
-      h('div', { class: 'chips' }, chip(data.school.name), chip(`${joined} of ${students} students joined`), stuck ? chip(`${stuck} stuck right now`) : null)),
+      h('div', { class: 'chips' }, chip(data.school.name), chip(`${joined} of ${students} students joined`), talkTo ? chip(`${plural(talkTo, 'student')} to talk to`) : null)),
     alertBar(alerts, goCoordinator),
     h('div', { class: 'cards', style: 'margin-top:14px' }, data.classes.map((c) => h('div', { class: 'card' },
-      h('div', { class: 'row' }, h('h3', null, `Class ${c.name}`), c.fallingBehind ? chip('Falling behind', 'red') : c.stuck ? chip(`${c.stuck} stuck`, 'amber') : chip('On track', 'green')),
+      h('div', { class: 'row' }, h('h3', null, `Class ${c.name}`), c.fallingBehind ? chip('Falling behind', 'red') : c.states.talk ? chip(`${c.states.talk} to talk to`, 'amber') : chip('On track', 'green')),
       c.teachers || !c.invited ? h('div', { class: 'muted', style: 'margin-top:4px' }, c.teachers ?? 'No teacher yet') : null,
       c.invited ? h('div', { class: 'muted' }, `Invited, not joined: ${c.invited}`) : null,
       c.students ? h('div', { style: 'margin-top:12px' }, bar([[c.linked, 'green', 'joined'], [c.students - c.linked, 'grey', 'not joined']], c.students)) : null,
-      miniStats([[`${c.linked}/${c.students}`, 'joined'], [c.openTasks, 'open tasks'], [c.completionRate == null ? '—' : `${c.completionRate}%`, 'handed in*'],
-        [c.overdue, 'overdue'], [c.stuck, 'stuck'], [c.silent, 'no reply']]),
+      miniStats([[`${c.linked}/${c.students}`, 'joined'], [c.openTasks, 'open tasks'], [c.completionRate == null ? '—' : `${c.completionRate}%`, 'handed in*']]),
+      // Each number is counted from the very list it opens (her Students tab).
+      stateChips(c.states, (filter) => goStudents({ section: c.classId, filter })),
       h('div', { class: 'actions' },
-        button('Student records', () => open({ type: 'section', classId: c.classId, className: c.name })),
+        button('Students', () => goStudents({ section: c.classId })),
         button('Manage class', () => open({ type: 'class', schoolId: hatId(), classId: c.classId, name: c.name, classes: data.classes }), 'ghost'))))),
     data.classes.length ? h('p', { class: 'muted small', style: 'margin-top:10px' }, '* Share of work that fell due in the last 7 days and was handed in. “—” means nothing fell due.') : null,
     h('div', { class: 'card', style: 'margin-top:14px' }, h('h3', null, 'New class'), h('label', null, 'Name'), name, h('div', { class: 'actions' }, button('Create class', async () => {
@@ -1563,13 +1613,84 @@ VIEWS['coordinator.teachers'] = async () => {
   ];
 };
 
+// ---------------------------------------------------------------- every student, for the coordinator ---
+// All of the school's students A to Z, each with their section and where they stand, and four ways to narrow the list: a name,
+// the class and section, the subject, and how they are doing. Where they stand is worked out by the rules of a teacher's home
+// screen over every subject, so the chips here, the numbers on a class card and a teacher's own list are the same people.
+// A tap opens the student: their subjects and who teaches them, their tasks, and everything they did. Read-only.
+const everyone = { q: '', grade: null, section: null, subject: null, filter: 'all', sort: 'az', shown: 60 };
+
+/** Her Students tab with a section and a status already chosen (from a class card). */
+const goStudents = (patch = {}) => {
+  Object.assign(everyone, { q: '', grade: null, section: null, subject: null, filter: 'all', sort: 'az', shown: 60 }, patch);
+  state.tab = 'students';
+  home();
+  return show();
+};
+
+/** Most in need first: the order of the home screen. */
+const ATTENTION = { talk: 0, review: 1, quiet: 2, notjoined: 3, new: 4, ontrack: 5 };
+
+VIEWS['coordinator.students'] = async () => {
+  const { sections, subjects, students } = await api(`/coordinator/schools/${hatId()}/students${everyone.subject != null ? `?subject=${encodeURIComponent(everyone.subject)}` : ''}`);
+  const grades = [...new Set(sections.map((x) => x.grade))];
+  if (everyone.grade != null && !grades.includes(everyone.grade)) everyone.grade = null;
+  if (everyone.section != null && !sections.some((x) => x.classId === everyone.section)) everyone.section = null;
+  if (everyone.subject != null && !subjects.includes(everyone.subject)) everyone.subject = null;
+
+  const holder = h('div');
+  const search = h('input', { type: 'search', placeholder: 'Find a student', value: everyone.q, autocomplete: 'off', 'aria-label': 'Find a student' });
+  search.addEventListener('input', () => { everyone.q = search.value.trim(); everyone.shown = 60; draw(); });
+  const pickRow = (label, options, value, pick) => h('div', { class: 'pickrow' },
+    h('span', { class: 'pick-label' }, label),
+    h('div', { class: 'seg filters' }, options.map(([key, text]) => h('button', { type: 'button', class: key === value ? 'on' : '', 'aria-pressed': String(key === value), onclick: () => pick(key) }, text))));
+
+  const draw = () => {
+    const scoped = students.filter((x) => (everyone.grade == null || x.grade === everyone.grade) && (everyone.section == null || x.classId === everyone.section));
+    const count = (key) => (key === 'all' ? scoped.length : scoped.filter(IS[key]).length);
+    let rows = scoped.filter((x) => (everyone.filter === 'all' || IS[everyone.filter](x)) && (!everyone.q || x.name.toLowerCase().includes(everyone.q.toLowerCase())));
+    if (everyone.sort === 'attention') rows = [...rows].sort((a, b) => ATTENTION[a.state] - ATTENTION[b.state] || b.stuck - a.stuck || a.name.localeCompare(b.name));
+    const page = rows.slice(0, everyone.shown);
+    const tiles = [];
+    let letter = '';
+    for (const x of page) {
+      const first = x.name.trim()[0]?.toUpperCase() ?? '#';
+      if (everyone.sort === 'az' && first !== letter) { letter = first; tiles.push(h('div', { class: 'letter', 'aria-hidden': 'true' }, first)); }
+      tiles.push(studentTile(x, (t) => openStudent({ studentId: t.studentId, name: t.name, subject: everyone.subject }), { showSection: true }));
+    }
+    const sectionsShown = sections.filter((x) => everyone.grade == null || x.grade === everyone.grade);
+    const joined = scoped.filter((x) => x.linked).length;
+    const parts = [
+      h('section', { class: 'hero' },
+        h('h2', null, '🧑‍🎓 Students'),
+        h('p', null, students.length ? 'Everyone in the school, A to Z. Tap a student for their subjects, tasks and everything they did.' : 'No students yet. Add them under People.'),
+        h('div', { class: 'chips' }, chip(plural(scoped.length, 'student')), chip(`${joined} joined`), everyone.subject != null ? chip(everyone.subject) : chip('Every subject'))),
+      students.length ? h('div', { class: 'card filters-card' },
+        h('div', { class: 'toolbar' }, search),
+        grades.length > 1 ? pickRow('Class', [[null, 'All'], ...grades.map((g) => [g, g])], everyone.grade, (g) => { everyone.grade = g; if (everyone.section != null && !sections.some((x) => x.classId === everyone.section && (g == null || x.grade === g))) everyone.section = null; everyone.shown = 60; draw(); }) : null,
+        sectionsShown.length > 1 ? pickRow('Section', [[null, 'All'], ...sectionsShown.map((x) => [x.classId, x.name])], everyone.section, (id) => { everyone.section = id; everyone.shown = 60; draw(); }) : null,
+        subjects.length ? pickRow('Subject', [[null, 'Every subject'], ...subjects.map((x) => [x, x])], everyone.subject, (v) => { everyone.subject = v; everyone.shown = 60; show(); }) : null,
+        pickRow('Show', FILTERS.filter(([key]) => key === 'all' || count(key) || everyone.filter === key).map(([key, label]) => [key, `${label} ${count(key)}`]), everyone.filter, (key) => { everyone.filter = key; everyone.shown = 60; draw(); }),
+        pickRow('Order', [['az', 'A to Z'], ['attention', 'Needs attention first']], everyone.sort, (key) => { everyone.sort = key; draw(); })) : null,
+      rows.length ? h('div', { class: 'sgrid' }, tiles) : h('div', { class: 'card', style: 'margin-top:12px' }, emptyState('🔍', students.length ? 'No one matches.' : 'No students yet.')),
+      rows.length > page.length ? h('div', { class: 'actions center' }, button(`Show ${Math.min(60, rows.length - page.length)} more`, () => { everyone.shown += 60; draw(); }, 'ghost')) : null,
+      rows.length ? h('p', { class: 'muted small note-line' }, `${plural(rows.length, 'student')} shown. Read-only. Each time a record is opened, it is logged.`) : null,
+    ];
+    holder.replaceChildren(...parts.filter(Boolean));
+  };
+  draw();
+  return holder;
+};
+
 DETAIL.teacher = async ({ tile: first }) => {
   let t = first;
   let triage = null;
+  let states = {};
   if (first.state === 'active' && first.staffId) {
     const r = await api(`/coordinator/teachers/${first.staffId}/overview`);
     if (r.teacher) t = r.teacher;
     triage = r.triage;
+    states = r.states ?? {};
   }
   const as = triage ? t.staffId : null;
   // Opened on this teacher's subject when they have just one; she can widen it to every subject on the record.
@@ -1578,9 +1699,9 @@ DETAIL.teacher = async ({ tile: first }) => {
   const sectionCard = (c) => h('div', { class: 'card' },
     h('div', { class: 'row' }, h('h3', null, `Class ${c.className}`), c.covering ? chip('Covering', 'amber') : c.subject ? chip(c.subject, 'blue') : null),
     c.covering ? h('div', { class: 'muted small' }, `${c.subject}${c.coveringFor ? `, standing in for ${c.coveringFor}` : ''}${c.until ? ` · until ${calDay(c.until)}` : ''}`) : null,
-    miniStats(triage
-      ? [[`${c.joined}/${c.students}`, 'joined'], [c.openTasks, 'open tasks'], [c.toReview, 'to review'], [c.stuck, 'stuck'], [c.overdue, 'overdue']]
-      : [[`${c.joined}/${c.students}`, 'joined']]),
+    miniStats(triage ? [[`${c.joined}/${c.students}`, 'joined'], [c.openTasks, 'open tasks']] : [[`${c.joined}/${c.students}`, 'joined']]),
+    // Counted from the list each one opens, as this teacher has it.
+    states[c.classId] ? stateChips(states[c.classId], (filter) => open({ type: 'section', classId: c.classId, className: c.className, as: as ?? undefined, teacherName: t.name, filter })) : null,
     h('div', { class: 'actions' }, button('Students', () => open({ type: 'section', classId: c.classId, className: c.className, as: as ?? undefined, teacherName: t.name }))));
 
   return [

@@ -103,6 +103,27 @@ describe('who the teacher should talk to first', () => {
   });
 });
 
+describe('on track', () => {
+  it('does not count a student whose handed-in work is waiting for a check, so the tile and its list agree', async () => {
+    // The case seen on the live app: one done, two handed in. The tile said "1 on track" and its list was empty.
+    const { w, set, read } = await classroom();
+    expect((await read()).onTrack).toBe(31);
+
+    await set('Aarav Sharma', 'tonight', { status: 'submitted', submitted_at: ago(2) });
+    await set('Aarav Sharma', 'yesterday', { status: 'submitted', submitted_at: ago(1) });
+
+    const t = await read();
+    expect(t.toReview.map((r: any) => r.name)).toEqual(['Aarav Sharma', 'Aarav Sharma']);
+    expect(t.onTrack).toBe(30);
+    expect(t.students.onTrack).toHaveLength(30);
+    expect(t.students.onTrack.map((s: any) => s.name)).not.toContain('Aarav Sharma');
+
+    // The students screen names him by the work to check, and lists him under "to review" with both pieces counted.
+    const tile = (await w.api('anita', '/teacher/students')).body.classes[0].students.find((s: any) => s.name === 'Aarav Sharma');
+    expect(tile).toMatchObject({ state: 'review', toReview: 2, done: 1 });
+  });
+});
+
 describe('which classes the coordinator sees as falling behind', () => {
   it('flags a class only when under 60% of the work that came due this week is handed in', async () => {
     const { w, run } = await classroom();
