@@ -101,7 +101,7 @@ export async function redeemInvite(db: D1Database, code: string, userId: number)
     await backfillStudent(db, invite.student_id!);
   } else {
     // A teacher of this subject joining the section ends any cover for it, before they take their place.
-    if (invite.kind === 'teacher' && invite.class_id) await endCovers(db, invite.class_id, invite.subject);
+    if (invite.kind === 'teacher' && invite.class_id) await endCovers(db, invite.class_id, invite.subject, { how: 'joined', name: invite.display_name });
     await run(
       db,
       `INSERT OR IGNORE INTO staff (school_id, user_id, role, class_id, subject, display_name, created_at) VALUES (?,?,?,?,?,?,?)`,

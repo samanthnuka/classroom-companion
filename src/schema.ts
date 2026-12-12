@@ -241,14 +241,40 @@ export const ATTACHMENTS = [
   `CREATE UNIQUE INDEX IF NOT EXISTS attachments_once ON attachments (upload_id, COALESCE(assignment_id, 0), COALESCE(work_id, 0), COALESCE(ref, ''))`,
 ];
 
+/**
+ * A cover the coordinator has asked for and the teacher has not answered yet. Nothing is granted
+ * until the teacher accepts. One question stands per section and subject; asking again replaces it.
+ * Also created on first use (`ensureCoverRequests`), so a deploy does not need "Reconnect" first.
+ */
+export const COVER_REQUESTS = [
+  `CREATE TABLE IF NOT EXISTS cover_requests (
+    id INTEGER PRIMARY KEY,
+    school_id INTEGER NOT NULL,
+    class_id INTEGER NOT NULL,
+    subject TEXT NOT NULL,
+    staff_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    teacher_name TEXT NOT NULL,
+    absent_name TEXT,
+    incoming_name TEXT,
+    requested_by INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL,
+    decided_at TEXT
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS cover_requests_one_pending ON cover_requests (class_id, lower(subject)) WHERE status = 'pending'`,
+  `CREATE INDEX IF NOT EXISTS cover_requests_teacher ON cover_requests (user_id, status)`,
+  `CREATE INDEX IF NOT EXISTS cover_requests_school ON cover_requests (school_id, status, decided_at)`,
+];
+
 export const TABLES = [
-  'attachments', 'events', 'updates_seen', 'chat_state', 'outbox', 'reminders', 'feedback', 'submissions',
+  'cover_requests', 'attachments', 'events', 'updates_seen', 'chat_state', 'outbox', 'reminders', 'feedback', 'submissions',
   'work', 'assignments', 'invites', 'enrolments', 'students', 'staff', 'classes', 'users',
   'schools', 'settings',
 ];
 
 export async function applySchema(db: D1Database) {
-  await db.batch([...SCHEMA, ...ATTACHMENTS].map((sql) => db.prepare(sql)));
+  await db.batch([...SCHEMA, ...ATTACHMENTS, ...COVER_REQUESTS].map((sql) => db.prepare(sql)));
 }
 
 const attachmentsReady = new WeakSet<D1Database>();
@@ -258,6 +284,15 @@ export async function ensureAttachments(db: D1Database) {
   if (attachmentsReady.has(db)) return;
   await db.batch(ATTACHMENTS.map((sql) => db.prepare(sql)));
   attachmentsReady.add(db);
+}
+
+const coverRequestsReady = new WeakSet<D1Database>();
+
+/** The cover requests table, made the first time anything needs it (once per Worker instance). */
+export async function ensureCoverRequests(db: D1Database) {
+  if (coverRequestsReady.has(db)) return;
+  await db.batch(COVER_REQUESTS.map((sql) => db.prepare(sql)));
+  coverRequestsReady.add(db);
 }
 
 /** Demo reset only. */

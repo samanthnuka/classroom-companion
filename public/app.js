@@ -222,7 +222,7 @@ const EVENT_LABEL = {
   invite_declined: 'Invite refused (“not me”)',
   student_inactivated: 'Made inactive', student_activated: 'Made active', student_transferred: 'Transferred (TC)', student_deleted: 'Student deleted',
   teacher_replaced: 'Teacher replaced', teacher_inactivated: 'Teacher made inactive', teacher_activated: 'Teacher made active', teacher_deleted: 'Teacher deleted',
-  cover_approved: 'Cover approved', cover_ended: 'Cover ended', invite_revoked: 'Invite cancelled', work_restored: 'Work back on their list',
+  cover_approved: 'Cover approved', cover_requested: 'Cover requested', cover_accepted: 'Cover accepted', cover_declined: 'Cover declined', cover_withdrawn: 'Cover request taken back', cover_ended: 'Cover ended', invite_revoked: 'Invite cancelled', work_restored: 'Work back on their list',
 };
 function eventDetail(e) {
   if (e.type === 'students_added') return `${e.detail} student${e.detail === '1' ? '' : 's'}`;
@@ -1352,14 +1352,20 @@ function teachersTab(data) {
     sectionTitle('⚠️ Needs a teacher', data.gaps.length),
     h('div', { class: 'cards' }, data.gaps.map((g) => h('div', { class: 'card' },
       h('h3', null, `${g.subject} in ${g.className} has no teacher`),
-      h('div', { class: 'muted' }, `${plural(g.tasks, 'task')} open${g.waiting ? `, ${plural(g.waiting, 'alert')} waiting` : ''}. Alerts from its students wait until you approve a ${g.subject} teacher from another section to cover it, or a new teacher joins.`),
-      g.candidates.length
-        ? h('div', { class: 'actions' }, g.candidates.map((c) => confirmButton(`Approve ${c.name} (${g.subject} ${c.className})`, `Tap again: ${firstName(c.name)} covers ${g.className}`, async () => {
-          await api(`/coordinator/schools/${hatId()}/covers`, { method: 'POST', body: { classId: g.classId, subject: g.subject, teacherId: c.staffId } });
-          toast(`${firstName(c.name)} covers ${g.subject} in ${g.className}`);
-          return show();
-        }, 'good')))
-        : h('p', { class: 'muted small' }, `No other section has a ${g.subject} teacher. Add one below.`)))),
+      h('div', { class: 'muted' }, `${g.away ? `${g.away} is away. ` : ''}${plural(g.tasks, 'task')} open${g.waiting ? `, ${plural(g.waiting, 'alert')} waiting` : ''}. Ask a ${g.subject} teacher from another section to take it over. They have to accept first: until they do, nothing moves and alerts keep waiting.`),
+      g.request
+        ? h('div', { class: 'actions' },
+          chip(`Waiting for ${g.request.teacherName} to accept`, 'amber'),
+          button('Take back', async () => { await api(`/coordinator/covers/requests/${g.request.id}/withdraw`, { method: 'POST' }); toast('Request taken back'); return show(); }, 'ghost sm'))
+        : [
+          g.declined ? h('p', { class: 'muted small' }, `${g.declined.teacherName} said they cannot take it.`) : null,
+          g.candidates.length
+            ? h('div', { class: 'actions' }, g.candidates.map((c) => confirmButton(`Ask ${c.name} (${g.subject} ${c.className})`, `Tap again: ask ${firstName(c.name)} to cover ${g.className}`, async () => {
+              await api(`/coordinator/schools/${hatId()}/covers`, { method: 'POST', body: { classId: g.classId, subject: g.subject, teacherId: c.staffId } });
+              toast(`Asked ${firstName(c.name)}. Nothing moves until they accept.`);
+              return show();
+            }, 'good')))
+            : h('p', { class: 'muted small' }, `No other section has a ${g.subject} teacher. Add one below.`)]))),
   ] : [];
 
   const card = (t) => {
@@ -1525,6 +1531,58 @@ async function chooseOwner(assignmentId) {
   }
 }
 
+// ------------------------------------------------ a request to cover a subject: answered before anything else ---
+let gateOpen = false;
+
+/** The questions waiting for this person, one pop-up at a time. It has no close button: it is answered, or it stays. */
+async function checkCoverRequests() {
+  if (gateOpen || !state.me?.teachers?.length) return;
+  let requests = [];
+  try { ({ requests } = await api('/covers/pending')); } catch { return; }
+  if (!requests.length) return;
+  gateOpen = true;
+  try { await askCover(requests[0], state.me.teachers.length > 1); } finally { gateOpen = false; }
+  return checkCoverRequests();
+}
+
+function askCover(r, severalTeachers) {
+  return new Promise((resolve) => {
+    const until = [r.absent && `${r.absent} is back`, r.incoming && `${r.incoming} joins`].filter(Boolean).join(' or ') || 'a teacher joins';
+    const buttons = h('div', { class: 'actions' });
+    const answer = async (accept) => {
+      for (const b of buttons.querySelectorAll('button')) b.disabled = true;
+      try {
+        const out = await api(`/covers/requests/${r.id}/${accept ? 'accept' : 'decline'}`, { method: 'POST' });
+        if (out.result === 'closed') toast('That request was already answered.');
+        else if (out.result === 'not_needed') toast(`${r.subject} in ${r.className} has a teacher now.`);
+        else toast(accept ? `You now teach ${r.subject} for ${r.className}. Its students have been told.` : 'Told the coordinator. Nothing has changed.');
+        // A new section can change what the app offers this person: reload who they are first.
+        if (accept) state.me = await api('/me');
+        gate.remove();
+        document.querySelector('.app')?.removeAttribute('inert');
+        resolve();
+        await show();
+      } catch (err) {
+        for (const b of buttons.querySelectorAll('button')) b.disabled = false;
+        toast(err.message);
+      }
+    };
+    buttons.append(button('Accept and take over', () => answer(true), 'good'), button("I can't take this", () => answer(false), 'ghost'));
+    const gate = h('div', { class: 'gate', role: 'alertdialog', 'aria-modal': 'true', 'aria-labelledby': 'gate-title', 'aria-describedby': 'gate-text' },
+      h('div', { class: 'gate-card' },
+        h('div', { class: 'gate-icon', 'aria-hidden': 'true' }, '🙋'),
+        h('div', { class: 'gate-tag' }, 'Your answer is needed'),
+        h('h2', { id: 'gate-title' }, `Take over ${r.subject} for ${r.className}?`),
+        h('p', { id: 'gate-text' }, `${r.by ?? 'The coordinator'} has asked ${severalTeachers ? r.teacherName : 'you'} to cover ${r.subject} for ${r.className}${r.absent ? ` while ${r.absent} is away` : ''}, until ${until}.`),
+        h('div', { class: 'gate-chips' }, chip(plural(r.tasks, 'open task'), 'blue'), chip(plural(r.students, 'student'), 'blue'), r.waiting ? chip(`${plural(r.waiting, 'alert')} waiting`, 'amber') : null),
+        h('p', { class: 'muted' }, 'Nothing is yours until you accept. When you do, the tasks, alerts and students of this section appear in your dashboard, and its students are told you are their teacher for now.'),
+        buttons));
+    document.body.append(gate);
+    document.querySelector('.app')?.setAttribute('inert', '');
+    gate.querySelector('button')?.focus();
+  });
+}
+
 async function start() {
   try {
     if (!inTelegram) await signInFromLink();
@@ -1552,8 +1610,9 @@ async function start() {
   else if (role() === 'teacher' && params.get('new')) state.detail = { type: 'form' };
   else if (role() === 'coordinator' && params.get('people')) { state.tab = 'people'; peopleUi.sub = 'teachers'; }
   await show();
+  checkCoverRequests();
   // The number on the tab follows the world: every minute, and when the app comes back to the front.
-  setInterval(() => { if (state.me && !document.hidden) refreshAlertCount(); }, 60_000);
-  document.addEventListener('visibilitychange', () => { if (state.me && !document.hidden) refreshAlertCount(); });
+  setInterval(() => { if (state.me && !document.hidden) { refreshAlertCount(); checkCoverRequests(); } }, 60_000);
+  document.addEventListener('visibilitychange', () => { if (state.me && !document.hidden) { refreshAlertCount(); checkCoverRequests(); } });
 }
 start();

@@ -146,7 +146,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // ------------------------------------------------------------ acting users ---
 const PEOPLE = {
-  Meera: 1001, Anita: 1002, Vikram: 1004, Aarav: 2001, Diya: 2002,
+  Meera: 1001, Anita: 1002, Vikram: 1004, Prakash: 1006, Aarav: 2001, Diya: 2002,
 } as const;
 type Who = keyof typeof PEOPLE;
 for (const [name, id] of Object.entries(PEOPLE)) names.set(id, name);
@@ -325,6 +325,25 @@ async function scenario() {
   check('the photo is handed in as the answer, with no typed words', handed.status === 200 && handed.body.result === 'received');
   const row = (await api('Anita', `/teacher/assignments/${made.body.assignmentId}`)).body.work.find((w: any) => w.name === 'Aarav Sharma');
   check('the teacher sees it, and can open it', row?.submissions?.[0]?.kind === 'photo' && (await fetch(`${APP}/api/submissions/${row.submissions[0].id}/file`, { headers: { authorization: `tma ${initData('Anita')}` } })).status === 200);
+
+  heading('2. A teacher is away: a cover is asked for, and only a yes hands the section over');
+  await join('Prakash', 'Prakash Menon');
+  const staffOf = async (name: string) => (await api('Meera', `/coordinator/schools/${school}/people`)).body.teachers.find((t: any) => t.name === name).grants[0].staffId;
+  check('Anita is made inactive', (await api('Meera', `/coordinator/teachers/${await staffOf('Anita Rao')}/inactivate`, {})).status === 200);
+  const asked = await api('Meera', `/coordinator/schools/${school}/covers`, { classId: cls, subject: 'Maths', teacherId: await staffOf('Prakash Menon') });
+  check('Meera asks Prakash (Maths 8A) to cover Maths 8B', asked.status === 200);
+  const waiting = (await api('Prakash', '/covers/pending')).body.requests;
+  check('he has one request to answer, naming the section and what it holds', waiting.length === 1 && waiting[0].className === '8B' && waiting[0].tasks >= 1);
+  check('the bot asked him too, with buttons', sent.some((m) => m.chat_id === PEOPLE.Prakash && m.text.includes('Can you cover Maths for 8B?') && m.buttons.some((b) => b.text.includes('Accept'))));
+  check('before he accepts, the section is not his', (await api('Prakash', '/teacher/classes')).body.classes.length === 1 && !sent.some((m) => m.chat_id === PEOPLE.Aarav && m.text.includes('a change for Maths')));
+  check('nobody else can answer it', (await api('Anita', `/covers/requests/${waiting[0].id}/accept`, {})).status === 404);
+  const yes = await api('Prakash', `/covers/requests/${waiting[0].id}/accept`, {});
+  check('he accepts', yes.status === 200 && yes.body.result === 'ok');
+  await sleep(500);
+  check('now the section is his', (await api('Prakash', '/teacher/classes')).body.classes.length === 2);
+  check('and its students are told', sent.some((m) => m.chat_id === PEOPLE.Aarav && m.text.includes('Prakash Menon will take Maths')));
+  check('and Meera is told it is done', sent.some((m) => m.chat_id === PEOPLE.Meera && m.text.includes('accepted Maths for 8B')));
+  check('a second answer finds it closed', (await api('Prakash', `/covers/requests/${waiting[0].id}/accept`, {})).body.result === 'closed');
 }
 
 async function main() {

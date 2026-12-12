@@ -1,7 +1,8 @@
 // Button taps. The id inside a button is treated as untrusted: each action re-checks that
 // this person is allowed to act on it.
 
-import { deny, ownsStudent, requireOwnWork, requireTeacherAssignment, requireTeacherWork, teaches } from '../domain/access';
+import { deny, ownsStudent, requireCoverRequestFor, requireOwnWork, requireTeacherAssignment, requireTeacherWork, teaches } from '../domain/access';
+import { acceptCover, declineCover } from '../domain/covers';
 import { getAssignment } from '../domain/assignments';
 import { clearTray } from '../domain/attachments';
 import { acknowledge, getWork, raiseFlag, receivedInClass, reportBlocked, reportProgress } from '../domain/work';
@@ -149,6 +150,19 @@ export async function handleCallback(ctx: Ctx, data: string): Promise<unknown> {
       await requireTeacherWork(ctx.db, ctx.p, id);
       const ok = await receivedInClass(ctx.db, id, me);
       return say(ctx, ok ? '✅ Marked as received in class.' : 'Already closed.');
+    }
+    // A coordinator's request to take over a subject: nothing is the teacher's until they accept, and
+    // either answer is theirs alone (the request has to have been put to this account).
+    case 'cvy':
+    case 'cvn': {
+      const r = await requireCoverRequestFor(ctx.db, ctx.p, id);
+      const className = (await ctx.db.prepare('SELECT name FROM classes WHERE id = ?').bind(r.class_id).first<{ name: string }>())?.name ?? 'that section';
+      const result = action === 'cvy' ? await acceptCover(ctx.db, r) : await declineCover(ctx.db, r);
+      if (result === 'closed') return say(ctx, 'That request has already been answered.');
+      if (result === 'not_needed') return say(ctx, `That is no longer needed: ${r.subject} in ${className} has a teacher now.`);
+      return say(ctx, action === 'cvy'
+        ? `✅ Done. You now teach ${r.subject} for ${className}. Its tasks and alerts are yours, and its students have been told.`
+        : `OK. I've told the coordinator you can't take ${r.subject} for ${className}. Nothing has changed.`);
     }
     case 'rem': return remindRun(ctx, id);
     default:

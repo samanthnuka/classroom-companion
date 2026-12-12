@@ -13,7 +13,7 @@
 import { getSetting, many, marks, nowIso, setSetting } from '../lib/db';
 import { formatWhen } from '../lib/time';
 import { teacherNameSql, type Principal, type StudentProfile } from './access';
-import { findGaps } from './covers';
+import { findGaps, requestsInSchool } from './covers';
 import { classOverview } from './school';
 import { isOpen, isOverdue, OPEN_STATUSES, SHOW_IN_CLASS } from './status';
 import { buildTriage } from './triage';
@@ -324,12 +324,14 @@ export async function teacherAlerts(db: D1Database, p: Principal, now: Date = ne
 
 /** What the school's coordinator should act on: counts and subjects, never what a child wrote. */
 export async function coordinatorAlerts(db: D1Database, schoolId: number, now: Date = new Date()): Promise<AlertList> {
-  const [gaps, classes] = await Promise.all([findGaps(db, schoolId), classOverview(db, schoolId, now)]);
+  const [gaps, classes, asked] = await Promise.all([findGaps(db, schoolId), classOverview(db, schoolId, now), requestsInSchool(db, schoolId)]);
   const items: AlertItem[] = [];
   for (const g of gaps) {
+    // A teacher who has been asked and has not answered yet is the next step; until then nothing moves.
+    const waitingOn = asked.find((r) => r.status === 'pending' && r.classId === g.classId && keyOf(r.subject) === keyOf(g.subject));
     items.push({
       id: `vacancy:${g.classId}:${keyOf(g.subject)}`, kind: 'vacancy', tone: 'red', title: `${g.subject} in ${g.className} has no teacher`,
-      detail: `${g.tasks === 1 ? '1 task' : `${g.tasks} tasks`} open${g.waiting ? `, ${g.waiting === 1 ? '1 alert' : `${g.waiting} alerts`} waiting` : ''}. Approve a cover or add a teacher.`,
+      detail: `${g.tasks === 1 ? '1 task' : `${g.tasks} tasks`} open${g.waiting ? `, ${g.waiting === 1 ? '1 alert' : `${g.waiting} alerts`} waiting` : ''}. ${waitingOn ? `Waiting for ${waitingOn.teacherName} to accept the cover.` : 'Ask a teacher to cover it, or add one.'}`,
       subject: g.subject, className: g.className, at: null, new: false, action: true, link: 'people',
     });
   }

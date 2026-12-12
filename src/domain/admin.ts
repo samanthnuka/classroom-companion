@@ -12,7 +12,8 @@
 import { getSetting, many, marks, nowIso, one, run, settingsWithPrefix } from '../lib/db';
 import { eventStatement, record } from '../lib/log';
 import { backfillStudent } from './assignments';
-import { coverFlagsOf, coverKey, endCovers, findGaps, releaseAlerts } from './covers';
+import { coverFlagsOf, coverKey, endCovers, findGaps, INACTIVE_PREFIX, releaseAlerts, requestsInSchool, type InactiveRecord } from './covers';
+import { noticeStudents } from '../messaging/outbox';
 import { createInvite, inviteStatement, newCode } from './onboarding';
 import type { StaffRow } from './access';
 import { excuseOpenWork } from './work';
@@ -136,8 +137,7 @@ export interface Teacher {
   inactiveKey?: string;
 }
 
-export interface InactiveRecord { schoolId: number; userId: number; name: string; grants: { classId: number; subject: string | null }[]; on: string }
-export const INACTIVE_PREFIX = 'inactive_teacher:';
+export { INACTIVE_PREFIX, type InactiveRecord };
 
 /** Everything this teacher holds today, found from any one of their grants. */
 export async function loadTeacher(db: D1Database, row: StaffRow): Promise<Teacher> {
@@ -216,7 +216,11 @@ export async function addTeacher(
 
 /** What taking a teacher's place in the school's books costs: their grants, covers, invites and chat persona. */
 function removal(db: D1Database, t: Teacher): D1PreparedStatement[] {
+  const when = nowIso();
   return [
+    // A section they were only covering has nobody again, and its students are told.
+    ...t.grants.filter((g) => g.cover && g.subject).map((g) =>
+      noticeStudents(db, t.schoolId, g.classId, 'cover_end', `coverend:${coverKey(g.classId, g.subject!, t.userId)}:${when}`, { className: g.className, subject: g.subject, cover: t.name, how: 'ended' })),
     t.inactiveKey
       ? db.prepare('DELETE FROM settings WHERE key = ?').bind(t.inactiveKey)
       : db.prepare(`DELETE FROM staff WHERE school_id = ? AND user_id = ? AND role = 'teacher' AND display_name = ?`).bind(t.schoolId, t.userId, t.name),
@@ -269,7 +273,7 @@ export async function inactivateTeacher(db: D1Database, t: Teacher, actorUserId:
 export async function activateTeacher(db: D1Database, t: Teacher, actorUserId: number): Promise<number> {
   const now = nowIso();
   // Whoever was standing in for them stops first, so that their own place is free to take.
-  for (const g of t.grants) await endCovers(db, g.classId, g.subject);
+  for (const g of t.grants) await endCovers(db, g.classId, g.subject, { how: 'returned', name: t.name });
   const results = await db.batch([
     ...t.grants.map((g) =>
       db.prepare(
@@ -302,7 +306,7 @@ export async function cancelInvite(db: D1Database, code: string, schoolId: numbe
 
 export async function peopleOverview(db: D1Database, schoolId: number, link: (code: string) => string) {
   const now = nowIso();
-  const [classes, staff, invites, students, inactive, transfers, covers, gaps] = await Promise.all([
+  const [classes, staff, invites, students, inactive, transfers, covers, gaps, asked] = await Promise.all([
     many<{ id: number; name: string; students: number }>(
       db,
       `SELECT c.id, c.name, (SELECT COUNT(*) FROM enrolments e WHERE e.class_id = c.id AND e.active = 1) AS students
@@ -325,6 +329,7 @@ export async function peopleOverview(db: D1Database, schoolId: number, link: (co
     settingsWithPrefix(db, 'transferred:'),
     settingsWithPrefix(db, 'cover:'),
     findGaps(db, schoolId),
+    requestsInSchool(db, schoolId),
   ]);
 
   const coverKeys = new Set(covers.map((f) => f.key));
@@ -339,24 +344,41 @@ export async function peopleOverview(db: D1Database, schoolId: number, link: (co
   const moved = new Map(transfers.map((r) => [Number(r.key.slice('transferred:'.length)), JSON.parse(r.value) as Transfer]));
   const subjectOf = (s: string | null) => (s ?? '').toLowerCase();
 
+  const away = inactive
+    .map((r) => ({ key: r.key.slice(INACTIVE_PREFIX.length), rec: JSON.parse(r.value) as InactiveRecord }))
+    .filter((r) => r.rec.schoolId === schoolId);
+  const awayIn = (classId: number, subject: string) =>
+    away.find((a) => a.rec.grants.some((g) => g.classId === classId && subjectOf(g.subject) === subjectOf(subject)))?.rec.name ?? null;
+
+  // A teacher who is away leaves a gap even when no task is open yet, so the coordinator can line cover up in advance.
+  const known = new Set(gaps.map((g) => `${g.classId}|${subjectOf(g.subject)}`));
+  const idle = away.flatMap((a) => a.rec.grants
+    .filter((g) => g.subject && !known.has(`${g.classId}|${subjectOf(g.subject)}`) && !staff.some((t) => t.class_id === g.classId && subjectOf(t.subject) === subjectOf(g.subject)))
+    .map((g) => ({ classId: g.classId, className: classes.find((c) => c.id === g.classId)?.name ?? '', subject: g.subject!, tasks: 0, waiting: 0 })));
+
   return {
     classes: classes.map((c) => ({ classId: c.id, name: c.name, students: c.students })),
     teachers: [...teachers.values()].map((t) => ({ ...t, covering: t.grants.some((g) => g.cover) })),
-    inactiveTeachers: inactive
-      .map((r) => ({ key: r.key.slice(INACTIVE_PREFIX.length), rec: JSON.parse(r.value) as InactiveRecord }))
-      .filter((r) => r.rec.schoolId === schoolId)
-      .map((r) => ({
-        key: r.key, name: r.rec.name, since: r.rec.on,
-        grants: r.rec.grants.map((g) => ({ classId: g.classId, className: classes.find((c) => c.id === g.classId)?.name ?? '', subject: g.subject })),
-      })),
-    teacherInvites: invites.map((i) => ({ code: i.code, name: i.display_name, subject: i.subject, className: i.class_name, link: link(i.code) })),
-    // Subjects nobody teaches that have something waiting, and who could cover each: same subject, another section.
-    gaps: gaps.map((g) => ({
-      ...g,
-      candidates: [...new Map(staff
-        .filter((t) => subjectOf(t.subject) === subjectOf(g.subject) && t.class_id !== g.classId)
-        .map((t) => [`${t.user_id}|${t.display_name}`, { staffId: t.id, name: t.display_name, className: t.class_name }])).values()],
+    inactiveTeachers: away.map((r) => ({
+      key: r.key, name: r.rec.name, since: r.rec.on,
+      grants: r.rec.grants.map((g) => ({ classId: g.classId, className: classes.find((c) => c.id === g.classId)?.name ?? '', subject: g.subject })),
     })),
+    teacherInvites: invites.map((i) => ({ code: i.code, name: i.display_name, subject: i.subject, className: i.class_name, link: link(i.code) })),
+    // Subjects nobody teaches, who could cover each (same subject, another section), and the question already put to someone.
+    gaps: [...gaps, ...idle].sort((x, y) => x.className.localeCompare(y.className) || x.subject.localeCompare(y.subject)).map((g) => {
+      const here = asked.filter((r) => r.classId === g.classId && subjectOf(r.subject) === subjectOf(g.subject));
+      const waiting = here.filter((r) => r.status === 'pending').pop();
+      const no = here.filter((r) => r.status === 'declined').pop();
+      return {
+        ...g,
+        away: awayIn(g.classId, g.subject),
+        request: waiting ? { id: waiting.id, teacherName: waiting.teacherName, at: waiting.at } : null,
+        declined: !waiting && no ? { teacherName: no.teacherName, at: no.at } : null,
+        candidates: [...new Map(staff
+          .filter((t) => subjectOf(t.subject) === subjectOf(g.subject) && t.class_id !== g.classId)
+          .map((t) => [`${t.user_id}|${t.display_name}`, { staffId: t.id, name: t.display_name, className: t.class_name }])).values()],
+      };
+    }),
     students: students.map((s) => {
       const state: StudentState = s.class_id != null ? 'active' : moved.has(s.id) ? 'transferred' : 'inactive';
       const t = moved.get(s.id);

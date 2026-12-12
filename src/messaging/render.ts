@@ -8,7 +8,8 @@ import type { Button } from '../telegram/api';
 
 export type OutboxKind =
   | 'assignment' | 'change' | 'cancel' | 'reminder' | 'feedback'
-  | 'teacher_alert' | 'teacher_note' | 'digest' | 'vacancy' | 'file';
+  | 'teacher_alert' | 'teacher_note' | 'digest' | 'vacancy' | 'file'
+  | 'cover_request' | 'cover_reply' | 'cover_start' | 'cover_end';
 
 export interface RenderContext {
   kind: OutboxKind;
@@ -29,6 +30,12 @@ export interface RenderContext {
 
 /** `file` means "send this Telegram file with the text as its caption" instead of a message. */
 export interface Rendered { text: string; buttons?: Button[][]; file?: { kind: 'photo' | 'document'; fileId: string } }
+
+/** "until Anita is back or Rahul joins", from whoever is known to be away and whoever is coming. */
+const untilLine = (p: Record<string, any>) =>
+  [p.absent && `${p.absent} is back`, p.incoming && `${p.incoming} joins`].filter(Boolean).join(' or ') || 'a teacher joins';
+
+const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 const attached = (n: number) => `📎 ${n > 1 ? `${n} files are` : 'A file is'} attached below.`;
 
@@ -133,13 +140,48 @@ export function render(c: RenderContext): Rendered | null {
       return { text: String(c.payload.text), buttons: [openApp(c.publicUrl, "Open today's list")] };
 
     // To the coordinator, with no student's name or words in it: a subject has no teacher, so what
-    // its students say is waiting for her to approve a teacher from another section, or to add one.
+    // its students say is waiting for her to ask a teacher from another section (who has to accept), or to add one.
     case 'vacancy': {
       const where = `${c.payload.subject ? `${c.payload.subject} in ` : ''}${c.payload.className ?? 'a class'}`;
       return {
-        text: `⚠️ Nobody teaches ${where} right now. Alerts from its students are waiting.\n\nApprove a ${c.payload.subject ?? 'teacher'} teacher from another section to cover it, or add a new teacher, under People in the app.`,
+        text: `⚠️ Nobody teaches ${where} right now. Alerts from its students are waiting.\n\nAsk a ${c.payload.subject ?? 'teacher'} teacher from another section to cover it (they have to accept first), or add a new teacher, under People in the app.`,
         buttons: c.publicUrl ? [[{ text: 'Open People', webApp: `${c.publicUrl.replace(/\/+$/, '')}/?people=1` }]] : undefined,
       };
+    }
+
+    // To a teacher the coordinator asks to take a subject over. Nothing is theirs until they accept.
+    case 'cover_request': {
+      const p = c.payload;
+      const away = p.absent ? ` while ${p.absent} is away` : '';
+      return {
+        text: `🙋 Can you cover ${p.subject} for ${p.className}?\n\n${p.by ?? 'The coordinator'} asks you${p.cover ? ` (${p.cover})` : ''} to take over ${p.subject} for ${p.className}${away}, until ${untilLine(p)}.\n\nIt means ${count(p.tasks ?? 0, 'open task')} and ${count(p.students ?? 0, 'student')}. Nothing is yours until you accept, and the students are told when you do.`,
+        buttons: [[{ text: '✅ Accept and take over', data: `cvy:${p.requestId}` }, { text: "✋ I can't", data: `cvn:${p.requestId}` }], openApp(c.publicUrl)],
+      };
+    }
+    // To the coordinator, once the teacher has answered.
+    case 'cover_reply': {
+      const p = c.payload;
+      return p.accepted
+        ? { text: `✅ ${p.cover} accepted ${p.subject} for ${p.className}. Its tasks and alerts are theirs now, and ${count(p.told ?? 0, 'student')} ${p.told === 1 ? 'has' : 'have'} been told.` }
+        : {
+          text: `✋ ${p.cover} can't take ${p.subject} for ${p.className}. Nothing has moved. Ask someone else, or add a teacher, under People in the app.`,
+          buttons: c.publicUrl ? [[{ text: 'Open People', webApp: `${c.publicUrl.replace(/\/+$/, '')}/?people=1` }]] : undefined,
+        };
+    }
+    // To the students of the section whose subject has a new teacher for now.
+    case 'cover_start': {
+      const p = c.payload;
+      return {
+        text: `📣 ${who}, a change for ${p.subject} in ${p.className}\n\n${p.absent ? `${p.absent} is away` : `Your ${p.subject} teacher is not available`}, so ${p.cover} will take ${p.subject} for now, until ${untilLine(p)}.\n\nYour ${p.subject} homework stays exactly as it is. Keep sending your answers and questions here as usual.`,
+        buttons: [openApp(c.publicUrl)],
+      };
+    }
+    case 'cover_end': {
+      const p = c.payload;
+      const line = p.how === 'returned' ? `${p.name} is back and teaches ${p.subject} again. ${p.cover}'s cover is over.`
+        : p.how === 'joined' ? `${p.name} has joined as your new ${p.subject} teacher. ${p.cover}'s cover is over.`
+        : `${p.cover} no longer covers ${p.subject} for ${p.className}. Your school will tell you who takes it next.`;
+      return { text: `📣 ${who}, ${p.subject} in ${p.className}\n\n${line}\n\nYour ${p.subject} homework stays as it is.` };
     }
   }
 }

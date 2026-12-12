@@ -32,7 +32,7 @@ as good as the state behind it, so capture must be as easy as WhatsApp: type the
 **In:** invite linking; assign, change and cancel in plain words or voice, one section per task; student
 replies, photos, files and voice; **optional** files on tasks, replies, feedback and hand-ins; reminders that
 treat stuck, silent and done differently; the Talk to list; feedback; a Mini App for the teacher, the student
-(a tile per subject, an alerts tab) and the coordinator (people, cover approval); server-side access checks.
+(a tile per subject, an alerts tab) and the coordinator (people, and asking a teacher to cover a subject, which the teacher has to accept); server-side access checks.
 
 **Cut, and why:**
 
@@ -42,7 +42,7 @@ treat stuck, silent and done differently; the Talk to list; feedback; a Mini App
 | Grades and marks | A different job with higher stakes |
 | Bot in the class group | Children would see each other's replies |
 | One task to several classes | Two messages are cheap; a wrong-class post is not. Only a teacher of the same subject in both sections gets a **Both** button |
-| The system choosing a covering teacher | A wrong guess puts a child's question in front of the wrong adult; the coordinator approves |
+| The system choosing a covering teacher | A wrong guess puts a child's question in front of the wrong adult; the coordinator asks, and that teacher accepts |
 | Answering homework questions, an in-app PDF viewer | The bot is not a tutor; the teacher answers. Files open on the phone |
 
 **Non-goals:** SSO, native apps, design system, payments, school administration, multi-tenant scaling.

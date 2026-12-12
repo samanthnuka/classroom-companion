@@ -51,9 +51,19 @@ async function stuck(w: World, who: string, name: string, note = 'I do not get q
   expect((await post(w, who, `/student/work/${open.workId}/action`, { action: 'block', note })).body.ok).toBe(true);
   return open.workId as number;
 }
-/** Meera approves a teacher of the same subject from another section to cover this one. */
-const cover = async (w: World, className: string, teacher: string, subject = 'Maths') =>
+/** Meera asks a teacher of the same subject from another section to cover this one. Nothing moves until they accept. */
+const ask = async (w: World, className: string, teacher: string, subject = 'Maths') =>
   post(w, 'meera', `/coordinator/schools/${await schoolId(w)}/covers`, { classId: await classId(w, className), subject, teacherId: await grant(w, teacher) });
+const PHONE: Record<string, string> = { 'Prakash Menon': 'prakash', 'Anita Rao': 'anita', 'Vikram Das': 'vikram' };
+/** What is waiting for this phone's owner to answer. */
+const pending = async (w: World, who: string) => (await w.api<any>(who, '/covers/pending')).body.requests as any[];
+/** The asked teacher answers from their own phone. */
+const answer = async (w: World, who: string, accept = true) => post(w, who, `/covers/requests/${(await pending(w, who))[0].id}/${accept ? 'accept' : 'decline'}`);
+/** Asked and accepted: the cover is live. A request that is refused comes back as it is. */
+const cover = async (w: World, className: string, teacher: string, subject = 'Maths') => {
+  const asked = await ask(w, className, teacher, subject);
+  return asked.status === 200 ? answer(w, PHONE[teacher]) : asked;
+};
 const alerts = (w: World, who: string) => w.inbox(who).filter((m) => m.text.includes('is stuck on'));
 const notices = (w: World, who: string) => w.inbox(who).filter((m) => m.text.includes('Nobody teaches'));
 
@@ -78,6 +88,7 @@ describe('the people list', () => {
 
   it('is cheap: a handful of round trips however many people', async () => {
     const w = await school();
+    await people(w); // the first look also makes the cover requests table, once per Worker
     await people(w);
     expect(w.invocations.at(-1)!.queries).toBeLessThan(15);
   });

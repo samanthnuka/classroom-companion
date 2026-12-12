@@ -314,3 +314,14 @@ button.alert:active { transform: scale(.99); }
 .file-shown { max-width: 100%; }
 .file-save { font-size: 13px; font-weight: 700; color: var(--brand); overflow-wrap: anywhere; }
 @keyframes pulse { 50% { opacity: .55; } }
+
+/* A question that has to be answered before anything else: a request to cover a subject. No close button, no way round it. */
+.gate { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 18px; background: rgba(14, 16, 32, .66); backdrop-filter: blur(3px); overflow-y: auto; }
+.gate-card { width: min(100%, 440px); background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 22px; padding: 22px 20px 18px; box-shadow: 0 24px 60px rgba(0, 0, 0, .4); }
+.gate-icon { font-size: 34px; line-height: 1; }
+.gate-tag { margin: 8px 0 4px; font-size: 12px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; color: var(--amber); }
+.gate-card h2 { margin: 0 0 8px; font-size: 21px; line-height: 1.25; }
+.gate-card p { margin: 8px 0; line-height: 1.45; }
+.gate-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+.gate-card .actions { flex-direction: column; margin-top: 14px; }
+.gate-card .actions .btn { width: 100%; padding: 13px 15px; font-size: 15px; }

@@ -159,7 +159,8 @@ family phone can hold two siblings, and one adult can be a teacher and a coordin
 | Files a teacher attached (to a task, feedback or a reply) | those on their own work | those on tasks they manage | never |
 | A file chosen but not yet attached | only the person who chose it | only the person who chose it | |
 | Class counts, teachers, quiet hours | | | own school |
-| Add, move, make inactive, transfer or delete students; add, replace, make inactive or delete teachers; approve cover | | | own school |
+| Accept or decline a request to cover a subject | | only the teacher it was put to | |
+| Add, move, make inactive, transfer or delete students; add, replace, make inactive or delete teachers; ask a teacher to cover a subject | | | own school |
 
 All of this is enforced in [src/domain/access.ts](src/domain/access.ts), on the server, for both
 the API and every bot button. "Not yours" and "does not exist" return the same answer, and each
@@ -184,11 +185,28 @@ transferred, and a teacher is active or inactive.
 
 **A subject with no teacher.** A student's question or "I'm stuck" goes to whoever teaches that
 subject in that section now. If nobody does, it is not sent to anyone. It waits (up to 3 days), and
-Meera gets one short notice a day with no student names. She can **approve a teacher of the same
-subject from the other section to cover**, or add a new teacher. Nothing goes to a covering teacher
-until she approves. Waiting alerts then go out, and the cover ends by itself when a teacher of that
-subject joins or comes back. A covering teacher then teaches the subject in both sections, so the
-Both button appears for them.
+Meera gets one short notice a day with no student names. The gap shows under **People → Teachers** as
+soon as a teacher is made inactive, even before a task is open.
+
+**Cover needs the covering teacher's yes.** Meera does not assign a cover: she **asks** a teacher of the
+same subject from the other section. Nothing moves yet. That teacher gets:
+
+- a **pop-up in the app and the browser dashboard** that has no close button. It says whose subject, for
+  how long, and what it includes (open tasks, students, alerts waiting), with **Accept and take over** or
+  **I can't take this**. It comes back until it is answered;
+- the same question in the bot, with the same two buttons.
+
+Only when they accept do the section's tasks, alerts and dashboard become theirs; the alerts that waited go
+out to them; **every student of the section who has joined is told** who has the subject and until when
+("Anita Rao is away, so Prakash Menon will take Maths for now, until Anita Rao is back"); and Meera hears
+that it is done. If they decline, nothing changes and Meera is told so she can ask someone else. Only the
+teacher it was put to can answer it, the first answer wins, and a question that is no longer needed (a new
+teacher joined first) can no longer be accepted. Asking someone else, or **Take back**, withdraws the
+question that was waiting.
+
+The cover ends by itself when a teacher of that subject joins the section or the teacher comes back (made
+active), or Meera ends it, or the covering teacher is made inactive. The students are told each time. A
+covering teacher teaches the subject in both sections, so the Both button appears for them.
 
 ## Alerts
 
@@ -549,8 +567,10 @@ feed the Activity tab. Names and message text stay in the database and are not p
 - No automatic retention rule. The coordinator can delete a student for good, but nothing is deleted
   on a schedule. For real students (13 to 14) that needs parental consent and a decision on what
   the model provider may receive.
-- A subject with no teacher holds its alerts until the coordinator approves a cover or a teacher
-  joins. It never picks a covering teacher by itself.
+- A subject with no teacher holds its alerts until a teacher the coordinator asked accepts, or a teacher
+  joins. It never picks a covering teacher by itself, and it never gives one a section they have not accepted.
+- A request to cover waits as long as it takes: there is no timeout, so Meera takes it back or asks someone
+  else if the answer does not come. A covering teacher who is not using the app or the bot sees nothing.
 - Testing used one real Telegram account that switched roles with `/switch`, plus many fake accounts in
   the automated tests. A pilot needs each person on their own phone, and that has not been tried.
 - The Mini App's file picker and file links were tried in desktop Chrome and Telegram Web, not in a phone's

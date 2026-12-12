@@ -70,6 +70,21 @@ export function vacancyNotice(db: D1Database, schoolId: number, classId: number,
     .bind(schoolId, JSON.stringify({ className, subject }), `${classId}:${(subject ?? '').toLowerCase()}:${day}`, ASAP, nowIso());
 }
 
+/**
+ * One message to every student of a section who has joined, in a single statement however many there are
+ * (the free plan allows 50 queries a request). `key` makes a repeat a no-op, per student.
+ */
+export function noticeStudents(db: D1Database, schoolId: number, classId: number, kind: OutboxKind, key: string, payload: Record<string, unknown>): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT OR IGNORE INTO outbox (school_id, student_id, kind, payload, dedupe_key, not_before, created_at)
+       SELECT ?1, s.id, ?2, ?3, ?4 || ':' || s.id, ?5, ?6
+         FROM enrolments e JOIN students s ON s.id = e.student_id
+        WHERE e.class_id = ?7 AND e.active = 1 AND s.user_id IS NOT NULL`,
+    )
+    .bind(schoolId, kind, JSON.stringify(payload), key, ASAP, nowIso(), classId);
+}
+
 export interface FlushResult { sent: number; held: number; failed: number; skipped: number }
 
 export async function flushOutbox(env: Env, now: Date = new Date()): Promise<FlushResult> {

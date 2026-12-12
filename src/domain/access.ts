@@ -4,7 +4,7 @@
 
 import { getSetting, many, marks, one } from '../lib/db';
 import { record } from '../lib/log';
-import { ensureAttachments } from '../schema';
+import { ensureAttachments, ensureCoverRequests } from '../schema';
 
 export interface UserRow {
   id: number;
@@ -245,6 +245,32 @@ export async function requireCoordinatedRecord<T extends { schoolId: number }>(d
   try { record = raw ? (JSON.parse(raw) as T) : null; } catch { record = null; }
   if (!record || !coordinates(p, record.schoolId)) return deny(db, p, key.split(':')[0]);
   return record;
+}
+
+export interface CoverRequestRow {
+  id: number; school_id: number; class_id: number; subject: string; staff_id: number; user_id: number; teacher_name: string;
+  absent_name: string | null; incoming_name: string | null; requested_by: number;
+  status: 'pending' | 'accepted' | 'declined' | 'withdrawn' | 'expired'; created_at: string; decided_at: string | null;
+}
+
+/**
+ * A request to cover a subject, for the one account it was put to and nobody else. The teacher is the
+ * one who answers it, so a coordinator (or another teacher) holding its id gets the same refusal as a
+ * request that does not exist. Whether it is still open is for the caller to find out.
+ */
+export async function requireCoverRequestFor(db: D1Database, p: Principal, id: number): Promise<CoverRequestRow> {
+  await ensureCoverRequests(db);
+  const row = await one<CoverRequestRow>(db, 'SELECT * FROM cover_requests WHERE id = ?', id);
+  if (!row || row.user_id !== p.user.id) return deny(db, p, `cover request ${id}`);
+  return row;
+}
+
+/** The same request, for the coordinator of its school, who may take it back. */
+export async function requireCoordinatedCoverRequest(db: D1Database, p: Principal, id: number): Promise<CoverRequestRow> {
+  await ensureCoverRequests(db);
+  const row = await one<CoverRequestRow>(db, 'SELECT * FROM cover_requests WHERE id = ?', id);
+  if (!row || !coordinates(p, row.school_id)) return deny(db, p, `cover request ${id}`);
+  return row;
 }
 
 export interface InviteRow { code: string; school_id: number; kind: string; display_name: string; used_at: string | null; revoked_at: string | null }

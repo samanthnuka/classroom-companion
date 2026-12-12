@@ -10,8 +10,8 @@ import { log, record } from '../lib/log';
 import { formatWhen, fromLocalInput, inQuietHours, localDayKey, toLocalInput } from '../lib/time';
 import {
   AccessDenied, asChosen, asTeacher, bothSections, deny, loadPrincipal, ownsStudent, requireClassManager, requireCoordinatedClass,
-  requireCoordinatedInvite, requireCoordinatedRecord, requireCoordinatedStudent, requireCoordinatedTeacher, requireCoordinator,
-  requireAttachment, requireOwnWork, requireTeacherAssignment, requireTeacherClass, requireTeacherWork, requireUploads, managedFilter,
+  requireCoordinatedCoverRequest, requireCoordinatedInvite, requireCoordinatedRecord, requireCoordinatedStudent, requireCoordinatedTeacher,
+  requireCoordinator, requireCoverRequestFor, requireAttachment, requireOwnWork, requireTeacherAssignment, requireTeacherClass, requireTeacherWork, requireUploads, managedFilter,
   manages, teachingClassIds, coordinates, teacherNameSql, type Principal, type StudentProfile, type UserRow,
 } from '../domain/access';
 import { attach, MAX_BYTES, MAX_FILES, queueTaskFiles, receiveUpload, sendWorkFiles, taskFiles, UploadRefused, workFiles } from '../domain/attachments';
@@ -22,7 +22,7 @@ import {
 import {
   coordinatorAlerts, coordinatorScope, markLooked, studentAlerts, studentScope, studentSubjects, teacherAlerts, teacherScope,
 } from '../domain/alerts';
-import { approveCover, endCover } from '../domain/covers';
+import { acceptCover, declineCover, endCover, pendingFor, requestCover, withdrawCover } from '../domain/covers';
 import { cancelAssignment, createDraft, getAssignment, publishAssignment, sameDayWorkload, updateAssignment } from '../domain/assignments';
 import { addStudents, createClass, createInvite, moveStudent, reinviteStudent } from '../domain/onboarding';
 import { runReminders } from '../domain/reminders';
@@ -859,7 +859,8 @@ api.post('/coordinator/invites/:code/revoke', async (c) => {
   return c.json({ ok: true });
 });
 
-// A subject nobody teaches: the coordinator approves the same subject's teacher from another section.
+// A subject nobody teaches: the coordinator ASKS the same subject's teacher from another section. Nothing
+// moves until that teacher accepts (below); asking someone else takes back the question that was waiting.
 api.post('/coordinator/schools/:id/covers', async (c) => {
   const p = c.get('p');
   const schoolId = idParam(c.req.param('id'));
@@ -868,11 +869,29 @@ api.post('/coordinator/schools/:id/covers', async (c) => {
   const target = await requireCoordinatedClass(c.env.DB, p, input.classId);
   const from = await requireCoordinatedTeacher(c.env.DB, p, input.teacherId);
   if (target.school_id !== schoolId || from.school_id !== schoolId) await deny(c.env.DB, p, `cover ${input.classId}`);
-  const r = await approveCover(c.env.DB, schoolId, target.id, input.subject, from, p.user.id);
-  if (r === 'has_teacher') refuse(`${from.subject} in ${target.name} already has a teacher.`);
-  if (r !== 'ok') refuse('A cover teaches the same subject in another section.');
+  const r = await requestCover(c.env.DB, schoolId, target.id, input.subject, from, p.user.id);
+  if (!r.ok) return refuse(r.error === 'has_teacher' ? `${from.subject} in ${target.name} already has a teacher.` : 'A cover teaches the same subject in another section.');
+  return c.json({ ok: true, requested: true, id: r.id, teacher: from.display_name });
+});
+api.post('/coordinator/covers/requests/:id/withdraw', async (c) => {
+  const p = c.get('p');
+  const r = await requireCoordinatedCoverRequest(c.env.DB, p, idParam(c.req.param('id')));
+  if (!(await withdrawCover(c.env.DB, r, p.user.id))) refuse('This request is already answered.');
   return c.json({ ok: true });
 });
+
+// The teacher who was asked. The account-wide principal: the question is for the person, whichever of their
+// teacher names the app is showing, and it has to be answered before anything else is done.
+api.get('/covers/pending', async (c) => c.json({ requests: await pendingFor(c.env.DB, c.get('full').user.id) }));
+const answerCover = (accept: boolean) => async (c: any) => {
+  const full = c.get('full') as Principal;
+  const r = await requireCoverRequestFor(c.env.DB, full, idParam(c.req.param('id')));
+  const result = accept ? await acceptCover(c.env.DB, r) : await declineCover(c.env.DB, r);
+  return c.json({ ok: result === 'ok', result, className: (await one<{ name: string }>(c.env.DB, 'SELECT name FROM classes WHERE id = ?', r.class_id))?.name ?? '', subject: r.subject });
+};
+api.post('/covers/requests/:id/accept', answerCover(true));
+api.post('/covers/requests/:id/decline', answerCover(false));
+
 api.post('/coordinator/covers/end', async (c) => {
   const p = c.get('p');
   const { teacherId } = await body(c, z.object({ teacherId: z.number().int() }));

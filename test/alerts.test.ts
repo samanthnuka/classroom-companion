@@ -318,7 +318,7 @@ describe('a teacher\'s alerts', () => {
 });
 
 describe('the coordinator\'s alerts', () => {
-  it('starts empty, then names a subject with no teacher until a cover is approved', async () => {
+  it('starts empty, then names a subject with no teacher until the teacher she asks accepts', async () => {
     const w = await school();
     const school1 = await schoolId(w);
     expect((await alertsFor(w, 'meera', `coordinator:${school1}`)).items).toEqual([]);
@@ -333,7 +333,14 @@ describe('the coordinator\'s alerts', () => {
     // Counts and subjects only: nothing a child said.
     expect(JSON.stringify(a)).not.toMatch(/private worry|Aarav/);
 
+    // Asking is not enough: until Prakash accepts, the subject still has nobody, and the alert says who it waits for.
     expect((await post(w, 'meera', `/coordinator/schools/${school1}/covers`, { classId: await classId(w, '8B'), subject: 'Maths', teacherId: await grant(w, 'Prakash Menon') })).status).toBe(200);
+    const asked = (await alertsFor(w, 'meera', `coordinator:${school1}`)).items;
+    expect(asked).toHaveLength(1);
+    expect(asked[0].detail).toMatch(/Waiting for Prakash Menon to accept/);
+
+    const request = (await w.api<any>('prakash', '/covers/pending')).body.requests[0];
+    expect((await post(w, 'prakash', `/covers/requests/${request.id}/accept`)).body.result).toBe('ok');
     expect((await alertsFor(w, 'meera', `coordinator:${school1}`)).items).toEqual([]);
   });
 
