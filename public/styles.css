@@ -395,4 +395,10 @@ button.chip.pick.c-red, button.chip.pick.c-amber, button.chip.pick.c-green, butt
 /* A label longer than the screen wraps instead of pushing the page sideways. */
 @media (max-width: 600px) {
   .chip { white-space: normal; max-width: 100%; }
+  /* The Students tab's rows of choices: the label above, and every choice showing. A strip that has to be swiped hid Maths,
+     Science, On track and Not joined behind the right edge. */
+  .pickrow { flex-direction: column; align-items: stretch; gap: 6px; }
+  .pick-label { width: auto; }
+  .pickrow .filters { flex: none; flex-wrap: wrap; overflow: visible; }
+  .pickrow .filters button { min-height: 32px; padding: 4px 12px; font-size: 13px; }
 }
