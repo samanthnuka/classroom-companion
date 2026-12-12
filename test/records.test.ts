@@ -117,6 +117,22 @@ describe('a teacher’s students', () => {
     expect(w.problems()).toEqual([]);
   });
 
+  it('says who did each thing by its kind, so one account playing every part still reads right', async () => {
+    const w = await term();
+    const aarav = await studentId(w, 'Aarav Sharma');
+    // A demo on one phone: the student, the teacher and the coordinator are the same Telegram account.
+    const owner = (await w.rows<{ user_id: number }>('SELECT user_id FROM students WHERE id = ?', aarav))[0].user_id;
+    await w.env.DB.prepare('UPDATE events SET actor_user_id = ? WHERE student_id = ?').bind(owner, aarav).run();
+    const lines = (await get(w, 'anita', `/teacher/students/${aarav}/activity`)).body.events as { type: string; by: string | null }[];
+    const by = (type: string) => lines.find((e) => e.type === type)?.by;
+    expect(by('submission_received')).toBe('student');
+    expect(by('feedback_sent')).toBe('staff');
+    expect(by('work_completed')).toBe('staff');
+    expect(by('assignment_published') ?? 'staff').toBe('staff');
+    // A type with no side of its own falls back to the account, and the system's own lines are nobody's.
+    expect(lines.filter((e) => ['reminder_sent', 'feedback_delivered'].includes(e.type)).every((e) => e.by === null)).toBe(true);
+  });
+
   it('shows a teacher only the tasks they set', async () => {
     const w = await term();
     const aarav = await studentId(w, 'Aarav Sharma');

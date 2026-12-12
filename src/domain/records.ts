@@ -347,6 +347,25 @@ export interface ActivityOut {
 const NOT_SHOWN = ['access_denied', 'work_submitted', 'record_viewed', 'triage_viewed'];
 
 /**
+ * Who does each kind of thing. The kind says it better than comparing accounts: on a phone shared by a whole demo
+ * (one Telegram account playing the student and the teacher) every action would otherwise look like the student's.
+ * Types in neither list fall back to the account that did it.
+ */
+const BY_STUDENT = new Set([
+  'work_acknowledged', 'work_in_progress', 'work_blocked', 'submission_received', 'flag_question', 'flag_cant_upload', 'flag_not_received',
+  'student_linked', 'invite_declined',
+]);
+const BY_STAFF = new Set([
+  'assignment_created', 'assignment_published', 'assignment_updated', 'assignment_cancelled', 'work_completed', 'work_needs_revision',
+  'feedback_sent', 'teacher_replied', 'student_moved', 'student_inactivated', 'student_activated', 'student_transferred', 'student_reinvited',
+  'students_added', 'cover_approved', 'cover_requested', 'cover_accepted', 'cover_declined', 'cover_withdrawn', 'cover_ended',
+]);
+/** The system's own lines (reminders, deliveries, closing work for a student who left) are nobody's doing. */
+const BY_SYSTEM = new Set(['reminder_sent', 'feedback_delivered', 'send_failed', 'work_assigned', 'work_assigned_again', 'work_restored', 'work_excused', 'work_cancelled']);
+const whoDid = (type: string, byAccount: 'student' | 'staff' | null): 'student' | 'staff' | null =>
+  BY_STUDENT.has(type) ? 'student' : BY_STAFF.has(type) ? 'staff' : BY_SYSTEM.has(type) ? null : byAccount;
+
+/**
  * Everything the app has recorded about this student that the reader may see, newest first, a page at a time.
  * `before` is the id of the last line already shown. A teacher sees the lines about tasks they manage, and the
  * student's own coming and going in their sections; the coordinator sees all of it.
@@ -375,7 +394,7 @@ export async function studentActivity(
   return {
     next: rows.length > limit ? page[page.length - 1].id : null,
     events: page.map((r) => ({
-      id: r.id, type: r.type, detail: r.detail, title: r.title, subject: r.subject, className: r.class_name, at: formatWhen(r.created_at, view.tz), iso: r.created_at, by: r.by_who,
+      id: r.id, type: r.type, detail: r.detail, title: r.title, subject: r.subject, className: r.class_name, at: formatWhen(r.created_at, view.tz), iso: r.created_at, by: whoDid(r.type, r.by_who),
     })),
   };
 }
