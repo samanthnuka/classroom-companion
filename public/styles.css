@@ -89,7 +89,7 @@ main { padding: 8px 16px 24px; max-width: 1180px; margin: 0 auto; }
   .pill-select { max-width: 340px; }
 }
 
-.cols { display: grid; gap: 20px; align-items: start; }
+.cols { display: grid; gap: 20px; align-items: start; grid-template-columns: minmax(0, 1fr); }
 @media (min-width: 920px) { .cols { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); } .cards { grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); } }
 .cards { display: grid; gap: 12px; }
 
@@ -316,8 +316,8 @@ button.alert:active { transform: scale(.99); }
 @keyframes pulse { 50% { opacity: .55; } }
 
 /* A question that has to be answered before anything else: a request to cover a subject. No close button, no way round it. */
-.gate { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 18px; background: rgba(14, 16, 32, .66); backdrop-filter: blur(3px); overflow-y: auto; }
-.gate-card { width: min(100%, 440px); background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 22px; padding: 22px 20px 18px; box-shadow: 0 24px 60px rgba(0, 0, 0, .4); }
+.gate { position: fixed; inset: 0; z-index: 100; display: flex; padding: 18px; background: rgba(14, 16, 32, .66); backdrop-filter: blur(3px); overflow-y: auto; }
+.gate-card { width: min(100%, 440px); margin: auto; background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 22px; padding: 22px 20px 18px; box-shadow: 0 24px 60px rgba(0, 0, 0, .4); }
 .gate-icon { font-size: 34px; line-height: 1; }
 .gate-tag { margin: 8px 0 4px; font-size: 12px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; color: var(--amber); }
 .gate-card h2 { margin: 0 0 8px; font-size: 21px; line-height: 1.25; }
@@ -383,3 +383,16 @@ button.chip.pick.c-red, button.chip.pick.c-amber, button.chip.pick.c-green, butt
 [data-theme="dark"] .subject-row .badge { background: hsl(var(--h) 38% 25%); }
 .subject-row .who { font-weight: 800; }
 .subject-row .bar { margin: 8px 0 4px; }
+
+/* ---------------------------------------------------------------- phones --- */
+/* A form field under 16px makes iPhones zoom in when it is tapped, and the page then needs a pinch to get back. */
+@media (max-width: 919px) {
+  input, textarea, select, .pill-select { font-size: 16px; }
+  .section-title .more, .alertbar .more { min-height: 32px; padding: 4px 6px; }
+  button.chip.pick { min-height: 32px; padding: 4px 12px; font-size: 13px; }
+  .seg button, .filters button { min-height: 36px; }
+}
+/* A label longer than the screen wraps instead of pushing the page sideways. */
+@media (max-width: 600px) {
+  .chip { white-space: normal; max-width: 100%; }
+}
