@@ -209,14 +209,55 @@ export const SCHEMA: string[] = [
   `CREATE INDEX IF NOT EXISTS events_actor ON events (actor_user_id, type, created_at)`,
 ];
 
+/**
+ * Files that ride along with a task, a reply or feedback. The bytes stay in Telegram: a row is a
+ * `file_id` and who may see it. A row with no `purpose` is an upload nobody has attached yet; attaching
+ * copies it (so one upload can go to both sections), and `attachments_once` makes a retry harmless.
+ * Also created on first use (`ensureAttachments`), so a deploy does not need "Reconnect" before the first file.
+ */
+export const ATTACHMENTS = [
+  `CREATE TABLE IF NOT EXISTS attachments (
+    id INTEGER PRIMARY KEY,
+    school_id INTEGER NOT NULL,
+    uploaded_by INTEGER NOT NULL,
+    via TEXT NOT NULL DEFAULT 'app',
+    purpose TEXT,
+    assignment_id INTEGER,
+    work_id INTEGER,
+    ref TEXT,
+    upload_id INTEGER,
+    kind TEXT NOT NULL,
+    file_id TEXT NOT NULL,
+    file_unique_id TEXT,
+    file_name TEXT,
+    mime TEXT,
+    size INTEGER,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS attachments_assignment ON attachments (assignment_id)`,
+  `CREATE INDEX IF NOT EXISTS attachments_work ON attachments (work_id)`,
+  `CREATE INDEX IF NOT EXISTS attachments_uploader ON attachments (uploaded_by, purpose, created_at)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS attachments_once ON attachments (upload_id, COALESCE(assignment_id, 0), COALESCE(work_id, 0), COALESCE(ref, ''))`,
+];
+
 export const TABLES = [
-  'events', 'updates_seen', 'chat_state', 'outbox', 'reminders', 'feedback', 'submissions',
+  'attachments', 'events', 'updates_seen', 'chat_state', 'outbox', 'reminders', 'feedback', 'submissions',
   'work', 'assignments', 'invites', 'enrolments', 'students', 'staff', 'classes', 'users',
   'schools', 'settings',
 ];
 
 export async function applySchema(db: D1Database) {
-  await db.batch(SCHEMA.map((sql) => db.prepare(sql)));
+  await db.batch([...SCHEMA, ...ATTACHMENTS].map((sql) => db.prepare(sql)));
+}
+
+const attachmentsReady = new WeakSet<D1Database>();
+
+/** The attachments table, made the first time anything needs it (once per Worker instance). */
+export async function ensureAttachments(db: D1Database) {
+  if (attachmentsReady.has(db)) return;
+  await db.batch(ATTACHMENTS.map((sql) => db.prepare(sql)));
+  attachmentsReady.add(db);
 }
 
 /** Demo reset only. */

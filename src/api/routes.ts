@@ -11,9 +11,10 @@ import { formatWhen, fromLocalInput, inQuietHours, localDayKey, toLocalInput } f
 import {
   AccessDenied, asChosen, asTeacher, bothSections, deny, loadPrincipal, ownsStudent, requireClassManager, requireCoordinatedClass,
   requireCoordinatedInvite, requireCoordinatedRecord, requireCoordinatedStudent, requireCoordinatedTeacher, requireCoordinator,
-  requireOwnWork, requireTeacherAssignment, requireTeacherClass, requireTeacherWork, managedFilter, manages, teachingClassIds, coordinates,
-  teacherNameSql, type Principal, type StudentProfile, type UserRow,
+  requireAttachment, requireOwnWork, requireTeacherAssignment, requireTeacherClass, requireTeacherWork, requireUploads, managedFilter,
+  manages, teachingClassIds, coordinates, teacherNameSql, type Principal, type StudentProfile, type UserRow,
 } from '../domain/access';
+import { attach, MAX_BYTES, MAX_FILES, queueTaskFiles, receiveUpload, sendWorkFiles, taskFiles, UploadRefused, workFiles } from '../domain/attachments';
 import {
   activateStudent, activateTeacher, addTeacher, cancelInvite, deleteStudent, deleteTeacher, inactivateStudent, inactivateTeacher,
   INACTIVE_PREFIX, loadInactiveTeacher, loadTeacher, peopleOverview, replaceTeacher, transferStudent, type InactiveRecord,
@@ -28,7 +29,7 @@ import { runReminders } from '../domain/reminders';
 import { classOverview } from '../domain/school';
 import { isOpen, isOverdue, statusText, studentStatusText, type WorkStatus } from '../domain/status';
 import { buildTriage } from '../domain/triage';
-import { acknowledge, addSubmission, giveFeedback, getWork, markSeen, receivedInClass, reportBlocked, reportProgress, sendTeacherNote } from '../domain/work';
+import { acknowledge, addPages, addSubmission, giveFeedback, getWork, markSeen, receivedInClass, reportBlocked, reportProgress, sendTeacherNote, type SubmitResult } from '../domain/work';
 import { CASES, runCase } from '../llm/golden';
 import { writeReminder } from '../llm/understand';
 import { ASAP, enqueue, flushOutbox } from '../messaging/outbox';
@@ -115,6 +116,7 @@ class BadRequest extends Error {}
 api.onError((err, c) => {
   if (err instanceof AccessDenied) return c.json({ error: 'Not found.' }, 404);
   if (err instanceof BadRequest) return c.json({ error: err.message }, 400);
+  if (err instanceof UploadRefused) return c.json({ error: err.message }, err.status as 400);
   if (err instanceof z.ZodError) return c.json({ error: err.issues[0]?.message ?? 'Check the form and try again.' }, 400);
   console.log(JSON.stringify({ event: 'api_error', path: c.req.path, error: err.message }));
   return c.json({ error: 'Something went wrong. Please try again.' }, 500);
@@ -130,6 +132,10 @@ async function body<T extends z.ZodType>(c: { req: { json: () => Promise<unknown
 }
 const requestId = z.string().min(8).max(64);
 const text = (max: number) => z.string().trim().min(1, 'This cannot be empty.').max(max);
+/** Words are optional where a file can say it instead. */
+const maybeText = (max: number) => z.string().trim().max(max).default('');
+/** Ids of files the person uploaded first (POST /uploads). Never required. */
+const fileIds = z.array(z.number().int().positive()).max(MAX_FILES).optional();
 
 /** Looks the bot's name up once per request, not once per student. */
 const inviteLinker = async (db: D1Database) => {
@@ -228,6 +234,7 @@ api.get('/teacher/assignments/:id', async (c) => {
     assignment: {
       id: a.id, classId: a.class_id, className: grant.className, subject: a.subject, title: a.title, instructions: a.instructions,
       status: a.status, due: when(a.due_at), dueLocal: toLocalInput(a.due_at, grant.timezone),
+      files: (await taskFiles(db, [id])).get(id) ?? [],
     },
     work: work.map((w) => ({
       workId: w.id, name: w.name, linked: w.user_id != null, status: w.status, statusLabel: statusText(w.status as WorkStatus, w.flag, w.note),
@@ -263,9 +270,11 @@ api.post('/teacher/assignments', async (c) => {
   const input = await body(c, z.object({
     classId: z.number().int().optional(), classIds: z.array(z.number().int()).length(2).optional(),
     title: text(120), instructions: text(1500), dueLocal: z.string(),
-    studentIds: z.array(z.number().int()).max(60).optional(), requestId,
+    studentIds: z.array(z.number().int()).max(60).optional(), attachmentIds: fileIds, requestId,
   }));
   if ((input.classId == null) === (input.classIds == null)) throw new BadRequest('Choose a class.');
+  // Files are optional; when there are some they must be this person's own uploads (checked before anything is made).
+  const uploads = await requireUploads(db, p, input.attachmentIds);
 
   // Both: one teacher who takes this subject in two sections. Each section still gets a task of its
   // own, to the whole class, so replies, reminders and progress stay apart.
@@ -281,6 +290,7 @@ api.post('/teacher/assignments', async (c) => {
         schoolId: cls.school_id, classId: cls.id, teacherId: p.user.id, subject: group!.subject, title: input.title,
         instructions: input.instructions, dueAt: dueFrom(input.dueLocal, g.timezone), targetIds: null, sourceKey: `app:${p.user.id}:${input.requestId}:${cls.id}`,
       });
+      await attach(db, uploads, { purpose: 'task', assignmentId: assignment.id });
       made.push({ assignmentId: assignment.id, className: g.className, ...(await publishAssignment(db, assignment.id, p.user.id)) });
     }
     return c.json({
@@ -309,8 +319,25 @@ api.post('/teacher/assignments', async (c) => {
     schoolId: cls.school_id, classId: cls.id, teacherId: p.user.id, subject: grant.subject, title: input.title,
     instructions: input.instructions, dueAt: dueFrom(input.dueLocal, grant.timezone), targetIds, sourceKey: `app:${p.user.id}:${input.requestId}`,
   });
+  await attach(db, uploads, { purpose: 'task', assignmentId: assignment.id });
   const result = await publishAssignment(db, assignment.id, p.user.id);
   return c.json({ assignmentId: assignment.id, ...result });
+});
+
+/** A file added to a task that is already out goes to the students who have it. */
+api.post('/teacher/assignments/:id/files', async (c) => {
+  const p = c.get('p');
+  const db = c.env.DB;
+  const { id } = await requireTeacherAssignment(db, p, idParam(c.req.param('id')));
+  const input = await body(c, z.object({ attachmentIds: z.array(z.number().int().positive()).min(1, 'Choose a file.').max(MAX_FILES) }));
+  const a = (await getAssignment(db, id))!;
+  if (a.status === 'cancelled') throw new BadRequest('This task was cancelled.');
+  const uploads = await requireUploads(db, p, input.attachmentIds);
+  const have = (await taskFiles(db, [id])).get(id)?.length ?? 0;
+  if (have + uploads.length > MAX_FILES) throw new BadRequest(`A task can have up to ${MAX_FILES} files.`);
+  await attach(db, uploads, { purpose: 'task', assignmentId: id });
+  if (a.status === 'published') await queueTaskFiles(db, 'w.assignment_id = ?', id);
+  return c.json({ files: (await taskFiles(db, [id])).get(id) ?? [] });
 });
 api.post('/teacher/assignments/:id/publish', async (c) => {
   const p = c.get('p');
@@ -327,9 +354,14 @@ api.post('/teacher/assignments/:id/cancel', async (c) => {
 api.post('/teacher/work/:id/feedback', async (c) => {
   const p = c.get('p');
   const w = await requireTeacherWork(c.env.DB, p, idParam(c.req.param('id')));
-  const input = await body(c, z.object({ text: text(1500), decision: z.enum(['completed', 'needs_revision']), requestId }));
-  const result = await giveFeedback(c.env.DB, { workId: w.id, teacherId: p.user.id, text: input.text, decision: input.decision, sourceKey: `app:${p.user.id}:${input.requestId}` });
+  const input = await body(c, z.object({ text: maybeText(1500), decision: z.enum(['completed', 'needs_revision']), attachmentIds: fileIds, requestId }));
+  const uploads = await requireUploads(c.env.DB, p, input.attachmentIds);
+  if (!input.text && !uploads.length) throw new BadRequest('Write some feedback, or attach a file.');
+  const key = `app:${p.user.id}:${input.requestId}`;
+  const result = await giveFeedback(c.env.DB, { workId: w.id, teacherId: p.user.id, text: input.text, decision: input.decision, sourceKey: key, files: uploads.length });
   if (result === 'not_allowed') throw new BadRequest('There is no submission waiting for this decision.');
+  // Behind the feedback message. Done again for a retried request, it changes nothing.
+  await sendWorkFiles(c.env.DB, w, 'feedback', await attach(c.env.DB, uploads, { purpose: 'feedback', workId: w.id, ref: key }));
   return c.json({ result });
 });
 
@@ -342,8 +374,12 @@ api.post('/teacher/work/:id/received', async (c) => {
 api.post('/teacher/work/:id/message', async (c) => {
   const p = c.get('p');
   const w = await requireTeacherWork(c.env.DB, p, idParam(c.req.param('id')));
-  const input = await body(c, z.object({ text: text(1500), requestId }));
-  await sendTeacherNote(c.env.DB, (await getWork(c.env.DB, w.id))!, input.text, p.user.id, `app:${p.user.id}:${input.requestId}`);
+  const input = await body(c, z.object({ text: maybeText(1500), attachmentIds: fileIds, requestId }));
+  const uploads = await requireUploads(c.env.DB, p, input.attachmentIds);
+  if (!input.text && !uploads.length) throw new BadRequest('Write a message, or attach a file.');
+  const key = `app:${p.user.id}:${input.requestId}`;
+  await sendTeacherNote(c.env.DB, (await getWork(c.env.DB, w.id))!, input.text, p.user.id, key, uploads.length);
+  await sendWorkFiles(c.env.DB, w, 'note', await attach(c.env.DB, uploads, { purpose: 'note', workId: w.id, ref: key }));
   return c.json({ ok: true });
 });
 
@@ -451,7 +487,7 @@ api.get('/student/:studentId/work', async (c) => {
   const subject = c.req.query('subject');
   const rows = await many<any>(
     db,
-    `SELECT w.id, w.status, w.note, a.title, a.subject, a.instructions, a.due_at,
+    `SELECT w.id, w.status, w.note, a.id AS assignment_id, a.title, a.subject, a.instructions, a.due_at,
             ${teacherNameSql()} AS teacher
        FROM work w JOIN assignments a ON a.id = w.assignment_id
       WHERE w.student_id = ? AND a.status <> 'draft' ${subject == null ? '' : `AND lower(COALESCE(a.subject, '')) = lower(?)`}
@@ -460,14 +496,18 @@ api.get('/student/:studentId/work', async (c) => {
   );
   const submissions = await many<any>(db, `SELECT sub.id, sub.work_id, sub.kind, sub.text, sub.mime, sub.file_name, sub.file_id IS NOT NULL AS has_file, sub.created_at
     FROM submissions sub JOIN work w ON w.id = sub.work_id WHERE w.student_id = ? ORDER BY sub.id`, studentId);
-  const feedback = await many<any>(db, `SELECT f.work_id, f.text, f.decision, f.created_at FROM feedback f JOIN work w ON w.id = f.work_id WHERE w.student_id = ? ORDER BY f.id`, studentId);
+  const feedback = await many<any>(db, `SELECT f.work_id, f.source_key, f.text, f.decision, f.created_at FROM feedback f JOIN work w ON w.id = f.work_id WHERE w.student_id = ? ORDER BY f.id`, studentId);
   const when = (v: string) => formatWhen(v, me.timezone);
+  // The teacher's files: on the task itself, and on each piece of feedback.
+  const onTasks = await taskFiles(db, rows.map((w) => w.assignment_id));
+  const onFeedback = await workFiles(db, feedback.map((f) => f.work_id), 'feedback');
 
   const items = rows.map((w) => ({
     workId: w.id, title: w.title, subject: w.subject, instructions: w.instructions, teacher: w.teacher, due: when(w.due_at), dueAt: w.due_at,
     status: w.status, statusLabel: studentStatusText(w.status as WorkStatus), overdue: isOverdue(w.status, w.due_at),
+    files: onTasks.get(w.assignment_id) ?? [],
     submissions: submissions.filter((s) => s.work_id === w.id).map((s) => ({ id: s.id, kind: s.kind, text: s.text, mime: s.mime, fileName: s.file_name, hasFile: !!s.has_file, at: when(s.created_at) })),
-    feedback: feedback.filter((f) => f.work_id === w.id).map((f) => ({ text: f.text, decision: f.decision, at: when(f.created_at) })),
+    feedback: feedback.filter((f) => f.work_id === w.id).map((f) => ({ text: f.text, decision: f.decision, at: when(f.created_at), files: onFeedback.get(`${w.id}|${f.source_key}`) ?? [] })),
   }));
   const todo = items.filter((i) => isOpen(i.status)).sort((a, b) => a.dueAt.localeCompare(b.dueAt));
   await markSeen(db, todo.map((i) => i.workId)); // they are looking at it right now
@@ -488,8 +528,27 @@ api.post('/student/work/:id/action', async (c) => {
 api.post('/student/work/:id/submit', async (c) => {
   const p = c.get('p');
   const w = await requireOwnWork(c.env.DB, p, idParam(c.req.param('id')));
-  const input = await body(c, z.object({ text: text(4000), requestId }));
-  const result = await addSubmission(c.env.DB, { workId: w.id, kind: 'text', text: input.text, sourceKey: `app:${p.user.id}:${input.requestId}`, actorUserId: p.user.id });
+  const input = await body(c, z.object({ text: maybeText(4000), attachmentIds: fileIds, requestId }));
+  const uploads = await requireUploads(c.env.DB, p, input.attachmentIds);
+  if (!input.text && !uploads.length) throw new BadRequest('Type your answer, or attach a photo or file.');
+  const key = `app:${p.user.id}:${input.requestId}`;
+  // Typed words and each file are separate pieces of one answer; the first one hands it in, the rest join it.
+  let result: SubmitResult = 'duplicate';
+  let handedIn = false;
+  if (input.text) {
+    result = await addSubmission(c.env.DB, { workId: w.id, kind: 'text', text: input.text, sourceKey: key, actorUserId: p.user.id });
+    handedIn = true;
+  }
+  const pages = [];
+  for (const u of uploads) {
+    const piece = { workId: w.id, kind: u.kind, fileId: u.file_id, fileUniqueId: u.file_unique_id, fileName: u.file_name, mime: u.mime, sourceKey: `${key}:f${u.id}` };
+    if (handedIn) pages.push(piece);
+    else {
+      result = await addSubmission(c.env.DB, { ...piece, actorUserId: p.user.id });
+      handedIn = true;
+    }
+  }
+  if (result !== 'closed') await addPages(c.env.DB, pages);
   return c.json({ result });
 });
 
@@ -498,6 +557,22 @@ api.post('/student/work/:id/submit', async (c) => {
 const SHOWN_IN_APP = /^(image\/(jpeg|png|gif|webp)|audio\/[a-z0-9.+-]+)$/i;
 
 /** Files are proxied so the bot token (part of Telegram's file URL) never reaches a client. */
+async function fileResponse(env: Env, fileId: string | null, mime: string | null) {
+  const file = fileId ? await downloadFile(env, fileId) : null;
+  // Telegram only lets a bot download files up to 20 MB.
+  if (!file) return Response.json({ error: 'Telegram would not hand over the file (bots can fetch up to 20 MB). Ask for a smaller photo or file.' }, { status: 404 });
+  const shown = !!mime && SHOWN_IN_APP.test(mime);
+  return new Response(file.bytes, {
+    headers: {
+      'content-type': shown ? mime! : 'application/octet-stream',
+      'content-disposition': shown ? 'inline' : 'attachment',
+      'cache-control': 'private, max-age=300',
+      'x-content-type-options': 'nosniff',
+      'content-security-policy': "default-src 'none'",
+    },
+  });
+}
+
 api.get('/submissions/:id/file', async (c) => {
   const p = c.get('p');
   const s = await one<{ file_id: string | null; mime: string | null; student_id: number; class_id: number; teacher_id: number; subject: string | null }>(
@@ -506,19 +581,24 @@ api.get('/submissions/:id/file', async (c) => {
     idParam(c.req.param('id')),
   );
   if (!s || !(manages(p, s) || ownsStudent(p, s.student_id))) return deny(c.env.DB, p, `file ${c.req.param('id')}`);
-  const file = s.file_id ? await downloadFile(c.env, s.file_id) : null;
-  // Telegram only lets a bot download files up to 20 MB.
-  if (!file) return c.json({ error: 'Telegram would not hand over the file (bots can fetch up to 20 MB). Ask for a smaller photo or file.' }, 404);
-  const shown = !!s.mime && SHOWN_IN_APP.test(s.mime);
-  return new Response(file.bytes, {
-    headers: {
-      'content-type': shown ? s.mime! : 'application/octet-stream',
-      'content-disposition': shown ? 'inline' : 'attachment',
-      'cache-control': 'private, max-age=300',
-      'x-content-type-options': 'nosniff',
-      'content-security-policy': "default-src 'none'",
-    },
+  return fileResponse(c.env, s.file_id, s.mime);
+});
+
+// Files that ride along with a task, a reply or feedback. Always optional: the app sends the file first
+// (here), and the form that follows may list its id. The file itself goes to Telegram, which keeps it.
+// The request body is the file (not a form), so the Worker has almost nothing to do with it.
+api.post('/uploads', async (c) => {
+  const p = c.get('p');
+  if (Number(c.req.header('content-length') ?? 0) > MAX_BYTES) throw new UploadRefused(`That file is over ${MAX_BYTES / 1024 / 1024} MB. Send a smaller one, or a photo of it.`, 413);
+  const file = await receiveUpload(c.env, p, {
+    name: decodeName(c.req.query('name') ?? ''), mime: c.req.header('content-type') ?? '', bytes: await c.req.arrayBuffer(),
   });
+  return c.json({ file });
+});
+
+api.get('/attachments/:id/file', async (c) => {
+  const a = await requireAttachment(c.env.DB, c.get('p'), idParam(c.req.param('id')));
+  return fileResponse(c.env, a.file_id, a.mime);
 });
 
 // ================================ alerts ================================

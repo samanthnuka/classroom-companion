@@ -4,6 +4,7 @@
 
 import { getSetting, many, marks, one } from '../lib/db';
 import { record } from '../lib/log';
+import { ensureAttachments } from '../schema';
 
 export interface UserRow {
   id: number;
@@ -348,4 +349,64 @@ export async function requireOwnWork(db: D1Database, p: Principal, workId: numbe
   const row = await loadWorkScope(db, workId);
   if (!row || !ownsStudent(p, row.student_id)) return deny(db, p, `work ${workId}`);
   return row;
+}
+
+// ---- files that ride along with a task, a reply or feedback ----
+
+export interface UploadRow {
+  id: number; school_id: number; kind: 'photo' | 'document'; file_id: string; file_unique_id: string | null;
+  file_name: string | null; mime: string | null; size: number | null;
+}
+
+/** An upload waits this long for someone to attach it. */
+export const UPLOAD_HOURS = 24;
+
+/**
+ * The uploads a request wants to attach: every one is this person's own, not yet attached, and fresh. Ids
+ * in a request are untrusted, so one that is someone else's (or does not exist) refuses the whole thing.
+ */
+export async function requireUploads(db: D1Database, p: Principal, ids: number[] | undefined, now: Date = new Date()): Promise<UploadRow[]> {
+  const unique = [...new Set(ids ?? [])];
+  if (!unique.length) return [];
+  await ensureAttachments(db);
+  const rows = await many<UploadRow>(
+    db,
+    `SELECT id, school_id, kind, file_id, file_unique_id, file_name, mime, size FROM attachments
+      WHERE id IN (${marks(unique.length)}) AND uploaded_by = ? AND purpose IS NULL AND created_at > ?`,
+    ...unique, p.user.id, new Date(now.getTime() - UPLOAD_HOURS * 3_600_000).toISOString(),
+  );
+  if (rows.length !== unique.length) return deny(db, p, `uploads ${unique.join(',')}`);
+  return unique.map((id) => rows.find((r) => r.id === id)!);
+}
+
+export interface AttachmentRow extends UploadRow {
+  uploaded_by: number; purpose: string | null; assignment_id: number | null; work_id: number | null; ref: string | null;
+}
+
+/**
+ * Who may open a file. An upload nobody attached yet: the person who sent it. A task's file: the teacher
+ * who manages the task, and each student it was given to. A reply's or feedback's file: the teacher who
+ * manages that work and the student whose work it is. A coordinator sees neither.
+ */
+export async function requireAttachment(db: D1Database, p: Principal, id: number): Promise<AttachmentRow> {
+  await ensureAttachments(db);
+  const row = await one<AttachmentRow>(
+    db,
+    `SELECT id, school_id, uploaded_by, purpose, assignment_id, work_id, ref, kind, file_id, file_unique_id, file_name, mime, size FROM attachments WHERE id = ?`,
+    id,
+  );
+  if (!row) return deny(db, p, `attachment ${id}`);
+  let allowed = false;
+  if (!row.purpose) {
+    allowed = row.uploaded_by === p.user.id;
+  } else if (row.purpose === 'task' && row.assignment_id) {
+    const task = await one<{ id: number; class_id: number; teacher_id: number; subject: string | null }>(
+      db, 'SELECT id, class_id, teacher_id, subject FROM assignments WHERE id = ?', row.assignment_id);
+    allowed = !!task && (manages(p, task) || (p.students.length > 0 && !!(await one(
+      db, `SELECT 1 AS x FROM work WHERE assignment_id = ? AND student_id IN (${marks(p.students.length)})`, task.id, ...p.students.map((s) => s.studentId)))));
+  } else if (row.work_id) {
+    const work = await loadWorkScope(db, row.work_id);
+    allowed = !!work && (manages(p, work) || ownsStudent(p, work.student_id));
+  }
+  return allowed ? row : deny(db, p, `attachment ${id}`);
 }

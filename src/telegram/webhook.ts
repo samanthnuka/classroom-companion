@@ -152,8 +152,7 @@ async function handleMessage(ctx: Ctx, message: TgMessage) {
 
     // Swiping to reply on an alert means the same as tapping its button. The alert was found by the chat it
     // was sent to, which is this one: it may have been set by someone else, and passed to whoever has the subject now.
-    const spoken = !incoming.file || incoming.file.kind === 'voice';
-    if (row?.kind === 'teacher_alert' && row.work_id && spoken) {
+    if (row?.kind === 'teacher_alert' && row.work_id) {
       const reason = String(JSON.parse(row.payload || '{}').reason);
       const state = reason === 'submission' ? 'feedback' : ['blocked', 'still_blocked', 'question', 'cant_upload'].includes(reason) ? 'reply' : null;
       if (state) {
@@ -170,8 +169,7 @@ async function handleMessage(ctx: Ctx, message: TgMessage) {
 
   // "Give feedback" and "Reply" can be tapped while a shared account is chatting as a child.
   // What is typed or said next is still the teacher's.
-  const teacherTurn = !studentId && (state?.state === 'feedback' || state?.state === 'reply')
-    && (!incoming.file || incoming.file.kind === 'voice');
+  const teacherTurn = !studentId && (state?.state === 'feedback' || state?.state === 'reply' || (state?.state === 'feedback_decide' && !!incoming.file));
   if (teacherTurn) return teacher.handleTeacher(ctx, incoming);
 
   const student = studentId && ownsStudent(ctx.p, studentId)

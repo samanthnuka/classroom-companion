@@ -189,7 +189,7 @@ describe('both sections at once, for a teacher who takes one subject in each', (
     const [set] = await w.press('staff', 'Both');
     expect(set.text).toContain(`Draft for 8A + 8B · ${subject}`);
     expect(set.text).toContain('8A (31) + 8B (31), whole classes');
-    expect(labels(set)).toEqual(['8A', '8B', '● Both', '✅ Send to 8A and 8B (62)', '📅 +1 day', '✖ Discard']);
+    expect(labels(set)).toEqual(['8A', '8B', '● Both', '✅ Send to 8A and 8B (62)', '📅 +1 day', '✖ Discard', '📎 Add file']);
     expect(await tasks(w)).toMatchObject([{ cls: '8A', subject, status: 'draft' }, { cls: '8B', subject, status: 'draft' }]);
 
     expect(text(await w.press('staff', 'Send to 8A and 8B'))).toContain('Assigned to 62 students: 8A 31, 8B 31');

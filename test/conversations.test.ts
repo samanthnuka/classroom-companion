@@ -287,7 +287,7 @@ describe('the whole pilot school in conversation', () => {
     await turn('anita', 'Speaks a task', '[voice note] 8B homework: read chapter 4', () => w.voice('anita', '8B homework: read chapter 4'), /I heard[\s\S]*When is it due/);
     await press('anita', 'Speaks a task', 'Tomorrow', /Draft for 8B/);
     await press('anita', 'Speaks a task', 'Discard', /Discarded/);
-    await turn('anita', 'Sends a photo', '[photo]', () => w.photo('anita', 'board'), /can’t attach/);
+    await turn('anita', 'Sends a photo', '[photo]', () => w.photo('anita', 'board'), /Got it[\s\S]*Now tell me the task/);
     await say('anita', 'Names a class that is not hers', '9A homework: read pages 2 to 5 by Thursday', /don’t teach 9A/);
     await say('anita', 'Uses the commands', '/help', /Type a task/);
     await say('anita', 'Uses the commands', '/app', /Open Classroom Companion/);

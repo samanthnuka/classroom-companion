@@ -8,7 +8,7 @@ import type { Button } from '../telegram/api';
 
 export type OutboxKind =
   | 'assignment' | 'change' | 'cancel' | 'reminder' | 'feedback'
-  | 'teacher_alert' | 'teacher_note' | 'digest' | 'vacancy';
+  | 'teacher_alert' | 'teacher_note' | 'digest' | 'vacancy' | 'file';
 
 export interface RenderContext {
   kind: OutboxKind;
@@ -27,7 +27,10 @@ export interface RenderContext {
   teacherName: string | null;
 }
 
-export interface Rendered { text: string; buttons?: Button[][] }
+/** `file` means "send this Telegram file with the text as its caption" instead of a message. */
+export interface Rendered { text: string; buttons?: Button[][]; file?: { kind: 'photo' | 'document'; fileId: string } }
+
+const attached = (n: number) => `📎 ${n > 1 ? `${n} files are` : 'A file is'} attached below.`;
 
 export const openApp = (publicUrl: string | null, label = 'Open app'): Button[] =>
   publicUrl ? [{ text: label, webApp: publicUrl }] : [];
@@ -81,16 +84,30 @@ export function render(c: RenderContext): Rendered | null {
     }
     case 'feedback': {
       const verdict = c.payload.decision === 'needs_revision' ? '🔁 Please redo and send it again.' : '✅ Marked complete.';
+      const said = String(c.payload.text ?? '') || (c.payload.files ? attached(c.payload.files) : '');
       return {
-        text: `💬 ${who}, feedback on "${c.title}" from ${c.teacherName ?? 'your teacher'}:\n\n${c.payload.text}\n\n${verdict}`,
+        text: `💬 ${who}, feedback on "${c.title}" from ${c.teacherName ?? 'your teacher'}:\n\n${said ? `${said}\n\n` : ''}${verdict}`,
         buttons: [openApp(c.publicUrl, 'See in app')],
       };
     }
-    case 'teacher_note':
+    case 'teacher_note': {
+      const said = String(c.payload.text ?? '') || (c.payload.files ? attached(c.payload.files) : '');
       return {
-        text: `✉️ ${who}, a message from ${c.teacherName ?? 'your teacher'} about "${c.title}":\n\n${c.payload.text}`,
+        text: `✉️ ${who}, a message from ${c.teacherName ?? 'your teacher'} about "${c.title}":\n\n${said}`,
         buttons: c.workStatus && isOpen(c.workStatus) ? [[{ text: 'Working on it ✍️', data: `work:${c.workId}` }, { text: 'Still stuck 🙋', data: `stuck:${c.workId}` }]] : undefined,
       };
+    }
+
+    // A file the teacher attached: it follows the message it belongs to, and is dropped with it.
+    case 'file': {
+      const task = c.payload.purpose === 'task';
+      if (task && (c.assignmentStatus !== 'published' || !c.workStatus || !isOpen(c.workStatus))) return null;
+      const from = task ? `${subject}${c.title}` : `From ${c.teacherName ?? 'your teacher'}`;
+      return {
+        text: `📎 ${from}${c.payload.name ? ` · ${c.payload.name}` : ''}`,
+        file: { kind: c.payload.kind === 'photo' ? 'photo' : 'document', fileId: String(c.payload.fileId) },
+      };
+    }
 
     case 'teacher_alert': {
       const name = `${c.studentName} (${c.className})`;

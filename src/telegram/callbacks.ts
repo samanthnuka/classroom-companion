@@ -3,6 +3,7 @@
 
 import { deny, ownsStudent, requireOwnWork, requireTeacherAssignment, requireTeacherWork, teaches } from '../domain/access';
 import { getAssignment } from '../domain/assignments';
+import { clearTray } from '../domain/attachments';
 import { acknowledge, getWork, raiseFlag, receivedInClass, reportBlocked, reportProgress } from '../domain/work';
 import { SHOW_IN_CLASS } from '../domain/status';
 import { run } from '../lib/db';
@@ -89,6 +90,9 @@ export async function handleCallback(ctx: Ctx, data: string): Promise<unknown> {
     case 'pluss': return teacher.moveSet(ctx, idsOf(a), b === '7' ? 7 : 1);
     case 'discs': return teacher.discardSet(ctx, idsOf(a));
     case 'secs': return teacher.splitSet(ctx, idsOf(a), Number(b));
+    // Files for a draft (or both drafts of a set): the ids are checked in each of these.
+    case 'addfile': return teacher.askForFile(ctx, idsOf(a));
+    case 'nofile': return teacher.dropFiles(ctx, idsOf(a));
     case 'due': {
       const pending = await takeState(ctx, 'need_due');
       if (!pending) return say(ctx, 'That was a while ago. Send the task again please.');
@@ -115,6 +119,7 @@ export async function handleCallback(ctx: Ctx, data: string): Promise<unknown> {
     case 'cxl': return teacher.cancel(ctx, id);
     case 'fbk': {
       const w = await requireTeacherWork(ctx.db, ctx.p, id);
+      await clearTray(ctx.db, me);
       await setState(ctx, 'feedback', { workId: id });
       const full = (await getWork(ctx.db, w.id))!;
       const last = await ctx.db.prepare(
@@ -131,13 +136,14 @@ export async function handleCallback(ctx: Ctx, data: string): Promise<unknown> {
         }
         preview = `${last.name} sent ${what} · ${when}\n\n`;
       }
-      return say(ctx, `${preview}Type your feedback for "${full.title}".`, [openApp(ctx.publicUrl, 'Open in app'), [{ text: '✖ Cancel', data: 'nvm' }]]);
+      return say(ctx, `${preview}Type your feedback for "${full.title}". You can send a photo or file with it, or instead of words.`, [openApp(ctx.publicUrl, 'Open in app'), [{ text: '✖ Cancel', data: 'nvm' }]]);
     }
     case 'fd': return teacher.feedbackDecision(ctx, a === 'needs_revision' ? 'needs_revision' : 'completed');
     case 'reply': {
       await requireTeacherWork(ctx.db, ctx.p, id);
+      await clearTray(ctx.db, me);
       await setState(ctx, 'reply', { workId: id });
-      return say(ctx, 'Type your reply. I will pass it to the student.', [[{ text: '✖ Cancel', data: 'nvm' }]]);
+      return say(ctx, 'Type your reply, or send a photo or file (words are optional). I will pass it to the student.', [[{ text: '✖ Cancel', data: 'nvm' }]]);
     }
     case 'recv': {
       await requireTeacherWork(ctx.db, ctx.p, id);

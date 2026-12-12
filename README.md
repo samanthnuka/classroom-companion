@@ -18,10 +18,11 @@ right time, and turns forty messages into one short list.
 
 | In the bot chat | In the Mini App |
 |---|---|
-| Teacher types or says a task, a change, a question | Today: who needs attention, what to review |
+| Teacher types or says a task, a change, a question; a photo or file sent with it goes to the students | Today: who needs attention, what to review |
 | Draft card: tick students, or keep the whole class → **Send** | Tasks: every student's status, submissions, feedback history |
 | Student gets the task: **Got it / I'm stuck / I'll show it in class** | Student: a tile for each subject with the teacher's name, to do, done, feedback |
 | Student replies in plain words, sends photos, files, voice | Coordinator: classes at a glance, add classes, people, quiet hours |
+| Teacher answers a stuck student, in words or with a photo or file | Attach a file to a task, feedback or a reply; a student hands in a photo or PDF |
 | Reminders, alerts, feedback, morning briefing; swipe to reply on an alert | A task form that works with no language model |
 | Student asks what is pending; coordinator asks how each class is doing | 🔔 Alerts on every dashboard, with a number on the tab |
 
@@ -155,6 +156,8 @@ family phone can hold two siblings, and one adult can be a teacher and a coordin
 | Another subject's task in a shared class | | title and teacher only, in the same-day warning | |
 | Class roster and invite codes | | own classes | own school |
 | Student work and submitted files | own | tasks they manage | never |
+| Files a teacher attached (to a task, feedback or a reply) | those on their own work | those on tasks they manage | never |
+| A file chosen but not yet attached | only the person who chose it | only the person who chose it | |
 | Class counts, teachers, quiet hours | | | own school |
 | Add, move, make inactive, transfer or delete students; add, replace, make inactive or delete teachers; approve cover | | | own school |
 
@@ -211,6 +214,40 @@ the same 404 as a record that does not exist, logged as `access_denied`. A share
 list by the *Only <teacher>* choice in the same way as every other teacher screen. The number on the tab is
 asked for once a minute and when the app comes back to the front, with `summary=1` (no list).
 Code: [src/domain/alerts.ts](src/domain/alerts.ts), tests in [test/alerts.test.ts](test/alerts.test.ts).
+
+## Attachments
+
+**A file is never required.** A task, a reply and a hand-in all work with words alone: “a + b = c, a = 1,
+b = 2, what is c?” needs no file. A file is an extra, and every screen says so.
+
+| Who | Can attach | In the bot | In the Mini App |
+|---|---|---|---|
+| Teacher | To a new task | Send the photo or file with the task as its caption, or send it first and the task next, or press **📎 Add file** on the draft card (**🗑 Remove files** takes them off again) | **📎 Attach files** on the task form |
+| Teacher | To a task that is already out | | **📎 Add file** on the task; students get it at once |
+| Teacher | To feedback | After **Give feedback**, send the words, a file, or both | A file in the feedback box |
+| Teacher | To a reply to a stuck student or a question | After **Reply** (or swipe to reply on the alert), send words, a file, or both; an album is one reply | A file in the **Message** box |
+| Student | To an answer | Send the photo or file in the chat, as before | **Hand in an answer → 📷 Add a photo or file** (words are optional too) |
+
+- **Where the bytes live.** In Telegram. A row in the `attachments` table is a `file_id`, a name and who may see
+  it. Nothing is stored in D1 or in a bucket, so there is nothing to clean up on a schedule.
+- **From the app.** The file is posted to `/api/uploads`, which hands it to Telegram (into the sender's own chat,
+  silently) and gets a `file_id` back. A form then lists the ids it wants to attach. Up to 5 files each of up to
+  10 MB, as photos, PDF, Word, Excel, PowerPoint, text or CSV (checked by ending, since browsers often leave the
+  type blank), at most 40 a day per person. An upload nobody attached is forgotten after two days.
+- **From the chat.** Whatever Telegram gives the bot. A file sent with no words waits 30 minutes in a tray for the
+  next task. To put one on a draft that is already showing, press **📎 Add file** on its card first.
+- **Delivery.** A task's files follow its message as separate messages through the same outbox, so quiet hours,
+  retries and de-duplication apply and a retried form never sends a file twice. A file added to a task that is
+  already out goes only to students who still have it open; a cancelled task sends none.
+- **Access.** Opening a file (`GET /api/attachments/:id/file`) is checked like any other id, in
+  [src/domain/access.ts](src/domain/access.ts): the teacher who manages the task, or a student who has that work,
+  and for feedback and replies the student it was written to. The coordinator never opens files. A stranger's id is the
+  same 404 as one that does not exist, logged as `access_denied`. The table is created on first use, so a deploy
+  needs no setup step.
+
+Code: [src/domain/attachments.ts](src/domain/attachments.ts); tests in
+[test/attachments.test.ts](test/attachments.test.ts) (app and rules) and
+[test/attachments-chat.test.ts](test/attachments-chat.test.ts) (the bot), and the end-to-end run uploads a 9 MB PDF.
 
 ## Identity model
 
@@ -485,7 +522,9 @@ feed the Activity tab. Names and message text stay in the database and are not p
 - A section of more than 80 students is narrowed in the app, not on the draft card.
 - The Talk to list looks at current work only. It does not score a student's history of missed
   deadlines.
-- Teachers cannot attach files to a task.
+- Files from the app are limited to 10 MB and the types listed under *Attachments*. Files sent in chat are not
+  checked by this app, only by Telegram. A file is shown by name; there is no in-app PDF viewer, it is saved from
+  the app and opened on the phone.
 - Only a teacher who takes the same subject in both sections can give both at once. Everyone else asks twice, once per section.
 - A change applies to everyone who has the task, not to named students (the card says so).
 - A teacher with two subjects in one class gets the first subject on tasks made with the form.
@@ -495,7 +534,8 @@ feed the Activity tab. Names and message text stay in the database and are not p
 - One reminder pass reads at most 1,000 open items, those still worth reminding first. A larger
   deployment needs paging per school or a queue.
 - Morning briefings go out two a minute between 7 and 10 am, so about 360 teachers fit.
-- No schema migrations: tables are created if missing, never altered.
+- No schema migrations: tables are created if missing, never altered. (The `attachments` table is created
+  the first time a file is used, so adding it needed no setup step.)
 - The golden set is small and written for this project, not collected from the school. Fixes were
   tuned against it, so its score overstates how well new messages will be read.
 - The setup page is protected only by a long secret, with no rate limit.

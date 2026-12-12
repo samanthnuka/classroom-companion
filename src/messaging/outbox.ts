@@ -7,7 +7,7 @@ import type { Env } from '../env';
 import { getSetting, many, marks, nowIso, run } from '../lib/db';
 import { eventStatement } from '../lib/log';
 import { inQuietHours, quietEndsAt } from '../lib/time';
-import { sendMessage, TelegramError } from '../telegram/api';
+import { sendFile, sendMessage, TelegramError } from '../telegram/api';
 import { render, type OutboxKind } from './render';
 
 export const SEND_BATCH = 20; // stays inside the free-plan per-invocation limits
@@ -177,11 +177,13 @@ export async function flushOutbox(env: Env, now: Date = new Date()): Promise<Flu
     }
 
     try {
-      const sent = await sendMessage(env, c.chat_id, message.text, message.buttons);
+      const sent = message.file
+        ? await sendFile(env, c.chat_id, message.file.kind, message.file.fileId, message.text)
+        : await sendMessage(env, c.chat_id, message.text, message.buttons);
       // Recorded straight away (one round trip): if the Worker dies now, it must not send again.
       const writes = [
         db.prepare(`UPDATE outbox SET status = 'sent', sent_at = ?, chat_id = ?, tg_message_id = ? WHERE id = ?`)
-          .bind(stamp, c.chat_id, sent.message_id, row.id),
+          .bind(stamp, c.chat_id, sent.message_id ?? null, row.id),
       ];
       if (row.work_id && (row.kind === 'assignment' || row.kind === 'change')) {
         writes.push(db.prepare(`UPDATE work SET delivered_at = COALESCE(delivered_at, ?) WHERE id = ?`).bind(stamp, row.work_id));

@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { runSetup } from './admin/setup';
 import { safeEqual, webhookSecret } from './api/auth';
 import { api } from './api/routes';
+import { purgeUploads } from './domain/attachments';
 import { sendMorningDigests } from './domain/digest';
 import { runReminders } from './domain/reminders';
 import type { Env } from './env';
@@ -73,6 +74,10 @@ export async function tick(env: Env, now: Date = new Date()) {
       await run(env.DB, `DELETE FROM chat_state WHERE expires_at < ?`, nowIso(now));
       // A dashboard link is dead after ten minutes; its used-up mark is only kept a day.
       await run(env.DB, `DELETE FROM settings WHERE key LIKE 'link:%' AND value < ?`, nowIso(new Date(now.getTime() - 86400_000)));
+      // An album's claim (see the teacher's chat) only matters for a minute.
+      await run(env.DB, `DELETE FROM settings WHERE key LIKE 'album:%' AND json_extract(value, '$.at') < ?`, nowIso(new Date(now.getTime() - 3_600_000)));
+      // A file someone chose but never attached is forgotten after two days.
+      await purgeUploads(env.DB, now);
     }
   });
 }

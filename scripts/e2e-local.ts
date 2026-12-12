@@ -31,12 +31,38 @@ interface Sent { chat_id: number; message_id: number; text: string; buttons: { t
 const sent: Sent[] = [];
 const names = new Map<number, string>();
 
-const readBody = (req: IncomingMessage) =>
-  new Promise<any>((resolve) => {
-    let data = '';
-    req.on('data', (c) => (data += c));
-    req.on('end', () => resolve(data.startsWith('{') ? JSON.parse(data) : {}));
+const readRaw = (req: IncomingMessage) =>
+  new Promise<Buffer>((resolve) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => resolve(Buffer.concat(chunks)));
   });
+
+/** A multipart form (a file upload from the Worker): its text fields, and the file's name, size and type. */
+function parseMultipart(raw: Buffer, contentType: string) {
+  const boundary = /boundary=(?:"([^"]+)"|([^;]+))/.exec(contentType)?.slice(1).find(Boolean) ?? '';
+  const fields: Record<string, any> = {};
+  // latin1 keeps one character per byte, so lengths are the real sizes.
+  for (const part of raw.toString('latin1').split(`--${boundary}`).slice(1, -1)) {
+    const cut = part.indexOf('\r\n\r\n');
+    const head = part.slice(0, cut);
+    const name = /name="([^"]+)"/.exec(head)?.[1];
+    if (!name) continue;
+    const bytes = part.slice(cut + 4, -2);
+    const filename = /filename="([^"]*)"/.exec(head)?.[1];
+    fields[name] = filename === undefined ? Buffer.from(bytes, 'latin1').toString('utf8') : { name: filename, size: bytes.length, type: /content-type: ([^\r\n]+)/i.exec(head)?.[1] ?? '' };
+  }
+  return fields;
+}
+
+const readBody = async (req: IncomingMessage) => {
+  const raw = await readRaw(req);
+  const type = req.headers['content-type'] ?? '';
+  if (type.startsWith('multipart/form-data')) return parseMultipart(raw, type);
+  const data = raw.toString();
+  return data.startsWith('{') ? JSON.parse(data) : {};
+};
+let uploads = 0;
 
 const telegram = createServer(async (req, res) => {
   if (req.url!.startsWith('/file/')) return void res.end(photo);
@@ -54,8 +80,19 @@ const telegram = createServer(async (req, res) => {
     result = { message_id: message.message_id };
   }
   if (method === 'sendPhoto' || method === 'sendDocument' || method === 'sendVoice') {
-    sent.push({ chat_id: body.chat_id, message_id: 5000 + sent.length, text: `[${method}] ${body.caption}`, buttons: [] });
-    console.log(`   bot → ${names.get(body.chat_id)}: [${method}] ${body.caption}`);
+    const message_id = 5000 + sent.length;
+    const chat_id = Number(body.chat_id);
+    const file = body.photo ?? body.document ?? body.voice;
+    const uploaded = typeof file === 'object'; // the Worker handed over the bytes (a file chosen in the app)
+    sent.push({ chat_id, message_id, text: `[${method}${uploaded ? ` upload ${file.name} ${file.size} bytes` : ` ${file}`}] ${body.caption}`, buttons: [] });
+    console.log(`   bot → ${names.get(chat_id)}: [${method}${uploaded ? ` upload ${file.name} ${file.size} bytes` : ''}] ${body.caption}`);
+    result = { message_id };
+    if (uploaded) {
+      const id = `uploaded-${++uploads}`;
+      result = method === 'sendPhoto'
+        ? { message_id, photo: [{ file_id: `${id}-small`, file_size: 10 }, { file_id: id, file_unique_id: `u-${id}`, file_size: file.size }] }
+        : { message_id, document: { file_id: id, file_unique_id: `u-${id}`, file_size: file.size, mime_type: file.type, file_name: file.name } };
+    }
   }
   res.setHeader('content-type', 'application/json');
   res.end(JSON.stringify({ ok: true, result }));
@@ -251,6 +288,43 @@ async function scenario() {
   check('scheduled handler ran', tick.ok && !!(await fetch(`${APP}/healthz`).then((r) => r.json() as any)).lastJobRun);
   check('assignment state is still there', again[0]?.completed === 1);
   check('no duplicate messages after restart', sent.length === countBefore);
+
+  heading('8. Files: a teacher attaches one to a task, a student hands in photos (on the real runtime)');
+  const bytes = (n: number, type: string, name: string) => ({ body: Buffer.alloc(n, 7), type, name });
+  const upload = async (who: Who, name: string, type: string, size: number) => {
+    const res = await fetch(`${APP}/api/uploads?name=${encodeURIComponent(name)}`, {
+      method: 'POST', headers: { authorization: `tma ${initData(who)}`, 'content-type': type }, body: bytes(size, type, name).body,
+    });
+    return { status: res.status, body: (await res.json()) as any };
+  };
+  // A big one first: the Worker must pass 9 MB on to Telegram without trouble.
+  const big = await upload('Anita', 'worksheet.pdf', 'application/pdf', 9 * 1024 * 1024);
+  check('a 9 MB PDF is accepted and handed to Telegram', big.status === 200 && big.body.file?.name === 'worksheet.pdf');
+  check('Telegram received all 9 MB of it', sent.some((m) => m.chat_id === PEOPLE.Anita && m.text.includes(`upload worksheet.pdf ${9 * 1024 * 1024} bytes`)));
+  check('a file that is too big is refused', (await upload('Anita', 'huge.pdf', 'application/pdf', 11 * 1024 * 1024)).status === 413);
+  check('a program is refused', (await upload('Anita', 'run.exe', 'application/x-msdownload', 100)).status === 415);
+
+  const cls = (await api('Anita', '/teacher/classes')).body.classes[0].classId;
+  const made = await api('Anita', '/teacher/assignments', {
+    classId: cls, title: 'Read chapter 5', instructions: 'The worksheet has the questions.', dueLocal: '2026-12-28T18:00', requestId: 'e2e-file-task', attachmentIds: [big.body.file.id],
+  });
+  check('a task is made with the file attached', made.status === 200 && made.body.recipients > 0);
+  await sleep(500);
+  const aarav = sent.filter((m) => m.chat_id === PEOPLE.Aarav);
+  const at = aarav.findIndex((m) => m.text.includes('Read chapter 5'));
+  check('the student gets the task, and the file right behind it', at >= 0 && /^\[sendDocument uploaded-1\] 📎/.test(aarav[at + 1]?.text ?? ''));
+  const open = (await api('Aarav', `/student/${me}/work`)).body.todo.find((w: any) => w.title === 'Read chapter 5');
+  const file = await fetch(`${APP}/api/attachments/${open?.files?.[0]?.id}/file`, { headers: { authorization: `tma ${initData('Aarav')}` } });
+  check('the student opens the teacher’s file', file.status === 200 && (await file.arrayBuffer()).byteLength > 0);
+  const other = await fetch(`${APP}/api/attachments/${open?.files?.[0]?.id}/file`, { headers: { authorization: `tma ${initData('Vikram')}` } });
+  check('a teacher of another section cannot', other.status === 404);
+
+  const photoUp = await upload('Aarav', 'page1.jpg', 'image/jpeg', 300_000);
+  check('the student’s photo goes to Telegram as a photo', photoUp.status === 200 && photoUp.body.file?.kind === 'photo');
+  const handed = await api('Aarav', `/student/work/${open.workId}/submit`, { text: '', attachmentIds: [photoUp.body.file.id], requestId: 'e2e-file-answer' });
+  check('the photo is handed in as the answer, with no typed words', handed.status === 200 && handed.body.result === 'received');
+  const row = (await api('Anita', `/teacher/assignments/${made.body.assignmentId}`)).body.work.find((w: any) => w.name === 'Aarav Sharma');
+  check('the teacher sees it, and can open it', row?.submissions?.[0]?.kind === 'photo' && (await fetch(`${APP}/api/submissions/${row.submissions[0].id}/file`, { headers: { authorization: `tma ${initData('Anita')}` } })).status === 200);
 }
 
 async function main() {

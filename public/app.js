@@ -137,6 +137,79 @@ async function copy(value) {
   catch { toast(value); }
 }
 
+// ------------------------------------------------------------------ files ---
+// A file is never required. The app sends it first (POST /uploads), gets an id back, and the form that
+// follows lists the ids. The file itself stays in Telegram; here it is only fetched back to be shown.
+const MAX_FILE_MB = 10;
+const MAX_FILES = 5;
+const FILE_TYPES = 'image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv';
+const sizeText = (n) => (n == null ? '' : n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`);
+const STILL_SENDING = 'Still sending your file. One moment.';
+
+async function uploadFile(file) {
+  if (file.size > MAX_FILE_MB * 1048576) throw new Error(`“${file.name}” is over ${MAX_FILE_MB} MB. Send a smaller one, or a photo of it.`);
+  const res = await fetch(`/api/uploads?name=${encodeURIComponent(file.name)}`, {
+    method: 'POST',
+    headers: { ...authHeaders(), 'content-type': file.type || 'application/octet-stream' },
+    body: file,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(data.error ?? 'Could not attach that file'), { status: res.status });
+  return data.file;
+}
+
+/**
+ * A "📎 Attach" button with the chosen files listed under it. Files are sent as soon as they are chosen, so
+ * a form only has to pass on their ids. Nothing chosen is fine: ids() is then empty and the form still goes.
+ */
+function attachPicker({ label = '📎 Attach files', hint = 'optional', max = MAX_FILES } = {}) {
+  const sent = []; // { id, name, size }
+  let sending = 0;
+  const list = h('div', { class: 'files' });
+  const input = h('input', { type: 'file', multiple: true, accept: FILE_TYPES, hidden: true });
+  const paint = () => list.replaceChildren(
+    ...sent.map((f) => h('span', { class: 'file-chip' },
+      h('span', { class: 'name' }, `${f.kind === 'photo' ? '🖼️' : '📎'} ${f.name}`), h('small', null, sizeText(f.size)),
+      h('button', { type: 'button', 'aria-label': `Remove ${f.name}`, onclick: () => { sent.splice(sent.indexOf(f), 1); paint(); } }, '✕'))),
+    ...(sending ? [h('span', { class: 'file-chip busy' }, sending === 1 ? 'Sending file…' : `Sending ${sending} files…`)] : []));
+  const pick = h('button', { class: 'btn ghost sm', type: 'button', onclick: () => input.click() }, label);
+  input.addEventListener('change', async () => {
+    const all = [...input.files];
+    input.value = ''; // so choosing the same file again still counts
+    const chosen = all.slice(0, Math.max(0, max - sent.length - sending));
+    if (chosen.length < all.length) toast(`Up to ${max} files at a time.`);
+    sending += chosen.length;
+    paint();
+    for (const file of chosen) {
+      try { sent.push(await uploadFile(file)); } catch (err) { toast(err.message); } finally { sending--; paint(); }
+    }
+  });
+  return {
+    node: h('div', { class: 'attach' }, h('div', { class: 'attach-row' }, pick, hint ? h('span', { class: 'muted small' }, hint) : null), input, list),
+    ids: () => sent.map((f) => f.id),
+    busy: () => sending > 0,
+  };
+}
+
+/** Files that came with a task, a reply or feedback. Tapping one loads it; the server checks who is asking. */
+function fileList(files) {
+  if (!files?.length) return null;
+  return h('div', { class: 'files' }, files.map((f) => {
+    const shown = h('div', { class: 'file-shown' });
+    const open = button(`${f.kind === 'photo' ? '🖼️' : '📎'} ${f.name}`, async () => {
+      const res = await fetch(`/api/attachments/${f.id}/file`, { headers: authHeaders() });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? 'Could not load the file');
+      const blob = await res.blob(); // the server labels only plain images as such, so nothing here can run
+      const url = URL.createObjectURL(blob);
+      shown.append(
+        blob.type.startsWith('image/') ? h('img', { class: 'preview', src: url, alt: f.name }) : null,
+        h('a', { class: 'file-save', href: url, download: f.name }, `Save ${f.name}`));
+      open.remove();
+    }, 'ghost sm');
+    return h('div', { class: 'file-item' }, open, shown);
+  }));
+}
+
 const STATUS_COLOUR = { assigned: 'grey', acknowledged: 'blue', in_progress: 'blue', blocked: 'red', submitted: 'amber', needs_revision: 'amber', completed: 'green', cancelled: 'grey', excused: 'grey' };
 const REASON_COLOUR = { stuck: 'red', stuck_answered: 'blue', question: 'amber', not_received: 'amber', not_linked: 'grey', unreachable: 'grey', overdue: 'red', overdue_silent: 'red', overdue_unseen: 'red', overdue_stuck: 'red', not_seen: 'amber', seen_silent: 'amber', cant_upload: 'blue', redo: 'blue' };
 const EVENT_LABEL = {
@@ -564,7 +637,8 @@ function submissionView(s) {
 
 const feedbackView = (f) => h('div', { class: `bubble ${f.decision === 'completed' ? 'good' : 'redo'}` },
   h('div', { class: 'row' }, chip(f.decision === 'completed' ? 'Complete' : 'Redo', f.decision === 'completed' ? 'green' : 'amber'), h('span', { class: 'muted' }, f.at)),
-  h('div', { class: 'pre', style: 'margin-top:4px' }, f.text));
+  f.text ? h('div', { class: 'pre', style: 'margin-top:4px' }, f.text) : null,
+  fileList(f.files));
 
 DETAIL.assignment = async ({ id, focus }) => {
   const { assignment: a, work } = await api(`/teacher/assignments/${id}`);
@@ -576,11 +650,15 @@ DETAIL.assignment = async ({ id, focus }) => {
 
   const row = (w) => {
     const requestId = uid();
-    const feedbackBox = h('textarea', { placeholder: 'Feedback the student will receive' });
-    const messageBox = h('textarea', { placeholder: 'Message to this student', hidden: true });
+    const feedbackBox = h('textarea', { placeholder: 'Feedback the student will receive (or just attach a file)' });
+    const feedbackFiles = attachPicker({ label: '📎 Attach a file' });
+    const messageBox = h('textarea', { placeholder: 'Message to this student (or just attach a file)' });
+    const messageFiles = attachPicker({ label: '📎 Attach a file' });
+    const messageArea = h('div', { hidden: true }, messageBox, messageFiles.node);
     const send = (decision) => async () => {
-      if (!feedbackBox.value.trim()) return toast('Write a line of feedback first.');
-      await api(`/teacher/work/${w.workId}/feedback`, { method: 'POST', body: { text: feedbackBox.value, decision, requestId: `${requestId}-${decision}` } });
+      if (feedbackFiles.busy()) return toast(STILL_SENDING);
+      if (!feedbackBox.value.trim() && !feedbackFiles.ids().length) return toast('Write some feedback, or attach a file.');
+      await api(`/teacher/work/${w.workId}/feedback`, { method: 'POST', body: { text: feedbackBox.value.trim(), decision, attachmentIds: feedbackFiles.ids(), requestId: `${requestId}-${decision}` } });
       toast('Feedback sent');
       return refresh();
     };
@@ -595,15 +673,16 @@ DETAIL.assignment = async ({ id, focus }) => {
         ? h('div', { class: 'muted', style: 'margin-top:6px' }, w.status === 'submitted' ? `Said earlier: “${w.note}”` : `“${w.note}”`) : null,
       w.submissions.map(submissionView),
       w.feedback.map(feedbackView),
-      w.status === 'submitted' ? [h('div', { style: 'margin-top:10px' }, feedbackBox), h('div', { class: 'actions' }, button('✅ Complete', send('completed'), 'good'), button('🔁 Needs redo', send('needs_revision'), 'ghost'))] : null,
+      w.status === 'submitted' ? [h('div', { style: 'margin-top:10px' }, feedbackBox, feedbackFiles.node), h('div', { class: 'actions' }, button('✅ Complete', send('completed'), 'good'), button('🔁 Needs redo', send('needs_revision'), 'ghost'))] : null,
       a.status === 'published' && w.status !== 'submitted' ? [
-        messageBox,
+        messageArea,
         h('div', { class: 'actions' },
           isOpen && w.linked ? button('Nudge', async () => toast((await api(`/teacher/work/${w.workId}/nudge`, { method: 'POST' })).message), 'ghost sm') : null,
           w.linked ? button('Message', async () => {
-            if (messageBox.hidden) { messageBox.hidden = false; messageBox.focus(); return; }
-            if (!messageBox.value.trim()) return toast('Type a message first.');
-            await api(`/teacher/work/${w.workId}/message`, { method: 'POST', body: { text: messageBox.value, requestId: uid() } });
+            if (messageArea.hidden) { messageArea.hidden = false; messageBox.focus(); return; }
+            if (messageFiles.busy()) return toast(STILL_SENDING);
+            if (!messageBox.value.trim() && !messageFiles.ids().length) return toast('Write a message, or attach a file.');
+            await api(`/teacher/work/${w.workId}/message`, { method: 'POST', body: { text: messageBox.value.trim(), attachmentIds: messageFiles.ids(), requestId: uid() } });
             toast('Sent');
             return refresh();
           }, 'ghost sm') : null,
@@ -612,6 +691,15 @@ DETAIL.assignment = async ({ id, focus }) => {
   };
 
   let confirmCancel = false;
+  const moreFiles = attachPicker({ label: '📎 Choose files', hint: a.status === 'published' ? 'students get them right away' : 'they go out with the task' });
+  const moreArea = h('div', { class: 'panel', hidden: true }, moreFiles.node,
+    h('div', { class: 'actions' }, button('Add to this task', async () => {
+      if (moreFiles.busy()) return toast(STILL_SENDING);
+      if (!moreFiles.ids().length) return toast('Choose a file first.');
+      await api(`/teacher/assignments/${a.id}/files`, { method: 'POST', body: { attachmentIds: moreFiles.ids() } });
+      toast(a.status === 'published' ? 'Added. Students are getting it.' : 'Added');
+      return refresh();
+    })));
   const nodes = [
     backLink(),
     h('div', { class: 'card work', style: `--h:${look.hue}` }, h('div', { class: 'pad' },
@@ -620,15 +708,18 @@ DETAIL.assignment = async ({ id, focus }) => {
           h('div', { class: 'grow' }, h('h3', null, a.title), h('div', { class: 'muted' }, `${a.className} · ${a.subject ?? ''} · due ${a.due}`))),
         chip(a.status === 'draft' ? 'Draft, not sent' : a.status === 'cancelled' ? 'Cancelled' : a.className, a.status === 'draft' ? 'amber' : 'grey')),
       h('div', { class: 'pre', style: 'margin-top:12px' }, a.instructions),
+      fileList(a.files),
       work.length ? [h('div', { style: 'margin-top:14px' }, bar(p, work.length)), legend(p)] : null,
       a.status !== 'cancelled' ? h('div', { class: 'actions' },
         a.status === 'draft' ? button('✅ Send to students', async () => { await api(`/teacher/assignments/${a.id}/publish`, { method: 'POST' }); toast('Sent'); return refresh(); }) : null,
         button('✏️ Edit', () => open({ type: 'form', edit: a }), 'ghost'),
+        button('📎 Add file', () => { moreArea.hidden = !moreArea.hidden; }, 'ghost'),
         button('Cancel task', async () => {
           if (!confirmCancel) { confirmCancel = true; return toast('Tap “Cancel task” again to confirm. Students will be told.'); }
           await api(`/teacher/assignments/${a.id}/cancel`, { method: 'POST' });
           return refresh();
-        }, 'danger')) : null)),
+        }, 'danger')) : null,
+      a.status !== 'cancelled' ? moreArea : null)),
     sectionTitle('Students', work.length),
     h('div', { class: 'cards' }, work.map(row)),
   ];
@@ -648,6 +739,7 @@ DETAIL.form = async ({ edit }) => {
   const dueAt = (days) => { const d = new Date(Date.now() + days * 86400000); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T20:00`; };
   const title = h('input', { maxLength: 120, value: edit?.title ?? '', placeholder: 'Exercise 4.2, Q1–Q8' });
   const instructions = h('textarea', { maxLength: 1500, value: edit?.instructions ?? '', placeholder: 'What should students do?' });
+  const files = attachPicker({ label: '📎 Attach files', hint: 'optional' });
   const due = h('input', { type: 'datetime-local', value: edit?.dueLocal ?? dueAt(1) });
   const studentsBox = h('div', { class: 'checks' });
   const studentsArea = h('div');
@@ -690,12 +782,14 @@ DETAIL.form = async ({ edit }) => {
 
   const submit = button(edit ? 'Save changes' : 'Send to students', async () => {
     if (!title.value.trim() || !instructions.value.trim()) return toast('Add a title and instructions.');
+    if (files.busy()) return toast(STILL_SENDING);
     if (edit) {
       const r = await api(`/teacher/assignments/${edit.id}`, { method: 'PATCH', body: { title: title.value, instructions: instructions.value, dueLocal: due.value } });
-      toast(r.changed ? (edit.status === 'draft' ? 'Saved' : 'Saved. Students who have it are being told.') : 'Nothing changed.');
+      if (files.ids().length) await api(`/teacher/assignments/${edit.id}/files`, { method: 'POST', body: { attachmentIds: files.ids() } });
+      toast(r.changed || files.ids().length ? (edit.status === 'draft' ? 'Saved' : 'Saved. Students who have it are being told.') : 'Nothing changed.');
       return open({ type: 'assignment', id: edit.id });
     }
-    const base = { title: title.value, instructions: instructions.value, dueLocal: due.value, requestId };
+    const base = { title: title.value, instructions: instructions.value, dueLocal: due.value, attachmentIds: files.ids(), requestId };
     if (choice === 'both') {
       const r = await api('/teacher/assignments', { method: 'POST', body: { ...base, classIds: bothClasses.map((c) => c.classId) } });
       toast(r.status === 'already' ? 'Already sent' : `Sent to ${r.recipients} students: ${r.sections.map((s) => `${s.className} ${s.recipients}`).join(', ')}`);
@@ -718,6 +812,10 @@ DETAIL.form = async ({ edit }) => {
       edit ? null : [h('label', null, 'Class'), picker],
       h('label', null, 'Title'), title,
       h('label', null, 'Instructions'), instructions,
+      h('label', null, 'Files (optional)'),
+      edit?.files?.length ? [h('div', { class: 'muted small' }, 'Already on this task:'), fileList(edit.files)] : null,
+      files.node,
+      h('div', { class: 'muted small', style: 'margin-top:6px' }, 'Only if the task needs one, like a worksheet or a picture. A question such as “a + b = c, a = 1, b = 2, what is c?” needs no file.'),
       h('label', null, 'Due (school time)'), due, quickDue,
       clashBox,
       edit ? null : [h('label', null, 'Students'), studentsArea],
@@ -790,7 +888,9 @@ function stepper(status) {
 function workCard(w, actions, { feature = false, expanded = false, isNew = false } = {}) {
   const look = subjectLook(w.subject);
   const noteBox = h('textarea', { placeholder: 'What is confusing?', hidden: true });
-  const answerBox = h('textarea', { placeholder: 'Type your answer', hidden: true });
+  const answerBox = h('textarea', { placeholder: 'Type your answer (or just add a photo or file)' });
+  const answerFiles = attachPicker({ label: '📷 Add a photo or file' });
+  const answerArea = h('div', { hidden: true }, answerBox, answerFiles.node);
   const requestId = uid();
   const act = (action, note) => api(`/student/work/${w.workId}/action`, { method: 'POST', body: { action, ...(note ? { note } : {}) } });
   const done = async (msg) => { toast(msg); await show(); };
@@ -805,11 +905,12 @@ function workCard(w, actions, { feature = false, expanded = false, isNew = false
     h('div', { class: 'body' },
       h('div', { class: 'muted' }, `Due ${w.due}`),
       h('div', { class: 'pre', style: 'margin-top:8px' }, w.instructions),
+      fileList(w.files),
       stepper(w.status),
       w.submissions.map(submissionView),
       w.feedback.map(feedbackView),
       actions ? [
-        noteBox, answerBox,
+        noteBox, answerArea,
         h('div', { class: 'actions' },
           w.status === 'assigned' ? button('Got it ✅', async () => done((await act('acknowledge')).ok ? 'Noted' : 'Already noted'), next === 'ack' ? '' : 'ghost') : null,
           !['submitted', 'in_progress'].includes(w.status) ? button('Working on it ✍️', async () => done((await act('progress')).ok ? 'Good going' : CLOSED), next === 'work' ? '' : 'ghost') : null,
@@ -818,9 +919,10 @@ function workCard(w, actions, { feature = false, expanded = false, isNew = false
             return done((await act('block', noteBox.value.trim())).ok ? 'Your teacher has been told' : CLOSED);
           }, 'ghost') : null,
           button(w.status === 'submitted' ? 'Add more' : 'Hand in an answer', async () => {
-            if (answerBox.hidden) { answerBox.hidden = false; answerBox.focus(); return; }
-            if (!answerBox.value.trim()) return toast('Type your answer first.');
-            const { result } = await api(`/student/work/${w.workId}/submit`, { method: 'POST', body: { text: answerBox.value, requestId } });
+            if (answerArea.hidden) { answerArea.hidden = false; answerBox.focus(); return; }
+            if (answerFiles.busy()) return toast(STILL_SENDING);
+            if (!answerBox.value.trim() && !answerFiles.ids().length) return toast('Type your answer, or add a photo or file.');
+            const { result } = await api(`/student/work/${w.workId}/submit`, { method: 'POST', body: { text: answerBox.value.trim(), attachmentIds: answerFiles.ids(), requestId } });
             return done(result === 'closed' ? CLOSED : result === 'duplicate' ? 'You already sent that' : 'Handed in ✅');
           }, next === 'answer' ? '' : 'ghost')),
       ] : null));
@@ -865,7 +967,7 @@ VIEWS['student.todo'] = async () => {
     todo.length ? [sectionTitle('⭐ Up next'), workCard(todo[0], true, { feature: true })] : h('div', { class: 'card', style: 'margin-top:14px' }, emptyState('🎉', 'Nothing due right now. Enjoy your free time!')),
     todo.length > 1 ? [sectionTitle('Coming up', todo.length - 1), h('div', { class: 'stack' }, todo.slice(1).map((w) => workCard(w, true)))] : null,
     waiting.length ? [sectionTitle('📨 Sent, waiting for your teacher', waiting.length), h('div', { class: 'stack' }, waiting.map((w) => workCard(w, true)))] : null,
-    todo.length ? h('div', { class: 'card muted', style: 'margin-top:14px' }, `To send a photo, file or voice note, use the Telegram chat${tg?.close ? '. ' : '.'}`,
+    todo.length ? h('div', { class: 'card muted', style: 'margin-top:14px' }, `To hand in a photo or PDF here, open a task and tap “Hand in an answer”. Voice notes go in the Telegram chat${tg?.close ? '. ' : '.'}`,
       tg?.close ? button('Go to chat', async () => tg.close(), 'ghost sm') : null) : null,
   ];
 };

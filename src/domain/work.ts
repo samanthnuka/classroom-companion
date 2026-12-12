@@ -239,7 +239,7 @@ export async function addPages(db: D1Database, pages: NewFile[]) {
 
 export async function giveFeedback(
   db: D1Database,
-  f: { workId: number; teacherId: number; text: string; decision: 'completed' | 'needs_revision'; sourceKey: string },
+  f: { workId: number; teacherId: number; text: string; decision: 'completed' | 'needs_revision'; sourceKey: string; files?: number },
 ): Promise<'sent' | 'duplicate' | 'not_allowed'> {
   const existing = await one(db, 'SELECT id FROM feedback WHERE source_key = ?', f.sourceKey);
   if (existing) return 'duplicate';
@@ -255,7 +255,7 @@ export async function giveFeedback(
   if (!inserted) return 'duplicate';
   await enqueue(db, {
     schoolId: w.school_id, kind: 'feedback', studentId: w.student_id, workId: w.id, assignmentId: w.assignment_id,
-    payload: { text: f.text.slice(0, 1500), decision: f.decision }, dedupeKey: `feedback:${f.sourceKey}`,
+    payload: { text: f.text.slice(0, 1500), decision: f.decision, files: f.files ?? 0 }, dedupeKey: `feedback:${f.sourceKey}`,
   });
   await record(db, { type: 'feedback_sent', schoolId: w.school_id, classId: w.class_id, assignmentId: w.assignment_id, studentId: w.student_id, actorUserId: f.teacherId, detail: f.decision });
   return 'sent';
@@ -274,7 +274,7 @@ export async function receivedInClass(db: D1Database, workId: number, teacherId:
   return ok;
 }
 
-export async function sendTeacherNote(db: D1Database, w: WorkRow, text: string, teacherId: number, sourceKey: string) {
+export async function sendTeacherNote(db: D1Database, w: WorkRow, text: string, teacherId: number, sourceKey: string, files = 0) {
   // Answering clears the flag. They did reply, so they must not go back to counting as silent.
   if (w.flag === 'question' || w.flag === 'cant_upload') await transition(db, w.id, 'acknowledge', teacherId);
   // An empty blocked_at means "stuck, and the teacher has answered": no check-in or escalation follows.
@@ -288,7 +288,7 @@ export async function sendTeacherNote(db: D1Database, w: WorkRow, text: string, 
   );
   await enqueue(db, {
     schoolId: w.school_id, kind: 'teacher_note', studentId: w.student_id, workId: w.id, assignmentId: w.assignment_id,
-    payload: { text: text.slice(0, 1500) }, dedupeKey: `note:${sourceKey}`,
+    payload: { text: text.slice(0, 1500), files }, dedupeKey: `note:${sourceKey}`,
   });
   await record(db, { type: 'teacher_replied', schoolId: w.school_id, classId: w.class_id, assignmentId: w.assignment_id, studentId: w.student_id, actorUserId: teacherId });
 }

@@ -2,11 +2,12 @@
 // code picks the class (only ones this teacher teaches), works out the date, and shows a
 // card. Nothing is sent to students until the teacher taps it.
 
-import { many, one, run } from '../lib/db';
+import { getSetting, many, nowIso, one, run } from '../lib/db';
 import { record } from '../lib/log';
 import { addDays, formatWhen, localParts, resolveDeadline, type DeadlineSpec } from '../lib/time';
-import { bothSections, deny, managedFilter, requireTaskSet, requireTeacherAssignment, requireTeacherWork, sectionGroups, type TeachingGrant } from '../domain/access';
+import { bothSections, deny, managedFilter, requireTaskSet, requireTeacherAssignment, requireTeacherWork, sectionGroups, type TeachingGrant, type UploadRow } from '../domain/access';
 import { createDraft, getAssignment, sameDayWorkload, updateAssignment, cancelAssignment, publishAssignment } from '../domain/assignments';
+import { attach, copyTaskFiles, removeDraftFiles, sendWorkFiles, taskFiles, trayFile, trayUploads } from '../domain/attachments';
 import { composeDigest } from '../domain/digest';
 import { schoolSummary } from '../domain/school';
 import { giveFeedback, getWork, sendTeacherNote } from '../domain/work';
@@ -50,8 +51,12 @@ export async function handleTeacher(ctx: Ctx, m: Incoming) {
   if (!ctx.p.teaching.length && ctx.p.coordinatorOf.length) return schoolBriefing(ctx);
   let text = m.text;
 
-  if (m.file) {
-    if (m.file.kind !== 'voice') return say(ctx, 'I can’t attach files to tasks yet. Describe the task in text or a voice note.');
+  if (m.file && m.file.kind !== 'voice') {
+    // A photo or a file goes where the chat is waiting for one. With words on it and nothing waiting, the
+    // words are the task, and the file goes with it.
+    if (await teacherFile(ctx, m)) return;
+    text = m.text;
+  } else if (m.file) {
     const audio = await downloadFile(ctx.env, m.file.fileId);
     const heard = audio ? await transcribe(ctx.env, audio.bytes, 'voice.ogg', m.file.mime ?? 'audio/ogg') : null;
     if (!heard) return say(ctx, 'I could not read that voice note. Please type it, or use the form.', [openApp(appUrl(ctx, 'new=1'), 'New task form')]);
@@ -63,10 +68,7 @@ export async function handleTeacher(ctx: Ctx, m: Incoming) {
   const state = await peekState(ctx);
   if (state?.state === 'feedback') {
     await setState(ctx, 'feedback_decide', { workId: state.data.workId, text, key: sourceKey(ctx, m.messageId) });
-    return say(ctx, `Your feedback:\n“${text}”\n\nMark it as?`, [
-      [{ text: '✅ Complete', data: 'fd:completed' }, { text: '🔁 Needs redo', data: 'fd:needs_revision' }],
-      [{ text: '✖ Cancel', data: 'nvm' }],
-    ]);
+    return decisionCard(ctx, text);
   }
   if (state?.state === 'reply') {
     await clearState(ctx);
@@ -111,7 +113,7 @@ export async function handleTeacher(ctx: Ctx, m: Incoming) {
   }
 
   if (intent.intent === 'create_assignment') {
-    return createFromIntent(ctx, intent, original, sourceKey(ctx, m.messageId), forcedClass);
+    return createFromIntent(ctx, intent, original, sourceKey(ctx, m.messageId), forcedClass, m.albumId);
   }
 
   if (!open.length) return say(ctx, 'There are no open tasks to change.');
@@ -123,6 +125,114 @@ export async function handleTeacher(ctx: Ctx, m: Incoming) {
     return say(ctx, 'Which task do you mean?', choices.slice(0, 8).map((a) => [{ text: `${a.class_name}: ${a.title}`.slice(0, 60), data: `chg:${a.id}` }]));
   }
   return proposeChange(ctx, intent, target.id);
+}
+
+/** The decision on a piece of feedback: what it says, how many files go with it, and how to mark it. */
+async function decisionCard(ctx: Ctx, text: string) {
+  const n = (await trayUploads(ctx.db, ctx.p.user.id, ctx.now)).length;
+  const said = [text && `“${text}”`, n && `📎 ${n} file${n === 1 ? '' : 's'}`].filter(Boolean).join('\n');
+  return say(ctx, `Your feedback:\n${said}\n\nMark it as?`, [
+    [{ text: '✅ Complete', data: 'fd:completed' }, { text: '🔁 Needs redo', data: 'fd:needs_revision' }],
+    [{ text: '✖ Cancel', data: 'nvm' }],
+  ]);
+}
+
+/**
+ * Photos or files picked together arrive as separate messages with one album id. The first one looked
+ * at claims it and answers; the rest read what it decided, so one album gets one answer.
+ */
+async function claimAlbum(ctx: Ctx, albumId: string | undefined, target: Record<string, unknown>) {
+  if (!albumId) return { first: true, target };
+  const key = `album:${ctx.chatId}:${albumId}`;
+  const made = await run(ctx.db, `INSERT OR IGNORE INTO settings (key, value) VALUES (?,?)`, key, JSON.stringify({ ...target, at: nowIso(ctx.now) }));
+  if (made) return { first: true, target };
+  const row = await getSetting(ctx.db, key);
+  return { first: false, target: (row ? JSON.parse(row) : {}) as Record<string, any> };
+}
+
+/** The drafts an album went to, so pieces that come in after the draft was made join it. */
+const albumMadeDrafts = (ctx: Ctx, albumId: string, ids: number[]) =>
+  run(ctx.db, `UPDATE settings SET value = ? WHERE key = ?`, JSON.stringify({ kind: 'draft', ids, at: nowIso(ctx.now) }), `album:${ctx.chatId}:${albumId}`);
+
+/**
+ * Sends a file to the student as part of a reply. `words` opens the message (empty when the file is all
+ * there is); null adds to a message already sent (the rest of an album).
+ */
+async function replyWith(ctx: Ctx, workId: number, upload: UploadRow, key: string, words: string | null) {
+  const scope = await requireTeacherWork(ctx.db, ctx.p, workId);
+  const work = (await getWork(ctx.db, scope.id))!;
+  if (words !== null) await sendTeacherNote(ctx.db, work, words, ctx.p.user.id, key, 1);
+  await sendWorkFiles(ctx.db, work, 'note', await attach(ctx.db, [upload], { purpose: 'note', workId: work.id, ref: key }));
+}
+
+/** Puts a file on drafts that have not gone out. Returns how many drafts took it. */
+async function addToDrafts(ctx: Ctx, ids: number[], upload: UploadRow) {
+  let n = 0;
+  for (const id of ids) {
+    const draft = await openDraft(ctx, id);
+    if (!draft) continue;
+    await attach(ctx.db, [upload], { purpose: 'task', assignmentId: draft.id });
+    n++;
+  }
+  return n;
+}
+
+/**
+ * A photo or file from a teacher. What the chat is waiting for decides where it goes: a reply goes to the
+ * student now; feedback keeps it for the decision; "add a file" puts it on the draft. Anything else holds
+ * it for the task about to be described. Returns false when it carries the words of a new task (the
+ * caption), which then go on as if typed.
+ */
+async function teacherFile(ctx: Ctx, m: Incoming): Promise<boolean> {
+  const state = await peekState(ctx);
+  const caption = m.text.trim();
+  const upload = await trayFile(ctx.db, ctx.p, m.file!);
+
+  if (state?.state === 'reply') {
+    const { first, target } = await claimAlbum(ctx, m.albumId, { kind: 'reply', workId: state.data.workId });
+    // The words (if any) go once; each file follows. "Sent" is said once for the whole album.
+    await replyWith(ctx, Number(target.workId ?? state.data.workId), upload, sourceKey(ctx, m.messageId), first ? caption : null);
+    if (first) {
+      await clearState(ctx);
+      await say(ctx, `Sent to the student.${await quietNote(ctx)}`);
+    }
+    return true;
+  }
+
+  if (state?.state === 'feedback' || state?.state === 'feedback_decide') {
+    const { first } = await claimAlbum(ctx, m.albumId, { kind: 'feedback' });
+    if (state.state === 'feedback_decide') {
+      if (first) await say(ctx, '📎 Added. Choose Complete or Needs redo on the card above.');
+      return true;
+    }
+    if (!first) return true;
+    await setState(ctx, 'feedback_decide', { workId: state.data.workId, text: caption, key: sourceKey(ctx, m.messageId) });
+    await decisionCard(ctx, caption);
+    return true;
+  }
+
+  if (state?.state === 'draft_files') {
+    const { first } = await claimAlbum(ctx, m.albumId, { kind: 'draft_files' });
+    const ids = state.data.ids as number[];
+    const n = await addToDrafts(ctx, ids, upload);
+    // The card again, so the file shows on it and its buttons are current. Send more, or tap Send.
+    if (first) await (n ? (ids.length > 1 ? showSet(ctx, ids) : showDraft(ctx, ids[0])) : say(ctx, 'That draft has already gone out. Add the file to it from the app.'));
+    return true;
+  }
+
+  const { first, target } = await claimAlbum(ctx, m.albumId, { kind: 'tray' });
+  // The rest of an album that was already answered goes where the first piece went.
+  if (!first && target.kind === 'draft') {
+    await addToDrafts(ctx, target.ids as number[], upload);
+    return true;
+  }
+  if (!first && target.kind === 'reply') {
+    await replyWith(ctx, Number(target.workId), upload, sourceKey(ctx, m.messageId), null);
+    return true;
+  }
+  if (caption) return false;
+  if (first) await say(ctx, `📎 Got it. Now tell me the task (for example ${teacherExample(ctx.p.teaching[0]?.className)}), or send more files first.`);
+  return true;
 }
 
 // Where a teacher addresses a class: the start of the message, or after "for", "to" or "class".
@@ -149,7 +259,7 @@ function classesListed(message: string): string[] {
  * exception is a teacher who takes the same subject in two sections: "Both" makes a task for each,
  * together, and each section's task is its own from then on.
  */
-export async function createFromIntent(ctx: Ctx, intent: TeacherIntent, original: string, key: string, classId?: number) {
+export async function createFromIntent(ctx: Ctx, intent: TeacherIntent, original: string, key: string, classId?: number, albumId?: string) {
   const classes = uniqueClasses(ctx);
   // Which classes are addressed is read from the teacher's own words, not from the model.
   const listed = classesListed(original);
@@ -227,6 +337,8 @@ export async function createFromIntent(ctx: Ctx, intent: TeacherIntent, original
   }
 
   const warning = notMine.length ? `⚠️ You don’t teach ${notMine.join(' or ')}, so there is no draft for it.` : undefined;
+  // Files sent just before (or with) these words go on every draft made from them.
+  const files = await trayUploads(ctx.db, ctx.p.user.id, ctx.now);
   const made: number[] = [];
   for (const g of targets) {
     // A task is filed under a subject this teacher actually teaches there, whatever the model guessed.
@@ -244,8 +356,10 @@ export async function createFromIntent(ctx: Ctx, intent: TeacherIntent, original
       // The first section keeps the message's own key; the others hang off it, so asking again finds the same drafts.
       sourceKey: g === targets[0] ? key : `${key}:with:${g.classId}`,
     });
+    await attach(ctx.db, files, { purpose: 'task', assignmentId: assignment.id });
     made.push(assignment.id);
   }
+  if (albumId) await albumMadeDrafts(ctx, albumId, made);
   const saidNext = !!intent.deadline?.said_next;
   return both ? showSet(ctx, made, saidNext, warning) : showDraft(ctx, made[0], saidNext, warning);
 }
@@ -284,12 +398,14 @@ export async function showDraft(ctx: Ctx, assignmentId: number, saidNext = false
   const notJoined = (picked.length ? picked : roster).filter((r) => r.user_id == null).length;
   const clash = await sameDayWorkload(ctx.db, a.class_id, a.due_at, tz, a.id);
   const choosable = roster.length > 1 && roster.length <= MOST_NAMES;
+  const files = (await taskFiles(ctx.db, [a.id])).get(a.id) ?? [];
 
   const lines = [
     `📝 Draft for ${grant.className}${a.subject ? ` · ${a.subject}` : ''}`,
     '',
     a.title,
     a.instructions,
+    ...(files.length ? [`📎 ${listNames(files.map((f) => f.name), 5)}`] : []),
     '',
     `⏰ Due ${formatWhen(a.due_at, tz)}`,
     `👥 ${picked.length ? listNames(picked.map((r) => r.name), 8) : `Whole class (${roster.length})`}${notJoined ? ` — ${notJoined} not joined yet` : ''}`,
@@ -319,6 +435,7 @@ export async function showDraft(ctx: Ctx, assignmentId: number, saidNext = false
     ...(edit ? [{ text: '✏️ Edit', webApp: edit }] : []),
     { text: '✖ Discard', data: `disc:${a.id}` },
   ]);
+  buttons.push([{ text: '📎 Add file', data: `addfile:${a.id}` }, ...(files.length ? [{ text: '🗑 Remove files', data: `nofile:${a.id}` }] : [])]);
   if (picked.length) buttons.push([{ text: '👥 Whole class instead', data: `who:${a.id}:0` }]);
   if (choosable) {
     const names = buttonNames(roster);
@@ -367,11 +484,13 @@ export async function showSet(ctx: Ctx, ids: number[], saidNext = false, warning
   const total = rosters.reduce((n, r) => n + r.length, 0);
   const notJoined = rosters.flat().filter((r) => r.user_id == null).length;
 
+  const files = (await taskFiles(ctx.db, [first.id])).get(first.id) ?? [];
   const lines = [
     `📝 Draft for ${names.join(' + ')}${first.subject ? ` · ${first.subject}` : ''}`,
     '',
     first.title,
     first.instructions,
+    ...(files.length ? [`📎 ${listNames(files.map((f) => f.name), 5)}`] : []),
     '',
     `⏰ Due ${formatWhen(first.due_at, tz)}`,
     `👥 ${names.map((n, i) => `${n} (${rosters[i].length})`).join(' + ')}, whole classes${notJoined ? ` — ${notJoined} not joined yet` : ''}`,
@@ -395,6 +514,7 @@ export async function showSet(ctx: Ctx, ids: number[], saidNext = false, warning
       ...(saidNext ? [{ text: '📅 I meant a week later', data: `pluss:${idList}:7` }] : []),
       { text: '✖ Discard', data: `discs:${idList}` },
     ],
+    [{ text: '📎 Add file', data: `addfile:${idList}` }, ...(files.length ? [{ text: '🗑 Remove files', data: `nofile:${idList}` }] : [])],
   ];
   return present(ctx, lines.join('\n'), buttons, redraw);
 }
@@ -475,6 +595,7 @@ async function joinSections(ctx: Ctx, a: NonNullable<Awaited<ReturnType<typeof g
     } else if (twin.status !== 'draft') {
       return say(ctx, `${s.className} already has this task.`);
     }
+    await copyTaskFiles(ctx.db, a.id, twin.id);
     ids.push(twin.id);
   }
   // Whole sections: any names ticked on this one are dropped, as when a draft moves section.
@@ -627,8 +748,12 @@ export async function cancel(ctx: Ctx, assignmentId: number) {
 export async function feedbackDecision(ctx: Ctx, decision: 'completed' | 'needs_revision') {
   const pending = await takeState(ctx, 'feedback_decide');
   if (!pending) return say(ctx, 'That feedback was already sent or has expired.');
-  await requireTeacherWork(ctx.db, ctx.p, pending.workId);
-  const r = await giveFeedback(ctx.db, { workId: pending.workId, teacherId: ctx.p.user.id, text: pending.text, decision, sourceKey: pending.key });
+  const scope = await requireTeacherWork(ctx.db, ctx.p, pending.workId);
+  // The files sent since "Give feedback" was tapped go with it.
+  const files = await trayUploads(ctx.db, ctx.p.user.id, ctx.now);
+  if (!pending.text && !files.length) return say(ctx, 'Type your feedback or send a file first.');
+  const r = await giveFeedback(ctx.db, { workId: pending.workId, teacherId: ctx.p.user.id, text: pending.text, decision, sourceKey: pending.key, files: files.length });
+  if (r !== 'not_allowed') await sendWorkFiles(ctx.db, scope, 'feedback', await attach(ctx.db, files, { purpose: 'feedback', workId: scope.id, ref: pending.key }));
   const replies = { sent: `✅ Feedback sent.${await quietNote(ctx)}`, duplicate: 'Already sent ✅', not_allowed: 'That work is not waiting for review any more.' };
   return say(ctx, replies[r]);
 }
@@ -694,7 +819,21 @@ export function help(ctx: Ctx) {
   const both = group ? `\n• “${group.sections.map((s) => s.className).join(' and ')}: learn the poem by Friday” gives each section a task` : '';
   return say(
     ctx,
-    `Tell me things like:\n• ${teacherExample(ctx.p.teaching[0]?.className)}${both}\n• “Lab report is due Monday not Friday”\n• “Cancel the lab report”\n• “Who is at risk this week?”\n\nCommands: /today /new /app /switch`,
+    `Tell me things like:\n• ${teacherExample(ctx.p.teaching[0]?.className)}${both}\n• “Lab report is due Monday not Friday”\n• “Cancel the lab report”\n• “Who is at risk this week?”\n• A photo or file sent with the task as its caption goes to the students with it\n\nCommands: /today /new /app /switch`,
     [openApp(ctx.publicUrl)],
   );
+}
+
+/** "Add file" on a draft (or both drafts of a set): the next photos or files go onto it. */
+export async function askForFile(ctx: Ctx, ids: number[]) {
+  const open: number[] = [];
+  for (const id of ids) if (await openDraft(ctx, id)) open.push(id);
+  if (!open.length) return say(ctx, 'That one is already sent. To add a file to a sent task, open it in the app.');
+  await setState(ctx, 'draft_files', { ids: open });
+  return say(ctx, 'Send the photo or file now (up to 5). It is added to the draft.', [[{ text: '✖ Cancel', data: 'nvm' }]]);
+}
+
+export async function dropFiles(ctx: Ctx, ids: number[]) {
+  for (const id of ids) if (await openDraft(ctx, id)) await removeDraftFiles(ctx.db, id);
+  return say(ctx, 'Took the files off the draft. Nothing else changed.');
 }

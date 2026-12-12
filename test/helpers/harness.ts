@@ -39,6 +39,9 @@ export interface Sent {
   buttons: { text: string; data?: string; url?: string }[];
 }
 
+/** A file someone chose in the app, as it reached the fake Telegram. */
+export interface Uploaded { chatId: number; method: string; name: string; size: number; mime: string; caption: string; fileId: string }
+
 export class World {
   env: Env;
   sent: Sent[] = [];
@@ -51,6 +54,11 @@ export class World {
   readonly db: Stats = { queries: 0 };
   /** What the next voice note is heard as; empty means it cannot be read. */
   heard = '';
+  /** Files the app handed to Telegram (the bytes themselves are not kept). */
+  readonly uploads: Uploaded[] = [];
+  /** Make Telegram refuse these upload methods (400), or the chat (403), to see what the app does. */
+  refuseUpload: (method: string, chatId: number) => number | null = () => null;
+  private uploadSeq = 0;
   readonly people: Record<string, Person> = { ...PEOPLE };
   /** Database round trips made by each simulated Worker invocation. */
   readonly invocations: { what: string; queries: number }[] = [];
@@ -70,6 +78,7 @@ export class World {
     if (url.includes('/file/bot')) return new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]));
     if (url.startsWith('https://api.telegram.org/')) {
       const method = url.split('/').pop()!;
+      if (init?.body instanceof FormData) return this.upload(method, init.body);
       const body = JSON.parse(String(init?.body ?? '{}'));
       if (method === 'getMe') return Response.json({ ok: true, result: { username: 'cc_test_bot' } });
       if (method === 'getFile') return Response.json({ ok: true, result: { file_path: 'photos/file_1.jpg' } });
@@ -89,7 +98,11 @@ export class World {
         return Response.json({ ok: true, result: { message_id: old.messageId } });
       }
       if (method === 'sendPhoto' || method === 'sendDocument' || method === 'sendVoice') {
-        this.sent.push({ chatId: body.chat_id, messageId: ++this.messageId, text: `[${method} ${body.photo ?? body.document ?? body.voice}] ${body.caption}`, buttons: [] });
+        const code = this.failSend(body.chat_id);
+        if (code) return Response.json({ ok: false, error_code: code, description: code === 403 ? 'Forbidden: bot was blocked by the user' : 'Bad Request: wrong file identifier' });
+        const messageId = ++this.messageId;
+        this.sent.push({ chatId: body.chat_id, messageId, text: `[${method} ${body.photo ?? body.document ?? body.voice}] ${body.caption}`, buttons: [] });
+        return Response.json({ ok: true, result: { message_id: messageId } });
       }
       return Response.json({ ok: true, result: true });
     }
@@ -103,6 +116,38 @@ export class World {
     }
     throw new Error(`unexpected network call: ${url}`);
   };
+
+  /** The multipart upload of a file chosen in the app: Telegram keeps it and answers with a file_id. */
+  private upload(method: string, form: FormData): Response {
+    const chatId = Number(form.get('chat_id'));
+    const failed = this.refuseUpload(method, chatId);
+    if (failed) return Response.json({ ok: false, error_code: failed, description: failed === 403 ? 'Forbidden: bot was blocked by the user' : 'Bad Request: PHOTO_INVALID_DIMENSIONS' });
+    const part = (form.get('photo') ?? form.get('document')) as File;
+    const fileId = `up-${++this.uploadSeq}`;
+    const caption = String(form.get('caption') ?? '');
+    this.uploads.push({ chatId, method, name: part.name, size: part.size, mime: part.type, caption, fileId });
+    this.sent.push({ chatId, messageId: ++this.messageId, text: `[${method} ${fileId}] ${caption}`, buttons: [] });
+    const result = method === 'sendPhoto'
+      ? { message_id: this.messageId, photo: [{ file_id: `${fileId}-s`, file_unique_id: `u-${fileId}-s`, file_size: 100 }, { file_id: fileId, file_unique_id: `u-${fileId}`, file_size: part.size }] }
+      : { message_id: this.messageId, document: { file_id: fileId, file_unique_id: `u-${fileId}`, file_size: part.size, mime_type: part.type, file_name: part.name } };
+    return Response.json({ ok: true, result });
+  }
+
+  /** The app's file upload: the body is the file itself, its name is in the address. */
+  async uploadFile(who: Who, name: string, bytes: Uint8Array | number = 1000, mime = 'application/pdf') {
+    const data = typeof bytes === 'number' ? new Uint8Array(bytes).fill(1) : bytes;
+    const res = await this.counted(`POST /uploads`, () => app.request(`/api/uploads?name=${encodeURIComponent(name)}`, {
+      method: 'POST',
+      headers: { authorization: `tma ${this.initData(who)}`, 'content-type': mime, 'content-length': String(data.byteLength) },
+      body: data,
+    }, this.env));
+    return { status: res.status, body: (await res.json().catch(() => null)) as any };
+  }
+
+  /** Any request to the API, answered as it came (for files). */
+  raw(who: Who, path: string, init: RequestInit = {}) {
+    return app.request(`/api${path}`, { ...init, headers: { authorization: `tma ${this.initData(who)}`, ...(init.headers as Record<string, string>) } }, this.env);
+  }
 
   async setup() {
     await runSetup(this.env, 'seed', ORIGIN);
@@ -156,6 +201,11 @@ export class World {
 
   photo(who: Who, uniqueId: string, caption?: string, extra: Record<string, unknown> = {}) {
     return this.received(who, () => this.deliver(this.update(who, { caption, photo: [{ file_id: `file-${uniqueId}`, file_unique_id: uniqueId }], ...extra })));
+  }
+
+  document(who: Who, fileName: string, caption?: string, extra: Record<string, unknown> = {}) {
+    const id = `doc-${fileName}-${this.updateId}`;
+    return this.received(who, () => this.deliver(this.update(who, { caption, document: { file_id: id, file_unique_id: id, file_name: fileName, mime_type: 'application/pdf' }, ...extra })));
   }
 
   voice(who: Who, heard: string, extra: Record<string, unknown> = {}) {

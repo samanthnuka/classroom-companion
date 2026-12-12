@@ -6,6 +6,7 @@ import { record } from '../lib/log';
 import { localDayKey } from '../lib/time';
 import { ASAP, enqueueMany } from '../messaging/outbox';
 import { teacherNameSql } from './access';
+import { queueTaskFiles } from './attachments';
 import { OPEN_STATUSES } from './status';
 import { restoreExcusedWork } from './work';
 
@@ -100,6 +101,8 @@ export async function queueAssignmentMessages(db: D1Database, where: string, ...
       WHERE a.status = 'published' AND s.user_id IS NOT NULL AND w.status IN (${marks(OPEN_STATUSES.length)}) AND ${where}`,
     ASAP, now, ...OPEN_STATUSES, ...params,
   );
+  // The task's files go out right behind its message (and only to those who got the message).
+  await queueTaskFiles(db, where, ...params);
 }
 
 export async function updateAssignment(
