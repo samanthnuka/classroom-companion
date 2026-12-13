@@ -1,0 +1,105 @@
+# Scores the real model on the golden set (evals/cases.json) with `npm run eval`, so a change to a
+# prompt, or to the model, is measured before anyone relies on it.
+#
+# It runs when src/llm, src/lib/time.ts or evals change on main, every Monday morning (India time) to
+# catch a model that changed underneath us, and on demand from the Actions tab.
+#
+# It needs three repository secrets (Settings > Secrets and variables > Actions): LLM_API_KEY,
+# LLM_BASE_URL and LLM_MODEL. The README, under "Testing the language understanding", gives the values.
+# Without them the run says what is missing and does nothing. The secrets go only to the steps that
+# use them, never to `npm ci`, which runs other people's install scripts.
+name: Language check
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/llm/**'
+      - 'src/lib/time.ts'
+      - 'evals/**'
+      - '.github/workflows/eval.yml'
+  schedule:
+    - cron: '30 2 * * 1' # Mondays, 08:00 in India
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  settings:
+    name: Check the settings
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - id: check
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL || vars.LLM_BASE_URL }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL || vars.LLM_MODEL }}
+        run: |
+          missing=""
+          for name in LLM_API_KEY LLM_BASE_URL LLM_MODEL; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -z "$missing" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+          note="Not run: add$missing under Settings > Secrets and variables > Actions, then run it again."
+          { echo "### Language check did not run"; echo "$note"; } >> "$GITHUB_STEP_SUMMARY"
+          # Someone who pressed "Run workflow" is told loudly; an automatic run only warns.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            echo "::error::$note"
+            exit 1
+          fi
+          echo "::warning::$note"
+
+  score:
+    name: Score the golden set
+    needs: settings
+    if: needs.settings.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Run npm run eval
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL || vars.LLM_BASE_URL }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL || vars.LLM_MODEL }}
+        run: |
+          set +e
+          npm run eval 2>&1 | tee eval.log
+          code=${PIPESTATUS[0]}
+          {
+            echo "### Language check"
+            echo '```'
+            if grep -qE '^total ' eval.log; then grep -E '^(teacher|student|total) ' eval.log; else tail -n 15 eval.log; fi
+            echo '```'
+            if grep -q '^✘' eval.log; then
+              echo "Misread:"
+              echo '```'
+              grep '^✘' eval.log
+              echo '```'
+            fi
+            if grep -q '^model failure' eval.log; then
+              echo "The model itself failed on some calls:"
+              echo '```'
+              grep '^model failure' eval.log
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: language-check
+          path: evals/last-run.json
+          if-no-files-found: ignore

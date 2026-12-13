@@ -542,6 +542,15 @@ date that does not exist ("30 February") is asked again.
 - `npm run eval` scores the **real** model on [evals/cases.json](evals/cases.json) (38 messages in
   English and mixed Hindi/Telugu, including the pilot pack's examples) and fails below 85%. It calls
   the model over HTTP, so it needs `LLM_API_KEY`; it does not go through the `AI` binding.
+- The same check runs by itself on GitHub ([.github/workflows/eval.yml](.github/workflows/eval.yml)): when
+  `src/llm`, `src/lib/time.ts` or `evals` change on `main`, every Monday morning (India time) to catch a model
+  that changed underneath us, and on demand from the Actions tab. It needs three repository secrets:
+  `LLM_API_KEY` (a Cloudflare API token, made at Workers AI → Use REST API), `LLM_BASE_URL`
+  (`https://api.cloudflare.com/client/v4/accounts/<account id>/ai/v1`) and `LLM_MODEL`
+  (`@cf/openai/gpt-oss-120b`, the model the app itself uses). Pointed at Cloudflare's address, the eval sends
+  the same request the app's built-in model gets. Without the secrets it says what is missing and does
+  nothing. Below 85% it fails, and the run summary lists the messages it misread. Do not give the Worker an
+  `LLM_API_KEY` for this: that would switch the app off its built-in model.
 - In the running app (with `DEMO_MODE` on), coordinator → Health → **Check language understanding**
   runs the same 38 messages against whatever model is live, including Cloudflare's built-in one.
   On `gpt-oss-120b` (11 December 2026) it scored 26 of the first 30, then 28 and 30 after the misses were
