@@ -569,10 +569,16 @@ date that does not exist ("30 February") is asked again.
 
 ### Testing the language understanding
 
-- `npm test` uses a scripted model, including broken, hostile and low-confidence replies.
-- `npm run eval` scores the **real** model on [evals/cases.json](evals/cases.json) (38 messages in
-  English and mixed Hindi/Telugu, including the pilot pack's examples) and fails below 85%. It calls
-  the model over HTTP, so it needs `LLM_API_KEY`; it does not go through the `AI` binding.
+- `npm test` uses a scripted model, including broken, hostile and low-confidence replies. It also checks the golden
+  set itself, with no model ([test/golden-set.test.ts](test/golden-set.test.ts)): only keys the scorer reads (a
+  misspelt one would be ignored), real intents, and every expected date a real day with the right weekday that equals
+  what the app's own calendar code gives for the words.
+- `npm run eval` scores the **real** model on [evals/cases.json](evals/cases.json) (85 messages: 33 in English, 33 in
+  Hindi or Hinglish and 19 in Telugu, in Roman letters and in their own script, including the pilot pack's examples)
+  and fails below 85%. It calls the model over HTTP, so it needs `LLM_API_KEY`; it does not go through the `AI`
+  binding. Eight messages are marked `guard`: they are built to catch a *confident* wrong reading, such as "not done
+  yet" taken as done, `kal` or `parso` (each can also mean the past) taken as a past day, or "no homework today"
+  taken as a task. For those, being unsure is a pass and the harmful reading is not.
 - The same check runs by itself on GitHub ([.github/workflows/eval.yml](.github/workflows/eval.yml)): when
   `src/llm`, `src/lib/time.ts` or `evals` change on `main`, every Monday morning (India time) to catch a model
   that changed underneath us, and on demand from the Actions tab. It needs three repository secrets:
@@ -581,12 +587,16 @@ date that does not exist ("30 February") is asked again.
   (`@cf/openai/gpt-oss-120b`, the model the app itself uses). Pointed at Cloudflare's address, the eval sends
   the same request the app's built-in model gets. Without the secrets it says what is missing and does
   nothing. Below 85% it fails, and the run summary lists the messages it misread. Its first run, on
-  13 December 2026, scored 38 of 38. Do not give the Worker an `LLM_API_KEY` for this: that would switch the
-  app off its built-in model.
+  13 December 2026, scored 38 of 38. After 47 Hindi and Telugu messages were added, with no change to a prompt, the
+  run of 14 December scored 84 of 85 (teachers 40 of 41, students 44 of 44). The one miss is left in the set on
+  purpose: "aaj shaam 6 baje tak" (by 6 this evening) came out as 8 pm, the default time. The model did not pick up
+  the hour, and the rule that puts back a typed "by Thursday 6pm" reads English only. The teacher sees that time in
+  the draft before anything is sent. Do not give the Worker an `LLM_API_KEY` for this: that would switch the app off its built-in model.
 - In the running app (with `DEMO_MODE` on), coordinator → Health → **Check language understanding**
-  runs the same 38 messages against whatever model is live, including Cloudflare's built-in one.
-  On `gpt-oss-120b` (11 December 2026) it scored 26 of the first 30, then 28 and 30 after the misses were
-  fixed, and 38 of 38 on the last run that evening. Model output varies, so a later run can differ.
+  runs the same 85 messages against whatever model is live, including Cloudflare's built-in one, five at a time.
+  On `gpt-oss-120b` (11 December 2026, when the set had 38 messages) it scored 26 of the first 30, then 28 and 30
+  after the misses were fixed, and 38 of 38 on the last run that evening. Model output varies, so a later run can
+  differ.
 - As the product grows: add every real misread (with consent, names removed) to the golden set, and
   run it on every prompt or model change.
 
