@@ -17,4 +17,20 @@ describe('the documents that are submitted', () => {
       expect(note, heading).toContain(`## ${heading}`);
     }
   });
+
+  // The PRD is called one page. About 450 words with two small tables fills a page printed at 10 pt, so 480 is the ceiling:
+  // a feature that does not fit goes into the README, or replaces a line here.
+  it('keeps the PRD to about one page', () => {
+    expect(words('docs/PRD.md')).toBeLessThanOrEqual(480);
+  });
+
+  it('still covers what the assignment asks the PRD to cover', () => {
+    const prd = readFileSync(join(import.meta.dirname, '../docs/PRD.md'), 'utf8');
+    for (const heading of ['Target user', 'Problem', 'Success metrics', 'MVP cut', 'Plan']) {
+      expect(prd, heading).toContain(`## ${heading}`);
+    }
+    for (const part of ['Non-goals', 'Week 1', 'Week 4', 'Week 12', 'Cut, and why']) {
+      expect(prd, part).toContain(part);
+    }
+  });
 });
