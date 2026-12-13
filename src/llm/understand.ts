@@ -8,6 +8,7 @@ import { z } from 'zod';
 import type { Env } from '../env';
 import { formatWhen, localParts, WEEKDAYS, type PartOfDay } from '../lib/time';
 import { askJson, probe } from './client';
+import { hasTypedClock, typedClock, typedDueTime, typedPart, typedToday, typedWeekdays } from './typed-time';
 
 const blankToNull = (v: unknown) => (v === '' || v === 'null' || v === undefined ? null : v);
 const optionalText = (max: number) => z.preprocess(blankToNull, z.string().trim().max(max).nullable()).default(null);
@@ -136,9 +137,21 @@ const A_DATE = /\b\d{1,2}(?:st|nd|rd|th)\b|\b\d{1,2}[/-]\d{1,2}\b|\b(?:jan|feb|m
  * the teacher still sees the date before anything is sent.
  */
 export function groundDeadline(message: string, spec: TeacherIntent['deadline'], now: Date, tz: string): TeacherIntent['deadline'] {
+  // Hindi and Telugu, "aaj shaam 6 baje tak": read from what was typed, whatever the model made of it.
+  const due = typedDueTime(message);
+  if (due) {
+    const { day } = due;
+    return {
+      ...(spec ?? {}), type: day.type, days: day.type === 'relative' ? day.days : null, weekday: day.type === 'weekday' ? day.weekday : null,
+      day: null, month: null, hours: null, part_of_day: null, time: due.time,
+    } as TeacherIntent['deadline'];
+  }
   if (!spec || spec.type === 'none') return spec;
   const text = message.toLowerCase();
   const out = { ...spec };
+  // "6 baje" is a time of day, never "6 hours from now" (which is how the model has read it): with no day to go
+  // with it, there is no deadline, and the teacher is asked.
+  if (out.type === 'hours' && hasTypedClock(message)) return { ...out, type: 'none', hours: null };
 
   // "next Friday": the draft then offers "I meant a week later".
   if (/\bnext\s+(mon|tues?|wed(nes)?|thu(rs?)?|fri|sat(ur)?|sun)(day)?\b/.test(text)) out.said_next = true;
@@ -151,6 +164,13 @@ export function groundDeadline(message: string, spec: TeacherIntent['deadline'],
   const part = /\b(?:today|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)day|by|before)\s+(morning|noon|afternoon|evening|night)\b/.exec(text)?.[1];
   if (part && !out.part_of_day && !out.time) out.part_of_day = part as PartOfDay;
 
+  // "shaam 6 baje", "kal subah": the same two rules for Hindi and Telugu.
+  const onADay = out.type === 'relative' || out.type === 'weekday' || out.type === 'date';
+  const clock = typedClock(message);
+  if (onADay && clock && !out.time) out.time = clock;
+  const typedPartOfDay = typedPart(message);
+  if (onADay && typedPartOfDay && !out.part_of_day && !out.time) out.part_of_day = typedPartOfDay;
+
   // One weekday typed as the due day, and nothing else that dates it: that is the day. The live
   // model, asked on a Friday for "by Monday", has answered with Sunday.
   const typed = [...new Set([...text.matchAll(DUE_DAY)].map((m) => m[1].slice(0, 3)))];
@@ -162,8 +182,9 @@ export function groundDeadline(message: string, spec: TeacherIntent['deadline'],
   const today = localParts(now, tz);
   const readAsToday = (out.type === 'relative' && out.days === 0)
     || (out.type === 'date' && out.day === today.day && (out.month ?? today.month) === today.month);
-  const namesToday = new RegExp(`\\b(${DAY_NAMES[today.weekday]})\\b`).test(text);
-  if (readAsToday && namesToday && !/\b(today|tonight)\b/.test(text)) {
+  // "somvar" and "sommavaram" count as "Monday" here, and "aaj" and "ivvala" as "today".
+  const namesToday = new RegExp(`\\b(${DAY_NAMES[today.weekday]})\\b`).test(text) || typedWeekdays(message).includes(WEEKDAYS[today.weekday]);
+  if (readAsToday && namesToday && !/\b(today|tonight)\b/.test(text) && !typedToday(message)) {
     Object.assign(out, { type: 'weekday', weekday: WEEKDAYS[today.weekday], days: null, day: null, month: null });
   }
   return out;

@@ -306,3 +306,28 @@ describe('a teacher who also coordinates', () => {
     expect(brief.text).toMatch(/8A[^\n]*not joined[\s\S]*8B[^\n]*not joined/);
   });
 });
+
+describe('a deadline typed in Hindi', () => {
+  it('is drafted for the time that was typed, however the model read it', async () => {
+    const w = await new World().setup();
+    await w.join('anita');
+    // What the live model made of "aaj shaam 6 baje tak" (by 6 this evening) in four runs of eight: six hours from now.
+    w.model = (system, user) => (system.startsWith('You turn one Telegram message')
+      ? { intent: 'create_assignment', confidence: 0.95, class_name: '8B', subject: null, title: 'Worksheet', instructions: 'Send the worksheet', deadline: { type: 'hours', hours: 6 }, student_names: [], assignment_number: null }
+      : fakeModel(system, user));
+    const [card] = await w.say('anita', 'aaj shaam 6 baje tak ye worksheet bhej do');
+    expect(card.text).toContain('Mon 14 Dec, 6:00 pm');
+    expect(card.text).not.toContain('4:00 pm');
+  });
+
+  it('asks when only "6 baje" was typed and the model made it hours', async () => {
+    const w = await new World().setup();
+    await w.join('anita');
+    w.model = (system, user) => (system.startsWith('You turn one Telegram message')
+      ? { intent: 'create_assignment', confidence: 0.95, class_name: '8B', subject: null, title: 'Worksheet', instructions: 'Send the worksheet', deadline: { type: 'hours', hours: 6 }, student_names: [], assignment_number: null }
+      : fakeModel(system, user));
+    const reply = await w.say('anita', 'kal 6 baje tak ye worksheet bhej do');
+    expect(reply[0].text).toContain('When is it due?');
+    expect(await w.rows('SELECT id FROM assignments')).toHaveLength(0);
+  });
+});

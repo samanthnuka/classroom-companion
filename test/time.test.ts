@@ -133,3 +133,89 @@ describe('calendar days', () => {
     expect(isDayFrom(undefined, '2026-01-01')).toBe(false);
   });
 });
+
+// Hindi and Telugu, as typed. The first group is what the live model was seen to make of "aaj shaam 6 baje tak"
+// (by 6 this evening): "6 hours from now", no deadline, and Monday.
+describe('Hindi and Telugu times, typed', () => {
+  const read = (message: string, spec: DeadlineSpec | null, now = MON) => {
+    const out = groundDeadline(message, spec as any, at(now), 'Asia/Kolkata');
+    const r = resolveDeadline(out as DeadlineSpec, at(now), 'Asia/Kolkata');
+    return r.ok ? formatWhen(r.dueAt, 'Asia/Kolkata') : r.reason;
+  };
+
+  it('reads "by 6 this evening" whatever the model made of it', () => {
+    const message = 'aaj shaam 6 baje tak ye worksheet bhej do';
+    for (const seen of [
+      { type: 'hours', hours: 6 }, // 4:00 pm
+      { type: 'none' }, // no deadline
+      { type: 'weekday', weekday: 'mon', part_of_day: 'evening', time: '18:00' }, // next Monday
+      { type: 'relative', days: 0, part_of_day: 'afternoon' },
+      null,
+    ] as (DeadlineSpec | null)[]) expect(read(message, seen)).toBe('Mon 14 Dec, 6:00 pm');
+  });
+
+  it.each([
+    ['kal subah 9 baje tak jama karo', 'Tue 15 Dec, 9:00 am'],
+    ['parso dopahar 2 baje tak', 'Wed 16 Dec, 2:00 pm'],
+    ['parso dopahar 12 baje tak', 'Wed 16 Dec, 12:00 pm'],
+    ['shukravar shaam 5:30 baje tak', 'Fri 18 Dec, 5:30 pm'],
+    ['kal raat 9 baje tak', 'Tue 15 Dec, 9:00 pm'],
+    ['kal 6 baje shaam tak', 'Tue 15 Dec, 6:00 pm'],
+    ['kal shaam ko 6 baje tak', 'Tue 15 Dec, 6:00 pm'],
+    ['kal 18 baje tak', 'Tue 15 Dec, 6:00 pm'],
+    ['kal sham 6 bje se pehle', 'Tue 15 Dec, 6:00 pm'],
+    ['आज शाम ६ बजे तक', 'Mon 14 Dec, 6:00 pm'],
+    ['कल सुबह 9 बजे तक', 'Tue 15 Dec, 9:00 am'],
+    ['ivvala sayantram 6 gantalaku varaku', 'Mon 14 Dec, 6:00 pm'],
+    ['repu udayam 9 gantalaku lopu', 'Tue 15 Dec, 9:00 am'],
+    ['sukravaram sayantram 5 gantalaku varaku', 'Fri 18 Dec, 5:00 pm'],
+    ['ellundi ratri 8 gantalaku varaku', 'Wed 16 Dec, 8:00 pm'],
+    ['ఈ రోజు సాయంత్రం 6 గంటలకు వరకు', 'Mon 14 Dec, 6:00 pm'],
+    ['రేపు ఉదయం ౯ గంటలకు వరకు', 'Tue 15 Dec, 9:00 am'],
+  ])('reads %s', (message, expected) => {
+    // Whatever day type the model gave, or none: the typed day, hour and part of the day win.
+    for (const seen of [{ type: 'relative', days: 3 }, { type: 'none' }, { type: 'hours', hours: 6 }] as DeadlineSpec[]) {
+      expect(read(message, seen)).toBe(expected);
+    }
+  });
+
+  it('keeps the day the model read, and adds the typed time or part of the day', () => {
+    // A time with its part of the day, but no "by": the same as "tomorrow at 7:30 am" in English.
+    expect(read('kal shaam 6 baje test hai, chapter 3 padho', { type: 'relative', days: 1 })).toBe('Tue 15 Dec, 6:00 pm');
+    expect(read('kal subah tak chapter 3 padho', { type: 'relative', days: 1 })).toBe('Tue 15 Dec, 8:00 am');
+    expect(read('shaam tak ye karo', { type: 'relative', days: 0 })).toBe('Mon 14 Dec, 6:00 pm');
+    expect(read('परसों रात तक', { type: 'relative', days: 2 })).toBe('Wed 16 Dec, 8:00 pm');
+    // The model's own time stands.
+    expect(read('kal shaam 6 baje test hai', { type: 'relative', days: 1, time: '17:00' })).toBe('Tue 15 Dec, 5:00 pm');
+  });
+
+  it('leaves to the model what it cannot be sure of', () => {
+    // No part of the day: 6 in the morning or in the evening?
+    expect(read('kal 6 baje tak', { type: 'relative', days: 1 })).toBe('Tue 15 Dec, 8:00 pm');
+    // ...but 6 baje is never "6 hours from now", so there is no deadline and the teacher is asked.
+    expect(read('kal 6 baje tak', { type: 'hours', hours: 6 })).toBe('missing');
+    // There is no 2 in the evening, and two different times are not one deadline.
+    expect(read('shaam 2 baje tak', { type: 'relative', days: 0 })).toBe('Mon 14 Dec, 8:00 pm');
+    expect(read('raat 12 baje tak', { type: 'relative', days: 1 })).toBe('Tue 15 Dec, 8:00 pm');
+    expect(read('aaj shaam 5 baje tak ya kal subah 9 baje tak', { type: 'relative', days: 1 })).toBe('Tue 15 Dec, 8:00 pm');
+    expect(read('kal subah 9 baje tak, shaam 6 baje tak', { type: 'relative', days: 1 })).toBe('Tue 15 Dec, 8:00 pm');
+    expect(read('kal subah 9 baje shaam tak', { type: 'relative', days: 1 })).toBe('Tue 15 Dec, 8:00 pm'); // morning or evening?
+    // "In 3 hours" has no clock word, so it stays hours.
+    expect(read('3 ghante mein bhej do', { type: 'hours', hours: 3 })).toBe('Mon 14 Dec, 1:00 pm');
+    // Not a deadline: no "by" and no part of the day that goes with a day.
+    expect(read('shaam ko class mein dekhenge', { type: 'relative', days: 1 })).toBe('Tue 15 Dec, 8:00 pm');
+    // A day and a time with no "by" are not made into a deadline when the model found none.
+    expect(read('kal shaam 6 baje class hai', { type: 'none' })).toBe('missing');
+    // A time that has gone is not moved to tomorrow.
+    expect(read('aaj shaam 6 baje tak', { type: 'none' }, '2026-12-14T19:00:00')).toBe('past');
+  });
+
+  it('counts a Hindi or Telugu weekday, said on that weekday, as next week, and "aaj" as today', () => {
+    expect(read('lab report somvar ko dena hai, shukravar ko nahi', { type: 'relative', days: 0 })).toBe('Mon 21 Dec, 8:00 pm');
+    expect(read('sommavaram varaku lab report ivvandi', { type: 'relative', days: 0 })).toBe('Mon 21 Dec, 8:00 pm');
+    expect(read('सोमवार तक लैब रिपोर्ट', { type: 'date', day: 14, month: 12 })).toBe('Mon 21 Dec, 8:00 pm');
+    expect(read('aaj somvar hai, aaj hi jama karo', { type: 'relative', days: 0 })).toBe('Mon 14 Dec, 8:00 pm');
+    // A day that is not today is left alone.
+    expect(read('shukravar tak lab report', { type: 'relative', days: 0 })).toBe('Mon 14 Dec, 8:00 pm');
+  });
+});
