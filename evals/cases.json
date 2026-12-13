@@ -45,6 +45,8 @@
       "expect": { "intent": "change_assignment", "assignment_number": 1, "due": null, "instructions_required": true, "instructions_match": ["conclusion", "diagram"] } },
     { "id": "small-talk", "message": "good morning!",
       "expect": { "intent": "other", "low_confidence_ok": true } },
+    { "id": "no-homework-today", "guard": true, "message": "no homework today",
+      "expect": { "intent": "other", "low_confidence_ok": true } },
     { "id": "nothing-added", "message": "write 100 words on your school by Friday", "open": false,
       "expect": { "intent": "create_assignment", "due": "Fri 18 Dec, 8:00 pm", "instructions_match": ["100 words"], "instructions_not_match": "exactly|at least|minimum" } },
     { "id": "hindi-term", "lang": "hi", "message": "paryavaran par anuched likho, by Friday", "classes": ["8B (Hindi)"], "open": false,
