@@ -551,7 +551,6 @@ function personCard(p, { as = null, subject = null } = {}) {
           i.code === 'moved_in'
             ? button('What they did before', () => open({ type: 'history', id: p.studentId }), 'ghost sm')
             : button('Open', () => open({ type: 'assignment', id: i.assignmentId, focus: i.workId }), 'ghost sm'),
-          ['not_linked', 'unreachable'].includes(i.code) ? button('Get invite link', () => openStudent({ studentId: p.studentId, name: p.name }), 'ghost sm') : null,
           ['not_seen', 'seen_silent', 'overdue', 'overdue_silent', 'overdue_unseen', 'overdue_stuck', 'stuck', 'stuck_answered', 'redo'].includes(i.code)
             ? button('Nudge', async () => toast((await api(`/teacher/work/${i.workId}/nudge`, { method: 'POST' })).message), 'ghost sm') : null,
           i.code === 'cant_upload' ? button('Received in class', async () => { await api(`/teacher/work/${i.workId}/received`, { method: 'POST' }); toast('Marked'); return show(); }, 'sm') : null))),
@@ -984,31 +983,24 @@ function studentGrid(tiles, ui, onOpen, { empty = 'No students here yet.' } = {}
   return [h('div', { class: 'toolbar' }, search), filters, box];
 }
 
+// Adding students and sending invites are the coordinator's (People, Classes): a teacher's Students tab only reads.
 VIEWS['teacher.students'] = async () => {
-  const [data, roster] = await Promise.all([api('/teacher/students'), api('/teacher/classes')]);
+  const data = await api('/teacher/students');
   const sections = data.classes;
   if (!sections.length) return emptyState('👥', 'No sections yet.');
   if (!sections.some((c) => c.classId === studentsUi.section)) studentsUi.section = (sections.find((c) => c.classId === state.todayClass) ?? sections[0]).classId;
   const holder = h('div');
   const draw = () => {
     const c = sections.find((x) => x.classId === studentsUi.section);
-    const rows = roster.classes.find((r) => r.classId === c.classId)?.students ?? [];
-    const joined = rows.filter((s) => s.linked).length;
+    const joined = c.students.filter((x) => x.linked).length;
     const needs = c.students.filter((x) => x.state === 'talk').length;
     holder.replaceChildren(
       h('section', { class: 'hero' },
         h('h2', null, `👥 Class ${c.className}`),
         h('p', null, c.students.length ? `${plural(c.students.length, 'student')}${needs ? `, ${needs} could use a word from you` : ''}. Tap a student for everything about them.` : 'No students yet.'),
-        h('div', { class: 'chips' }, chip(`${joined} of ${rows.length} joined`), c.subjects.length ? chip(c.subjects.join(', ')) : null),
+        h('div', { class: 'chips' }, chip(`${joined} of ${c.students.length} joined`), c.subjects.length ? chip(c.subjects.join(', ')) : null),
         sections.length > 1 ? h('div', { class: 'seg' }, sections.map((x) => h('button', { type: 'button', class: x.classId === studentsUi.section ? 'on' : '', onclick: () => { studentsUi.section = x.classId; studentsUi.filter = 'all'; draw(); } }, x.className))) : null),
-      ...studentGrid(c.students, studentsUi, (x) => openStudent({ studentId: x.studentId, name: x.name }), { empty: 'No students yet. Add them under “Roster and invite links”.' }),
-      h('details', { class: 'fold' },
-        h('summary', null, '⚙️ Roster, invite links and adding students'),
-        h('div', { class: 'card' },
-          h('div', { class: 'row' }, h('h3', null, `Class ${c.className}`), chip(`${joined} of ${rows.length} joined`, joined === rows.length && joined ? 'green' : 'blue')),
-          rows.length ? h('div', { style: 'margin-top:10px' }, bar([[joined, 'green', 'joined'], [rows.length - joined, 'grey', 'not joined']], rows.length)) : null,
-          rows.length ? rows.map((s) => rosterCard(s)) : h('p', { class: 'muted' }, 'No students yet.'),
-          addStudentsForm(c.classId))));
+      ...studentGrid(c.students, studentsUi, (x) => openStudent({ studentId: x.studentId, name: x.name }), { empty: 'No students yet. The school coordinator adds them.' }));
   };
   draw();
   return holder;

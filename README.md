@@ -96,7 +96,7 @@ is not on the list.
 
 **Every number opens its people.** A teacher's Today has four tiles: **To review**, **Talk to**, **On track**
 and **Not joined yet**. Each opens the students behind it, with the reason (a task handed in and waiting, the
-most urgent thing, who has not replied, who still needs an invite). A **Students** tab has a tile for every
+most urgent thing, who has not replied, who has not joined yet; the coordinator sends their invite). A **Students** tab has a tile for every
 student of the section (a teacher of two sections switches between them), searchable, with a state on each
 (needs you, handed in, stuck, quiet, on track, not joined, moved in) and filters that say how many each will show.
 Opening a tile gives the student's **record**: who they are and which sections they have been in, their **tasks**
@@ -222,7 +222,8 @@ family phone can hold two siblings, and one adult can be a teacher and a coordin
 | Own tasks, submissions, feedback | read and act | | |
 | Tasks they set, or in their subject in that class | | full | |
 | Another subject's task in a shared class | | title and teacher only, in the same-day warning | |
-| Class roster and invite codes | | own classes | own school |
+| Who is in a section, and whether each has joined | | own classes | own school |
+| Invite codes and links; adding students to a section; resetting a code | | | own school |
 | A student's record: tasks, what they handed in, feedback, a log of what they did | the part above | students of their sections, their own subject's tasks | any student of own school, every subject (`record_viewed` is logged) |
 | A teacher's dashboard as the teacher sees it, and their sections | | | own school, read only |
 | Student work and submitted files | own; once complete, a line in a log (and the teacher's words for 7 days) | tasks they manage | read only, any student of own school (logged) |

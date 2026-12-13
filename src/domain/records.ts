@@ -322,7 +322,8 @@ export async function studentRecord(
   const [teachers, invite] = await Promise.all([
     kid.class_id == null ? Promise.resolve([]) : many<{ display_name: string; subject: string | null }>(
       db, `SELECT DISTINCT display_name, subject FROM staff WHERE class_id = ? AND role = 'teacher' ORDER BY subject, display_name`, kid.class_id),
-    kid.user_id != null ? Promise.resolve(null) : one<{ code: string }>(
+    // The invite of a student who has not joined is the coordinator's to send; a teacher's view of the record has none.
+    kid.user_id != null || view.by !== 'coordinator' ? Promise.resolve(null) : one<{ code: string }>(
       db, `SELECT code FROM invites WHERE student_id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ? ORDER BY created_at DESC LIMIT 1`, studentId, nowIso(now)),
   ]);
 

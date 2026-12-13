@@ -98,11 +98,10 @@ describe('a teacher’s students', () => {
     const record = (await get(w, 'anita', `/teacher/students/${aarav}/record`)).body;
     expect(record.person).toMatchObject({ name: 'Aarav Sharma', state: 'active', className: '8B', linked: true });
     expect(record.summary).toMatchObject({ total: 1, done: 1 });
-    expect(record.person.invite).toBeNull(); // joined: nothing to send. A student who has not joined has a link to send, below.
+    expect(record.person.invite).toBeNull(); // joined: nothing to send
+    // Not joined: the invite is the coordinator's to send, so a teacher's record says so and carries none (invites-coordinator-only.test.ts has the rest).
     const waiting = await studentId(w, 'Abhinav Rao');
-    const invite = (await get(w, 'anita', `/teacher/students/${waiting}/record`)).body.person.invite;
-    expect(invite.code).toBeTruthy();
-    expect(invite.link).toContain(invite.code);
+    expect((await get(w, 'anita', `/teacher/students/${waiting}/record`)).body.person).toMatchObject({ linked: false, invite: null });
 
     const tasks = (await get(w, 'anita', `/teacher/students/${aarav}/tasks`)).body;
     expect(tasks.tasks).toHaveLength(1);

@@ -541,7 +541,7 @@ export async function publishSet(ctx: Ctx, ids: number[]) {
   }
   if (!sent.length) return say(ctx, 'Already sent ✅');
   const total = sent.reduce((n, s) => n + s.recipients, 0);
-  const missing = unlinked.length ? `\nNot joined yet: ${listNames(unlinked)} (share their invite codes from the app).` : '';
+  const missing = unlinked.length ? `\nNot joined yet: ${listNames(unlinked)} (the school coordinator sends their invites).` : '';
   return say(
     ctx,
     `✅ Assigned to ${total} students: ${sent.map((s) => `${s.name} ${s.recipients}`).join(', ')}.${missing}${await quietNote(ctx)}`,
@@ -657,7 +657,7 @@ export async function publish(ctx: Ctx, assignmentId: number) {
   await requireTeacherAssignment(ctx.db, ctx.p, assignmentId);
   const r = await publishAssignment(ctx.db, assignmentId, ctx.p.user.id);
   if (r.status !== 'published') return say(ctx, r.status === 'already' ? 'Already sent ✅' : 'That task was cancelled.');
-  const missing = r.unlinked.length ? `\nNot joined yet: ${listNames(r.unlinked)} (share their invite codes from the app).` : '';
+  const missing = r.unlinked.length ? `\nNot joined yet: ${listNames(r.unlinked)} (the school coordinator sends their invites).` : '';
   return say(ctx, `✅ Assigned to ${r.recipients} student${r.recipients === 1 ? '' : 's'}.${missing}${await quietNote(ctx)}`, [openApp(appUrl(ctx, `assignment=${assignmentId}`), 'Track in app')]);
 }
 

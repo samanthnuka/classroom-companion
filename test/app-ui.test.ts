@@ -365,3 +365,86 @@ describe('a student: the number on a subject is the number of things in it', () 
     }
   });
 });
+
+// ------------------------------------------------------- who can add and invite ---
+/** Words and buttons that add a student or hand over an invite. A teacher's screens must have none of them. */
+const INVITE_CONTROLS = /invite code|invite link|add students?|add & create|create invites?|roster|reset link|new code/i;
+
+describe('a teacher has no add-student or invite control on any screen', () => {
+  for (const who of TEACHERS) {
+    it(`${who}: Today, the lists, the Students tab, and the record of a student who has not joined`, async () => {
+      const w = await busySchool();
+      // Some students have blocked the bot: their card on the "Talk to" list used to carry a "Get invite link" button.
+      await w.env.DB.prepare(`UPDATE users SET reachable = 0 WHERE id IN (SELECT user_id FROM students WHERE user_id IS NOT NULL AND id % 7 = 3)`).run();
+      await mount(w, who);
+      const noControls = (at: string) => {
+        expect(text(view()), at).not.toMatch(INVITE_CONTROLS);
+        expect($$('#view button, #view a').map(text).filter((t) => INVITE_CONTROLS.test(t)), at).toEqual([]);
+        expect(view().querySelector('details.fold'), `${at}: no folded roster section`).toBeNull();
+      };
+
+      const sectionChips = () => $$('#view .hero .seg button');
+      const sections = sectionChips().map(text);
+      let blockedCards = 0;
+      for (const section of sections.length ? sections : ['']) {
+        if (section) { click(sectionChips().find((b) => text(b) === section), `section ${section}`); await idle(); }
+        noControls(`${who} ${section} today`);
+        for (const label of ['to talk to', 'to review', 'on track', 'not joined yet']) {
+          click($$('.tiles .tile.tap').find((t) => text(t.querySelector('div > span')) === label), `${label} tile`);
+          await idle();
+          noControls(`${who} ${section} ${label}`);
+          blockedCards += $$('.stack > .card.person', view()).filter((c) => /has blocked the bot/.test(text(c))).length;
+          await goBack();
+        }
+      }
+      expect(blockedCards, `${who}: a card for a student who blocked the bot was checked`).toBeGreaterThan(0);
+
+      // The Students tab: the roster section that held the add form and the invite links is gone, and the joined count is still right.
+      await goTab('students');
+      const studentSections = () => $$('#view .hero .seg:not(.filters) button');
+      const classes: any[] = (await w.api<any>(who, '/teacher/classes')).body.classes;
+      let waiting = '';
+      for (const section of studentSections().length ? studentSections().map(text) : ['']) {
+        if (section) { click(studentSections().find((b) => text(b) === section), `section ${section}`); await idle(); }
+        const c = classes.find((x) => !section || x.className === section)!;
+        const joined = c.students.filter((s: any) => s.linked).length;
+        expect(text(view().querySelector('.hero .chips')), `${who} ${section}`).toContain(`${joined} of ${c.students.length} joined`);
+        expect(c.students.length - joined, `${who} ${section} has students who have not joined`).toBeGreaterThan(0);
+        noControls(`${who} ${section} students`);
+        click(find('#view .seg.filters button', 'Not joined'), 'Not joined filter');
+        expect($$('#view .sgrid .stile'), `${who} ${section}: the Not joined filter`).toHaveLength(c.students.length - joined);
+        noControls(`${who} ${section} not joined`);
+        waiting = text($$('#view .sgrid .stile')[0].querySelector('.sname')); // the last section's is the one still on screen
+      }
+
+      // The record of someone who has not joined says so, and has no invite to hand over.
+      click($$('#view .sgrid .stile').find((t) => text(t.querySelector('.sname')) === waiting), waiting);
+      await idle();
+      expect(text(view()), `${who}: ${waiting}`).toContain('Not joined yet');
+      noControls(`${who} record of ${waiting}`);
+      expect(problems).toEqual([]);
+    });
+  }
+});
+
+describe('the coordinator keeps the add-student and invite controls', () => {
+  it('Manage class has the add form and a link per student who has not joined; their record has the invite', async () => {
+    const w = await busySchool();
+    await mount(w, 'meera');
+    click($$('#view button').find((b) => text(b) === 'Manage class'), 'Manage class');
+    await idle();
+    expect(text(view())).toMatch(/Add & create invites/);
+    expect($$('#view button').map(text).filter((t) => t === 'Copy invite link').length, 'a link for each who has not joined').toBeGreaterThan(0);
+    expect(text(view())).toContain('Invite a teacher');
+
+    // A student who has not joined: the record shows the code and a link to copy.
+    await goBack();
+    await goTab('students');
+    const waiting: any = (await w.api<any>('meera', '/coordinator/schools/1/students')).body.students.find((s: any) => !s.linked);
+    click($$('#view .sgrid .stile').find((t) => text(t.querySelector('.sname')) === waiting.name), waiting.name);
+    await idle();
+    expect(text(view())).toMatch(/Invite code\s*CC-/);
+    expect($$('#view button').map(text)).toContain('Copy invite link');
+    expect(problems).toEqual([]);
+  });
+});

@@ -9,7 +9,7 @@ import { getSetting, many, marks, nowIso, one, run } from '../lib/db';
 import { log, record, recordOnce } from '../lib/log';
 import { formatWhen, fromLocalInput, inQuietHours, isDayFrom, localDayKey, toLocalInput } from '../lib/time';
 import {
-  AccessDenied, asChosen, asTeacher, bothSections, deny, loadPrincipal, ownsStudent, requireClassManager, requireCoordinatedClass,
+  AccessDenied, asChosen, asTeacher, bothSections, deny, loadPrincipal, ownsStudent, requireCoordinatedClass,
   requireCoordinatedCoverRequest, requireCoordinatedInvite, requireCoordinatedRecord, requireCoordinatedStudent, requireCoordinatedTeacher,
   requireCoordinator, requireCoverRequestFor, requireAttachment, requireOwnWork, requireTeacherAssignment, requireTeacherClass, requireTeacherOfStudent, requireTeacherWork, requireUploads, managedFilter,
   teacherSeenByCoordinator,
@@ -515,13 +515,13 @@ api.post('/teacher/work/:id/nudge', async (c) => {
   return c.json({ message: !queued ? 'Already nudged in the last hour.' : held ? `Quiet hours: it will go at ${school.quiet_end}.` : 'Nudge sent.' });
 });
 
+// A teacher is told who is in a section and who has joined. Invite codes and links are the coordinator's: they are not sent here.
 api.get('/teacher/classes', async (c) => {
   const p = c.get('p');
-  const link = await inviteLinker(c.env.DB);
   const out = [];
   for (const classId of teachingClassIds(p)) {
     const t = p.teaching.find((x) => x.classId === classId)!;
-    out.push({ classId, className: t.className, students: await roster(c.env.DB, classId, link) });
+    out.push({ classId, className: t.className, students: await roster(c.env.DB, classId) });
   }
   return c.json({ classes: out });
 });
@@ -548,26 +548,27 @@ api.get('/teacher/activity', async (c) => {
   return c.json({ events: rows.map((r) => ({ type: r.type, detail: r.detail, student: r.student, title: r.title, className: r.class_name, at: formatWhen(r.created_at, tz) })) });
 });
 
-async function roster(db: D1Database, classId: number, link: (code: string) => string) {
+/** The students of a section and whether each has joined. With `link`, also the invite code and link of each who has not: only the coordinator asks for those. */
+async function roster(db: D1Database, classId: number, link?: (code: string) => string) {
   const rows = await many<{ id: number; name: string; user_id: number | null; code: string | null }>(
     db,
     `SELECT s.id, s.name, s.user_id,
-            (SELECT code FROM invites i WHERE i.student_id = s.id AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ? ORDER BY i.created_at DESC LIMIT 1) AS code
+            ${link ? `(SELECT code FROM invites i WHERE i.student_id = s.id AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ? ORDER BY i.created_at DESC LIMIT 1)` : 'NULL'} AS code
        FROM students s JOIN enrolments e ON e.student_id = s.id AND e.active = 1
       WHERE e.class_id = ? ORDER BY s.name`,
-    nowIso(), classId,
+    ...(link ? [nowIso()] : []), classId,
   );
   return rows.map((r) => ({
     studentId: r.id, name: r.name, linked: r.user_id != null,
-    code: r.user_id == null ? r.code : null, link: r.user_id == null && r.code ? link(r.code) : null,
+    ...(link ? { code: r.user_id == null ? r.code : null, link: r.user_id == null && r.code ? link(r.code) : null } : {}),
   }));
 }
 
-// ---- roster management: class teacher or school coordinator ----
+// ---- roster management: the school coordinator only (a teacher has no add-student or invite controls) ----
 
 api.post('/classes/:classId/students', async (c) => {
   const p = c.get('p');
-  const cls = await requireClassManager(c.env.DB, p, idParam(c.req.param('classId')));
+  const cls = await requireCoordinatedClass(c.env.DB, p, idParam(c.req.param('classId')));
   const input = await body(c, z.object({ names: z.array(z.string().max(80)).min(1, 'Add at least one name.').max(60) }));
   const added = await addStudents(c.env.DB, cls.school_id, cls.id, input.names);
   await record(c.env.DB, { type: 'students_added', schoolId: cls.school_id, classId: cls.id, actorUserId: p.user.id, detail: `${added.length}` });
@@ -580,7 +581,7 @@ api.post('/students/:id/reinvite', async (c) => {
   const studentId = idParam(c.req.param('id'));
   const e = await one<{ class_id: number }>(c.env.DB, 'SELECT class_id FROM enrolments WHERE student_id = ? AND active = 1', studentId);
   if (!e) throw new AccessDenied('student');
-  const cls = await requireClassManager(c.env.DB, p, e.class_id);
+  const cls = await requireCoordinatedClass(c.env.DB, p, e.class_id);
   const code = await reinviteStudent(c.env.DB, studentId);
   if (!code) throw new AccessDenied('student');
   await record(c.env.DB, { type: 'student_reinvited', schoolId: cls.school_id, classId: cls.id, studentId, actorUserId: p.user.id });
@@ -839,7 +840,7 @@ api.get('/coordinator/schools/:id', async (c) => {
 });
 
 api.get('/coordinator/classes/:classId/roster', async (c) => {
-  const cls = await requireClassManager(c.env.DB, c.get('p'), idParam(c.req.param('classId')));
+  const cls = await requireCoordinatedClass(c.env.DB, c.get('p'), idParam(c.req.param('classId')));
   return c.json({ students: await roster(c.env.DB, cls.id, await inviteLinker(c.env.DB)) });
 });
 
@@ -938,8 +939,7 @@ api.post('/coordinator/schools/:id/classes', async (c) => {
 
 api.post('/coordinator/classes/:classId/teachers', async (c) => {
   const p = c.get('p');
-  const cls = await requireClassManager(c.env.DB, p, idParam(c.req.param('classId')));
-  if (!coordinates(p, cls.school_id)) await deny(c.env.DB, p, `invite teacher to class ${cls.id}`);
+  const cls = await requireCoordinatedClass(c.env.DB, p, idParam(c.req.param('classId')));
   const input = await body(c, z.object({ name: text(80), subject: z.string().trim().max(40).optional() }));
   const code = await createInvite(c.env.DB, { schoolId: cls.school_id, kind: 'teacher', classId: cls.id, subject: input.subject || null, displayName: input.name });
   await record(c.env.DB, { type: 'teacher_invited', schoolId: cls.school_id, classId: cls.id, actorUserId: p.user.id, detail: input.name });

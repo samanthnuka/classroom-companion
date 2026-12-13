@@ -196,13 +196,6 @@ export async function requireTeacherClass(db: D1Database, p: Principal, classId:
   return row;
 }
 
-/** Teacher of the class or coordinator of its school: roster and invites, not submissions. */
-export async function requireClassManager(db: D1Database, p: Principal, classId: number): Promise<ClassRow> {
-  const row = await one<ClassRow>(db, 'SELECT id, school_id, name FROM classes WHERE id = ?', classId);
-  if (!row || !(teaches(p, row.id) || coordinates(p, row.school_id))) return deny(db, p, `class ${classId}`);
-  return row;
-}
-
 export async function requireCoordinator(db: D1Database, p: Principal, schoolId: number) {
   if (!coordinates(p, schoolId)) await deny(db, p, `school ${schoolId}`);
 }
@@ -210,7 +203,8 @@ export async function requireCoordinator(db: D1Database, p: Principal, schoolId:
 /**
  * The coordinator's own people controls. Every one of them loads its target by id and takes the school
  * from that row, never from the request, so an id from another school (or one that does not exist)
- * is the same refusal as any other.
+ * is the same refusal as any other. Adding students, and issuing, resetting or reading invite codes, are here
+ * and nowhere else: a teacher teaches a section, and the school's people are the coordinator's.
  */
 export async function requireCoordinatedClass(db: D1Database, p: Principal, classId: number): Promise<ClassRow> {
   const row = await one<ClassRow>(db, 'SELECT id, school_id, name FROM classes WHERE id = ?', classId);
