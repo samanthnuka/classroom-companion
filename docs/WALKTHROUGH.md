@@ -48,5 +48,5 @@ paging per school, migrations, and alerts on `model_failure` and `send_failed`.
 ## Testing the language
 
 `npm run eval` scores the real model on 85 messages (52 in Hindi or Telugu) when a prompt changes and every Monday, and
-fails below 85%. It is an alarm, not a gate. The first 38 were tuned on; the 47 added since were not (84 of 85 first
-time). A pilot's first week adds real misreads.
+fails below 85%. It is an alarm, not a gate. The first 38 were tuned on; the 47 added since were not (two runs: 84 and
+81 of 85). A pilot's first week adds real misreads.
