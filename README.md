@@ -549,8 +549,9 @@ date that does not exist ("30 February") is asked again.
   (`https://api.cloudflare.com/client/v4/accounts/<account id>/ai/v1`) and `LLM_MODEL`
   (`@cf/openai/gpt-oss-120b`, the model the app itself uses). Pointed at Cloudflare's address, the eval sends
   the same request the app's built-in model gets. Without the secrets it says what is missing and does
-  nothing. Below 85% it fails, and the run summary lists the messages it misread. Do not give the Worker an
-  `LLM_API_KEY` for this: that would switch the app off its built-in model.
+  nothing. Below 85% it fails, and the run summary lists the messages it misread. Its first run, on
+  13 December 2026, scored 38 of 38. Do not give the Worker an `LLM_API_KEY` for this: that would switch the
+  app off its built-in model.
 - In the running app (with `DEMO_MODE` on), coordinator → Health → **Check language understanding**
   runs the same 38 messages against whatever model is live, including Cloudflare's built-in one.
   On `gpt-oss-120b` (11 December 2026) it scored 26 of the first 30, then 28 and 30 after the misses were
