@@ -6,7 +6,7 @@
 //   - it is the date the app's own calendar code gives for what a person would say the words mean.
 import { describe, expect, it } from 'vitest';
 import golden from '../evals/cases.json';
-import { CASES } from '../src/llm/golden';
+import { CASES, chosen, reading } from '../src/llm/golden';
 import { formatDay, formatWhen, resolveDeadline, type DeadlineSpec } from '../src/lib/time';
 import { STUDENT_INTENTS } from '../src/llm/understand';
 
@@ -153,5 +153,25 @@ describe('every date a case expects', () => {
       const shown = r.ok ? formatWhen(r.dueAt, TZ) : null;
       expect(shown, `${c.id}: "${c.message}"`).toBe(c.expect.due);
     }
+  });
+});
+
+// A message that sometimes misses is measured by running it many times, not judged on one run.
+describe('a run of chosen messages', () => {
+  const ids = (only: string[]) => CASES.filter((c) => chosen(c, only)).map((c) => c.id);
+
+  it('chooses by part of an id, by several words, or the pilot pack, and everything when none are given', () => {
+    expect(ids([])).toHaveLength(CASES.length);
+    expect(ids(['no-homework'])).toEqual(expect.arrayContaining(['hi-no-homework-today', 'te-no-homework-today']));
+    expect(ids(['hi-aaj-shaam', 'te-cancel'])).toEqual(['hi-aaj-shaam', 'te-cancel']);
+    expect(ids(['brief']).sort()).toEqual(CASES.filter((c) => c.brief).map((c) => c.id).sort());
+    expect(ids(['brief']).length).toBeGreaterThan(0);
+    expect(ids(['no-such-message'])).toEqual([]);
+  });
+
+  it('shows what the model said without the empty fields, and cuts a long answer', () => {
+    expect(reading({ intent: 'other', confidence: 0.4, title: null, student_names: [], deadline: { type: 'none', days: null } }))
+      .toBe('{"intent":"other","confidence":0.4,"deadline":{"type":"none"}}');
+    expect(reading({ instructions: 'x'.repeat(500) }, 100)).toHaveLength(101);
   });
 });

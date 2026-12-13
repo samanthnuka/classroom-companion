@@ -2,7 +2,8 @@
 # prompt, or to the model, is measured before anyone relies on it.
 #
 # It runs when src/llm, src/lib/time.ts or evals change on main, every Monday morning (India time) to
-# catch a model that changed underneath us, and on demand from the Actions tab.
+# catch a model that changed underneath us, and on demand from the Actions tab. From the Actions tab it can
+# also run chosen messages several times ("only" and "repeat"), to measure one that sometimes misses.
 #
 # It needs three repository secrets (Settings > Secrets and variables > Actions): LLM_API_KEY,
 # LLM_BASE_URL and LLM_MODEL. The README, under "Testing the language understanding", gives the values.
@@ -21,6 +22,15 @@ on:
   schedule:
     - cron: '30 2 * * 1' # Mondays, 08:00 in India
   workflow_dispatch:
+    inputs:
+      only:
+        description: 'Only these messages: ids or parts of ids, separated by commas (empty means all)'
+        required: false
+        default: ''
+      repeat:
+        description: 'Run each chosen message this many times, 1 to 50'
+        required: false
+        default: '1'
 
 permissions:
   contents: read
@@ -74,19 +84,31 @@ jobs:
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_BASE_URL: ${{ secrets.LLM_BASE_URL || vars.LLM_BASE_URL }}
           LLM_MODEL: ${{ secrets.LLM_MODEL || vars.LLM_MODEL }}
+          ONLY: ${{ inputs.only }}
+          REPEAT: ${{ inputs.repeat }}
         run: |
           set +e
-          npm run eval 2>&1 | tee eval.log
+          # A run of chosen messages is a measurement, not a gate: it never fails on its score.
+          args=()
+          [ -n "$ONLY" ] && args+=(--only "$ONLY" --min 0)
+          [ -n "$REPEAT" ] && args+=(--repeat "$REPEAT")
+          npm run eval -- "${args[@]}" 2>&1 | tee eval.log
           code=${PIPESTATUS[0]}
           {
             echo "### Language check"
             echo '```'
             if grep -qE '^total ' eval.log; then grep -E '^(teacher|student|total) ' eval.log; else tail -n 15 eval.log; fi
             echo '```'
+            if grep -q '^tally ' eval.log; then
+              echo "Passes per message:"
+              echo '```'
+              grep '^tally ' eval.log
+              echo '```'
+            fi
             if grep -q '^✘' eval.log; then
               echo "Misread:"
               echo '```'
-              grep '^✘' eval.log
+              grep '^✘' eval.log | head -n 40
               echo '```'
             fi
             if grep -q '^model failure' eval.log; then

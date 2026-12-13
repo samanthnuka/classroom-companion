@@ -599,6 +599,10 @@ date that does not exist ("30 February") is asked again.
   These stay in the set on purpose; the eval passes while they are there. A teacher sees the time or the change
   before anything is sent. Do not give the Worker an `LLM_API_KEY` for this: that would switch the app off its
   built-in model.
+- A message that sometimes misses is measured, not judged on one run: Actions → Language check → Run workflow,
+  with **only** = part of a message's id (several, separated by commas) and **repeat** = 10, or
+  `npm run eval -- --only no-homework --repeat 10`. It prints how many times each message passed, and what the model
+  said on each miss. A run of chosen messages never fails on its score.
 - In the running app (with `DEMO_MODE` on), coordinator → Health → **Check language understanding**
   runs the same 85 messages against whatever model is live, including Cloudflare's built-in one, five at a time.
   On `gpt-oss-120b` (11 December 2026, when the set had 38 messages) it scored 26 of the first 30, then 28 and 30

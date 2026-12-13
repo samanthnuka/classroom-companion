@@ -42,6 +42,17 @@ export const CASES: GoldenCase[] = [
 const NOW = new Date(golden.now);
 const TZ = golden.timezone;
 
+/** `--only a,b`: the cases whose id contains one of the words ("brief" is the pilot pack's own messages). No words means all. */
+export function chosen(c: GoldenCase, only: string[]): boolean {
+  return !only.length || only.some((o) => c.id.includes(o));
+}
+
+/** What the model said, short enough for a log line, with the empty fields left out. */
+export function reading(got: unknown, max = 420): string {
+  const text = JSON.stringify(got, (_k, v) => (v === null || v === undefined || (Array.isArray(v) && !v.length) ? undefined : v)) ?? '';
+  return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
 /** Returns the list of things that were wrong; empty means pass. */
 function score(expect: Expect, got: any): string[] {
   const wanted = Array.isArray(expect.intent) ? expect.intent : [expect.intent];
