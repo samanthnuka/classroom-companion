@@ -201,6 +201,42 @@ describe('identity and access', () => {
     expect((await w.say('stranger', 'CC-AAAA-BBBB'))[0].text).toContain('Too many wrong codes');
   });
 
+  it('tells a linked child who taps their invite link again that they are already linked, and does not count it as a wrong code', async () => {
+    const w = await new World().setup();
+    const code = await w.code('aarav');
+    await w.join('aarav');
+    for (let i = 0; i < 7; i++) {
+      const reply = await w.say('aarav', `/start ${code}`);
+      expect(reply[0].text).toContain('already linked');
+      expect(reply[0].text).not.toContain("didn't work");
+    }
+    expect(w.events()).not.toContain('invite_failed');
+    expect((await w.say('aarav', 'ok got it'))[0].text).not.toContain('Too many');
+    // Another phone with the same, used code is still refused, and it counts against that phone.
+    expect((await w.say('stranger', code))[0].text).toContain("didn't work");
+    expect(await w.rows('SELECT user_id FROM students WHERE name = ?', 'Aarav Sharma')).not.toEqual([{ user_id: null }]);
+  });
+
+  it('answers the second tap of a double-tapped "Yes, that is me" with "already linked", and links once', async () => {
+    const w = await new World().setup();
+    await w.say('aarav', `/start ${await w.code('aarav')}`);
+    await w.press('aarav', 'Yes');
+    const second = await w.press('aarav', 'Yes');
+    expect(second[0].text).toContain('already linked');
+    expect(await w.rows(`SELECT id FROM events WHERE type = 'student_linked'`)).toHaveLength(1);
+    expect(await w.rows(`SELECT id FROM events WHERE type = 'invite_failed'`)).toHaveLength(0);
+  });
+
+  it('does not say "already linked" once the coordinator has reset the link', async () => {
+    const w = await new World().setup();
+    await w.join('meera');
+    const code = await w.code('aarav');
+    await w.join('aarav');
+    const studentId = (await w.rows<{ id: number }>('SELECT id FROM students WHERE name = ?', 'Aarav Sharma'))[0].id;
+    expect((await w.api('meera', `/students/${studentId}/reinvite`, {})).status).toBe(200);
+    expect((await w.say('aarav', `/start ${code}`))[0].text).toContain("didn't work");
+  });
+
   it('lets the person reject the wrong invite and warns the teacher', async () => {
     const w = await new World().setup();
     await w.join('anita');

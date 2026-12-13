@@ -394,6 +394,8 @@ Code: [src/domain/attachments.ts](src/domain/attachments.ts); tests in
   you?"* before linking. This catches a code handed to the wrong child or class. A teacher of two
   classes gets one code per class.
 - "No, that's not me" tells the class teachers. Five wrong codes in an hour pauses that account.
+  Someone who taps their own link again, or "Yes" twice, is told they are already linked and it
+  does not count as a wrong code.
 - Names come from the school roster, never from the Telegram profile.
 - Siblings on one phone: `/switch`. Replying to a task, reminder or feedback message always acts on
   the child it was about. Text typed after a teacher taps *Give feedback* or *Reply* stays the

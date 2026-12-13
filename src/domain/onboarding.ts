@@ -80,6 +80,22 @@ export async function tooManyBadCodes(db: D1Database, userId: number): Promise<b
   return (r?.n ?? 0) >= MAX_BAD_CODES_PER_HOUR;
 }
 
+/**
+ * Whether this very account already holds the identity the code is for: the child who taps their invite link
+ * again, or "Yes, that's me" twice. They are linked, so that is not a wrong code. (A link the coordinator has
+ * reset no longer counts, and neither does a teacher who was removed.)
+ */
+export async function alreadyLinkedBy(db: D1Database, code: string, userId: number): Promise<boolean> {
+  const i = await one<{ kind: string; school_id: number; class_id: number | null; student_id: number | null }>(
+    db, `SELECT kind, school_id, class_id, student_id FROM invites WHERE code = ? AND used_by = ?`, code, userId,
+  );
+  if (!i) return false;
+  const held = i.kind === 'student'
+    ? await one(db, `SELECT id FROM students WHERE id = ? AND user_id = ?`, i.student_id, userId)
+    : await one(db, `SELECT id FROM staff WHERE user_id = ? AND school_id = ? AND role = ? AND IFNULL(class_id, 0) = IFNULL(?, 0)`, userId, i.school_id, i.kind, i.class_id);
+  return !!held;
+}
+
 export type RedeemResult = { ok: true; invite: InviteView } | { ok: false; reason: 'invalid' | 'already_linked' };
 
 export async function redeemInvite(db: D1Database, code: string, userId: number): Promise<RedeemResult> {

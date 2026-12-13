@@ -4,7 +4,7 @@ import { many, one, run } from '../lib/db';
 import { record } from '../lib/log';
 import { isStaff, loadPrincipal, persona } from '../domain/access';
 import { dashboardLink } from '../api/session';
-import { findInvite, redeemInvite, tooManyBadCodes } from '../domain/onboarding';
+import { alreadyLinkedBy, findInvite, redeemInvite, tooManyBadCodes } from '../domain/onboarding';
 import { enqueue } from '../messaging/outbox';
 import { openApp } from '../messaging/render';
 import type { Button } from './api';
@@ -12,11 +12,14 @@ import { say, type Ctx } from './context';
 import { teacherExample } from './teacher';
 
 const BAD_CODE = "That code didn't work. It may be mistyped, already used or expired. Ask your teacher for a new one.";
+const ALREADY_LINKED = "You're already linked ✅ You don't need to use that code again.";
 
 export const NOT_LINKED =
   "Hi! I'm Classroom Companion. I don't know who you are yet.\n\nSend the invite code your school gave you (it looks like CC-XXXX-XXXX).";
 
 export async function handleCode(ctx: Ctx, code: string) {
+  // Their own link tapped again is not a wrong code: say so, and do not count it against them.
+  if (await alreadyLinkedBy(ctx.db, code, ctx.p.user.id)) return say(ctx, ALREADY_LINKED, [openApp(ctx.publicUrl)]);
   if (await tooManyBadCodes(ctx.db, ctx.p.user.id)) return say(ctx, 'Too many wrong codes. Please wait an hour and ask your teacher to check the code.');
   const invite = await findInvite(ctx.db, code);
   if (!invite) {
@@ -38,6 +41,8 @@ export async function confirmLink(ctx: Ctx, code: string) {
   const r = await redeemInvite(ctx.db, code, ctx.p.user.id);
   if (!r.ok) {
     if (r.reason === 'already_linked') return say(ctx, 'This student is already linked to another phone. Ask your teacher to reset the link.');
+    // The second tap of a double-tapped "Yes": the first one linked them.
+    if (await alreadyLinkedBy(ctx.db, code, ctx.p.user.id)) return say(ctx, ALREADY_LINKED, [openApp(ctx.publicUrl)]);
     return say(ctx, BAD_CODE);
   }
   const { invite } = r;
