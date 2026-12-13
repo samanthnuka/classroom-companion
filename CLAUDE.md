@@ -29,6 +29,7 @@ One commit per change. Pushing to main deploys if the repository is connected in
 | `src/domain/status.ts` | Statuses, labels, allowed transitions |
 | `src/domain/triage.ts` | The "Talk to" list |
 | `src/llm/understand.ts` | Prompts and output schemas |
+| `src/llm/typed-time.ts` | Hindi and Telugu days and times, read from what was typed |
 | `src/telegram/` | Chat flows; `callbacks.ts` handles buttons |
 | `src/messaging/render.ts` | Wording of queued messages |
 | `src/api/routes.ts` | Mini App API |

@@ -567,16 +567,26 @@ moving the date later cannot leave the instructions saying otherwise. A day a mo
 never moved to the next month's 1st or 2nd: "the 31st", said in November, means 31 December, and a
 date that does not exist ("30 February") is asked again.
 
+The same is done for Hindi and Telugu ([src/llm/typed-time.ts](src/llm/typed-time.ts)), in Roman letters or the
+language's own script: a day (aaj, kal, parso, ivvala, repu, ellundi, or a weekday name), a part of the day (subah,
+dopahar, shaam, raat; udayam, madhyahnam, sayantram, ratri), a number with "baje" or "gantalaku", and "by" (tak,
+se pehle, varaku, lopu). "aaj shaam 6 baje tak" is today 6:00 pm whatever the model made of it, and a number with
+"baje" is never "that many hours from now". Narrow on purpose: with no part of the day, an hour that does not go with
+it ("2 in the evening"), two different times in one message, or "6 baje" with no day and no "by", the code leaves it
+to the model, or asks "When is it due?". Hours spelled out ("paanch baje") are not read, and neither is Telugu
+"gantalu" ("6 gantala lopu" means within six hours). A Hindi or Telugu weekday said on that weekday means next
+week's, as in English, and "aaj" keeps today.
+
 ### Testing the language understanding
 
 - `npm test` uses a scripted model, including broken, hostile and low-confidence replies. It also checks the golden
   set itself, with no model ([test/golden-set.test.ts](test/golden-set.test.ts)): only keys the scorer reads (a
   misspelt one would be ignored), real intents, and every expected date a real day with the right weekday that equals
   what the app's own calendar code gives for the words.
-- `npm run eval` scores the **real** model on [evals/cases.json](evals/cases.json) (85 messages: 33 in English, 33 in
-  Hindi or Hinglish and 19 in Telugu, in Roman letters and in their own script, including the pilot pack's examples)
+- `npm run eval` scores the **real** model on [evals/cases.json](evals/cases.json) (89 messages: 34 in English, 35 in
+  Hindi or Hinglish and 20 in Telugu, in Roman letters and in their own script, including the pilot pack's examples)
   and fails below 85%. It calls the model over HTTP, so it needs `LLM_API_KEY`; it does not go through the `AI`
-  binding. Eight messages are marked `guard`: they are built to catch a *confident* wrong reading, such as "not done
+  binding. Nine messages are marked `guard`: they are built to catch a *confident* wrong reading, such as "not done
   yet" taken as done, `kal` or `parso` (each can also mean the past) taken as a past day, or "no homework today"
   taken as a task. For those, being unsure is a pass and a confident wrong reading is not.
 - The same check runs by itself on GitHub ([.github/workflows/eval.yml](.github/workflows/eval.yml)): when
@@ -588,15 +598,23 @@ date that does not exist ("30 February") is asked again.
   the same request the app's built-in model gets. Without the secrets it says what is missing and does
   nothing. Below 85% it fails, and the run summary lists the messages it misread. Its first run, on
   13 December 2026, scored 38 of 38. After 47 Hindi and Telugu messages were added, with no change to a prompt, two
-  runs on 14 December scored 84 of 85 and 81 of 85; the 44 student messages passed both times. What was missed:
-    - "aaj shaam 6 baje tak" (by 6 this evening) came out as 8 pm in one run and 4 pm in the other, not 6 pm. The
-      model does not pick up the hour, and the rule that puts back a typed "by Thursday 6pm" reads English only.
-    - "aaj koi homework nahi dena hai" and "ivvala homework ledu" (no homework today) were read as a cancel in the
-      second run only. The teacher is then asked "Cancel …? Yes / Keep it", and nothing is cancelled unless she taps Yes.
-    - The Hindi "lab report is due Monday, forget the diagram" matched the diagram pattern in the second run only.
-      The log shows the reason, not the model's text.
+  runs on 14 December scored 84 of 85 and 81 of 85; the 44 student messages passed both times. What was missed,
+  and what was done about it, each proved by running the message again from the Actions tab (below), 6 to 20 times:
+    - "aaj shaam 6 baje tak" (by 6 this evening). Run 8 times, the model was right 0 times: "6 hours from now" three
+      times, no deadline four times, next Monday once. The code now reads Hindi and Telugu days and clock times
+      itself (above). Now: 6 of 6, and 18 of 18 for three more ways of typing a time (`kal subah 9 baje tak`, the
+      same in Devanagari, and a Telugu one).
+    - "aaj koi homework nahi dena hai" and "ivvala homework ledu" (no homework today) were read as a cancel: 3 times in
+      28 tries (Hindi 1 of 10, Telugu 2 of 10, an English version 0 of 8). The teacher is then asked "Cancel …? Yes /
+      Keep it", and nothing is cancelled unless she taps Yes. One line in the teacher prompt now says what a cancel is
+      (a task she names) and that "no homework today" is "other". Now: 0 in 60 tries (20 of each). That is a small
+      sample and the model varies, so read it as a good sign, not a guarantee.
+    - The Hindi "lab report is due Monday, forget the diagram" passed 5 of 8. Twice the model read Monday, said on a
+      Monday, as today, because the English rule for that did not know "somvar"; the same code now does. Once its
+      answer ("Write up the experiment. Do not include a diagram.") was right and my diagram pattern marked it wrong;
+      the pattern now reads a sentence at a time, with a test. Now: 6 of 6.
 
-  These stay in the set on purpose; the eval passes while they are there. A teacher sees the time or the change
+  These stay in the set as checks that they do not come back. A teacher sees the time or the change
   before anything is sent. Do not give the Worker an `LLM_API_KEY` for this: that would switch the app off its
   built-in model.
 - A message that sometimes misses is measured, not judged on one run: Actions → Language check → Run workflow,
@@ -604,7 +622,7 @@ date that does not exist ("30 February") is asked again.
   `npm run eval -- --only no-homework --repeat 10`. It prints how many times each message passed, and what the model
   said on each miss. A run of chosen messages never fails on its score.
 - In the running app (with `DEMO_MODE` on), coordinator → Health → **Check language understanding**
-  runs the same 85 messages against whatever model is live, including Cloudflare's built-in one, five at a time.
+  runs the same 89 messages against whatever model is live, including Cloudflare's built-in one, five at a time.
   On `gpt-oss-120b` (11 December 2026, when the set had 38 messages) it scored 26 of the first 30, then 28 and 30
   after the misses were fixed, and 38 of 38 on the last run that evening. Model output varies, so a later run can
   differ.
