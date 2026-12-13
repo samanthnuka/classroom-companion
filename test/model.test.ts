@@ -1,6 +1,8 @@
 // The language-model boundary: what happens when it is wrong, unsure, down or malicious.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { replyText } from '../src/llm/client';
+import { z } from 'zod';
+import type { Env } from '../src/env';
+import { chatRequest, probe, replyText } from '../src/llm/client';
 import { app } from '../src/index';
 import { fakeModel } from './helpers/fake-model';
 import { MONDAY_10AM, workId, World } from './helpers/harness';
@@ -135,6 +137,46 @@ describe('bad model output', () => {
   });
 });
 
+const CLOUDFLARE = 'https://api.cloudflare.com/client/v4/accounts/abc/ai/v1';
+
+describe('a model reached over HTTP', () => {
+  const stubFetch = (reply: unknown) => {
+    const sent: { url: string; body: any }[] = [];
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      sent.push({ url, body: JSON.parse(String(init.body)) });
+      return new Response(JSON.stringify(reply), { status: 200 });
+    });
+    return sent;
+  };
+  const shape = z.object({ a: z.number() });
+  const cloudflare = { LLM_API_KEY: 'k', LLM_BASE_URL: CLOUDFLARE, LLM_MODEL: '@cf/openai/gpt-oss-120b' } as unknown as Env;
+
+  it('keeps the OpenAI-style request for other providers', () => {
+    expect(chatRequest('https://api.groq.com/openai/v1', 'openai/gpt-oss-120b', 'S', 'U')).toEqual({
+      model: 'openai/gpt-oss-120b',
+      temperature: 0.1,
+      response_format: { type: 'json_object' },
+      reasoning_effort: 'low',
+      include_reasoning: false,
+      messages: [{ role: 'system', content: 'S' }, { role: 'user', content: 'U' }],
+    });
+    expect(chatRequest('https://example.test/v1', 'some-model', 'S', 'U')).not.toHaveProperty('reasoning_effort');
+  });
+
+  it('asks Cloudflare for room to answer, because its default of 256 tokens cuts a reasoning model off', async () => {
+    const sent = stubFetch({ choices: [{ message: { content: '{"a":1}' } }] });
+    expect(await probe(cloudflare, 'S', 'U', shape)).toMatchObject({ ok: true });
+    expect(sent[0].url).toBe(`${CLOUDFLARE}/chat/completions`);
+    expect(sent[0].body).toMatchObject({ model: '@cf/openai/gpt-oss-120b', max_tokens: 1500, reasoning_effort: 'low' });
+    expect(sent[0].body).not.toHaveProperty('include_reasoning');
+  });
+
+  it('reads a Cloudflare reply in the other shape it can use', async () => {
+    stubFetch({ output: [{ type: 'reasoning', content: [{ text: 'thinking' }] }, { type: 'message', content: [{ type: 'output_text', text: '{"a":1}' }] }] });
+    expect(await probe(cloudflare, 'S', 'U', shape)).toMatchObject({ ok: true });
+  });
+});
+
 describe('the model built into Cloudflare', () => {
   const binding = (reply: (model: string, input: any) => unknown) => {
     const calls: { model: string; input: any }[] = [];
@@ -189,6 +231,14 @@ describe('the model built into Cloudflare', () => {
     expect(replyText({ choices: [{ message: { content: json } }] })).toBe(json);
     expect(replyText({ output: [{ type: 'reasoning', content: [{ text: 'thinking {' }] }, { type: 'message', content: [{ type: 'output_text', text: json }] }] })).toBe(json);
     expect(() => replyText({ result: 1 })).toThrow('unrecognised reply, fields: result');
+  });
+
+  it('is sent the same request when the eval calls Cloudflare directly over HTTP', async () => {
+    const ai = binding(reading);
+    const w = await classroomWith(ai.AI);
+    await w.say('aarav', 'mam i am stuck');
+    const { model, input } = ai.calls[0];
+    expect(chatRequest(CLOUDFLARE, model, input.messages[0].content, input.messages[1].content)).toEqual({ model, ...input });
   });
 
   it('says at setup whether the model works', async () => {

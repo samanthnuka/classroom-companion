@@ -72,6 +72,31 @@ export function replyText(reply: unknown): string {
   throw new BindingError(`unrecognised reply, fields: ${Object.keys(r).join(', ') || 'none'}`);
 }
 
+const isCloudflare = (base: string) => base.startsWith('https://api.cloudflare.com/');
+
+/**
+ * The body of an OpenAI-style /chat/completions call. Cloudflare's own endpoint is sent what the
+ * built-in binding is sent, which is what the app runs on: left alone, a reply stops at 256 tokens,
+ * and a reasoning model spends part of those thinking, so the JSON comes back cut off.
+ */
+export function chatRequest(base: string, model: string, system: string, user: string): Record<string, unknown> {
+  const messages = [
+    { role: 'system', content: system },
+    { role: 'user', content: user },
+  ];
+  const reasons = model.includes('gpt-oss');
+  if (isCloudflare(base)) {
+    return { model, messages, max_tokens: 1500, temperature: 0.1, ...(reasons ? { reasoning_effort: 'low' } : {}) };
+  }
+  return {
+    model,
+    temperature: 0.1,
+    response_format: { type: 'json_object' },
+    messages,
+    ...(reasons ? { reasoning_effort: 'low', include_reasoning: false } : {}),
+  };
+}
+
 async function complete(env: Env, system: string, user: string): Promise<string> {
   const { anthropic, builtIn, base, model } = config(env);
   const key = env.LLM_API_KEY!;
@@ -102,28 +127,17 @@ async function complete(env: Env, system: string, user: string): Promise<string>
     return data.content?.find((c) => c.type === 'text')?.text ?? '';
   }
 
-  const body: Record<string, unknown> = {
-    model,
-    temperature: 0.1,
-    response_format: { type: 'json_object' },
-    messages: [
-      { role: 'system', content: system },
-      { role: 'user', content: user },
-    ],
-  };
-  if (model.includes('gpt-oss')) {
-    body.reasoning_effort = 'low';
-    body.include_reasoning = false;
-  }
   const res = await fetch(`${base}/chat/completions`, {
     method: 'POST',
     headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-    body: JSON.stringify(body),
+    body: JSON.stringify(chatRequest(base, model, system, user)),
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!res.ok) throw new HttpError(res.status, await res.text());
-  const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
-  return data.choices?.[0]?.message?.content ?? '';
+  const data = await res.json();
+  // Cloudflare's endpoint answers in the shapes its built-in binding does.
+  if (isCloudflare(base)) return replyText(data);
+  return (data as { choices?: { message?: { content?: string } }[] }).choices?.[0]?.message?.content ?? '';
 }
 
 /** Tolerates code fences or stray prose around the object. */
