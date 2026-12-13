@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -32,5 +32,17 @@ describe('the documents that are submitted', () => {
     for (const part of ['Non-goals', 'Week 1', 'Week 4', 'Week 12', 'Cut, and why']) {
       expect(prd, part).toContain(part);
     }
+  });
+
+  // The walkthrough is a map from each flow to the code that does it, about one page printed at 10 pt (about 500 words).
+  // A map that points at a file that was renamed or removed is worse than none, so every path in it must exist.
+  it('keeps the walkthrough to about one page, pointing only at files that exist', () => {
+    expect(words('docs/WALKTHROUGH.md')).toBeLessThanOrEqual(520);
+    const text = readFileSync(join(import.meta.dirname, '../docs/WALKTHROUGH.md'), 'utf8');
+    const paths = [...text.matchAll(/`((?:src|public|test|evals|docs)\/[\w./-]+)`/g)].map((m) => m[1]!);
+    expect(paths.length).toBeGreaterThan(10);
+    for (const path of paths) expect(existsSync(join(import.meta.dirname, '..', path)), path).toBe(true);
+    // Short names after a comma ("`covers.ts`") sit in the same folder as the file before them, here src/domain.
+    for (const name of ['admin.ts', 'covers.ts', 'transfer.ts']) expect(existsSync(join(import.meta.dirname, '../src/domain', name)), name).toBe(true);
   });
 });

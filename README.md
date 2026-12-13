@@ -9,6 +9,7 @@ right time, and turns forty messages into one short list.
 - Live: [@ClassroomCompanionSN_bot](https://t.me/ClassroomCompanionSN_bot) (the Mini App opens from the bot).
   Health: [/healthz](https://classroom-companion.samanthnuka.workers.dev/healthz)
 - Product thinking: [docs/PRD.md](docs/PRD.md) · [docs/IMPLEMENTATION_NOTE.md](docs/IMPLEMENTATION_NOTE.md)
+- How it works, flow by flow: [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md)
 - Put it live: [docs/DEPLOY.md](docs/DEPLOY.md)
 - Changing it: [CLAUDE.md](CLAUDE.md)
 
@@ -29,6 +30,8 @@ wrong-class action refused.
 - Model versus code, and how it is tested: [Where the model decides](#where-the-model-decides-and-where-code-does) ·
   [Testing the language understanding](#testing-the-language-understanding)
 - What goes wrong and what you can see: [Failure handling](#failure-handling) · [Logs](#logs) · [Runbook](#runbook)
+- How it was built, and how each flow works: [How AI was used, and where I overrode it](#how-ai-was-used-and-where-i-overrode-it) ·
+  [Walkthrough](docs/WALKTHROUGH.md)
 - What is missing: [Known limitations](#known-limitations)
 
 ## Chat or Mini App?
@@ -771,7 +774,38 @@ feed the Activity tab. Names and message text stay in the database and are not p
 **Production next:** a queue for sending, migrations, per-school settings and onboarding import,
 names replaced before model calls, alerting on `model_failure` and `send_failed`, retention rules.
 
-## Built with
+## How AI was used, and where I overrode it
 
-Written with an AI coding agent (Claude). TypeScript on Cloudflare Workers and D1; libraries Hono
-and zod; wrangler and vitest for tooling. No starter template.
+The code was written with an AI coding agent (Claude Code) from the assignment and from what I asked for in chat.
+I tried what it built in the live bot and decided what stayed. These are the places where my decision changed what
+it first built or proposed; the commit that made each change is beside it.
+
+- **Which model.** I asked for Gemini. The agent found that its terms rule out apps that under-18s are likely to
+  use, and the students here are 13 and 14. So the app uses Cloudflare's built-in models by default: no key, and no
+  second provider. `db0b08f`
+- **What the coordinator can see.** The first build gave her counts only. I asked for read access to students' work
+  in her school. It is read-only, every record she opens is logged (`record_viewed`), and the README names it as a
+  decision for the school and parents. `ed413b7`
+- **Covers.** At first a cover took effect when the coordinator approved it. Now the covering teacher has to accept,
+  and the system never picks one itself. `69e377b`
+- **Invites.** Teachers could add students and send invite links. Now only the coordinator can, it is checked on the
+  server, and a teacher's attempt is refused and logged. `3c966ed`
+- **Both sections.** Only a teacher of the same subject in two sections gets a *Both* button, and it still makes one
+  task per section, so replies and reminders never mix. `ccec048` `4ba3ac9`
+- **Screens.** I questioned two pickers that were always on screen and that only the one-phone demo needed. Both
+  went. `2e0ed28`
+- **Numbers.** A tile said "1 on track" over an empty list. Now one function decides each student's verdict and every
+  count comes from the list it opens, with a test for each teacher and section. `a85b96a`
+- **Testing, said plainly.** I asked for a real-phone check before pushing, and for anything tried only in a
+  simulated page to go in its own commit. The README says how each thing was tested: the Mini App has been clicked
+  through in a simulated page and looked at in desktop Chrome, not used on a phone. `2d10c1d` `e0d4236`
+- **Taken as suggested:** keeping a teacher's written feedback visible in the app for 7 days. `ed413b7`
+
+The same split runs through the product: the language model describes and words; code decides recipients, dates,
+permissions and state ([where the model decides](#where-the-model-decides-and-where-code-does)). Each change is
+checked with `npm run typecheck && npm test`; `npm run e2e` plays the interview scenario on the real Worker runtime;
+`npm run eval` scores the real model (see [Testing the language understanding](#testing-the-language-understanding)).
+The [walkthrough](docs/WALKTHROUGH.md) maps each flow, the data and the failure cases to their code.
+
+Stack: TypeScript on Cloudflare Workers and D1; libraries Hono and zod; wrangler and vitest for tooling. No starter
+template.
