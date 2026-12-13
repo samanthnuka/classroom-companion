@@ -254,7 +254,8 @@ family phone can hold two siblings, and one adult can be a teacher and a coordin
 | Class counts, teachers, quiet hours | | | own school |
 | Accept or decline a request to cover a subject | | only the teacher it was put to | |
 | Add, move, make inactive, transfer or delete students; add, replace, make inactive or delete teachers; ask a teacher to cover a subject | | | own school |
-| Correct the spelling of a student's or teacher's name (not the coordinator's own) | | | own school |
+| Correct the spelling of a student's or teacher's name | | | own school |
+| Correct her own name | | | herself only |
 
 All of this is enforced in [src/domain/access.ts](src/domain/access.ts), on the server, for both
 the API and every bot button. "Not yours" and "does not exist" return the same answer, and each
@@ -278,6 +279,7 @@ transferred, and a teacher is active or inactive.
 | Teacher | **Make inactive**, **Make active** | Loses access without being deleted. Tasks and history stay. Optionally the day they are **expected back**: Meera is reminded that day, once. Nothing changes by itself: they stay inactive until she makes them active. |
 | Teacher | **Rename** | Corrects a spelling, for an active or inactive teacher or one who has not joined yet. A teacher is found by name, so it changes in one step everywhere the name is the key: every section they teach (so **Both** still works), which teacher the phone is showing, covers and cover questions, and the codes waiting for them. Two people in a school cannot have one name. |
 | Teacher | **Delete** | Removes the teacher. What they set stays with the subject. |
+| Coordinator | **Your name** (People → Settings) | She corrects her own name, which a teacher sees when she asks them to cover a subject. Only she can change it, nobody else's: not another coordinator's, and not a teacher's. The same rules as any name. |
 
 Rename is tested in [test/rename.test.ts](test/rename.test.ts) (who is refused, names that are turned away, a teacher
 renamed through covers, the phone's chosen teacher and **Both**) and, on the page, in
@@ -749,7 +751,7 @@ feed the Activity tab. Names and message text stay in the database and are not p
 - A name is corrected going forward. A message already waiting to go, and an old line in a student's history, keeps the
   old spelling. The change itself is recorded as "old → new": in the student's history, and for a teacher in the audit
   trail (the `events` table), which no screen lists. The server log says a rename happened but not whose name. A
-  coordinator's own name is set by her invite and cannot be corrected in the app.
+  coordinator corrects her own name herself (People → Settings); a question already sent to a teacher keeps the old one.
 - A subject with no teacher holds its alerts until a teacher the coordinator asked accepts, or a teacher
   joins. It never picks a covering teacher by itself, and it never gives one a section they have not accepted.
 - A request to cover is chased (24 hours, 48 hours) but never times out: Meera takes it back or asks someone
@@ -774,8 +776,8 @@ feed the Activity tab. Names and message text stay in the database and are not p
   the automated tests. A pilot needs each person on their own phone, and that has not been tried.
 - The Mini App's file picker and file links were tried in desktop Chrome and Telegram Web, not in a phone's
   in-app browser. On a phone, check **Attach files** and opening a file once.
-- The **Rename** buttons (People, a student's record, the teacher cards and the invites waiting for a teacher) were
-  tried only in the simulated page, not on a phone. The server side has its own tests.
+- The **Rename** buttons (People, a student's record, the teacher cards, the invites waiting for a teacher, and
+  People → Settings → Your name) were tried only in the simulated page, not on a phone. The server side has its own tests.
 - The Mini App is tested in a simulated page, not a real browser. `test/app-ui.test.ts` runs `public/app.js` in
   happy-dom against the real Worker and database, signs in as each teacher, the coordinator and students, taps every
   tile, chip, filter and tab it can, and checks that each number on a button is the number of people or tasks on the

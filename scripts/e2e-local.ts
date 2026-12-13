@@ -454,6 +454,13 @@ async function scenario() {
   check('a name that is not a name is turned away', (await api('Meera', `/coordinator/students/${diyaId}/rename`, { name: '12345' })).status === 400);
   check('and she puts it back', (await api('Meera', `/coordinator/students/${diyaId}/rename`, { name: 'Diya Reddy' })).status === 200 && await listed('Diya Reddy'));
 
+  // Her own name is hers alone to change.
+  const myName = async () => (await api('Meera', `/coordinator/schools/${school}`)).body.you?.name;
+  check('a teacher cannot change the coordinator’s name', (await api('Prakash', `/coordinator/schools/${school}/my-name`, { name: 'Somebody Else' })).status === 404 && await myName() === 'Meera');
+  check('Meera corrects her own name, and the screen says it', (await api('Meera', `/coordinator/schools/${school}/my-name`, { name: 'Meera Joshi' })).status === 200 && await myName() === 'Meera Joshi');
+  check('a name a teacher has is turned away', (await api('Meera', `/coordinator/schools/${school}/my-name`, { name: 'Prakash Menon' })).status === 400);
+  check('and she puts it back', (await api('Meera', `/coordinator/schools/${school}/my-name`, { name: 'Meera' })).status === 200 && await myName() === 'Meera');
+
   // The edit form's route, with a topic.
   const patched = await fetch(`${APP}/api/teacher/assignments/${created.body.assignmentId}`, {
     method: 'PATCH', headers: { authorization: `tma ${initData('Prakash')}`, 'content-type': 'application/json' },
