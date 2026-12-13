@@ -9,7 +9,7 @@ import { Window } from 'happy-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/index';
 import { busySchool, TEACHERS } from './helpers/busy-school';
-import { MONDAY_10AM, type World } from './helpers/harness';
+import { MONDAY_10AM, PEOPLE, type World } from './helpers/harness';
 
 const BODY = readFileSync(join(import.meta.dirname, '../public/index.html'), 'utf8')
   .replace(/^[\s\S]*<body>/, '').replace(/<\/body>[\s\S]*$/, '').replace(/<script[\s\S]*?<\/script>/g, '');
@@ -381,6 +381,8 @@ describe('a teacher has no add-student or invite control on any screen', () => {
         expect(text(view()), at).not.toMatch(INVITE_CONTROLS);
         expect($$('#view button, #view a').map(text).filter((t) => INVITE_CONTROLS.test(t)), at).toEqual([]);
         expect(view().querySelector('details.fold'), `${at}: no folded roster section`).toBeNull();
+        // Correcting a name is the coordinator's alone.
+        expect($$('#view button').map(text).filter((t) => /^rename$/i.test(t)), `${at}: a Rename button`).toEqual([]);
       };
 
       const sectionChips = () => $$('#view .hero .seg button');
@@ -445,6 +447,187 @@ describe('the coordinator keeps the add-student and invite controls', () => {
     await idle();
     expect(text(view())).toMatch(/Invite code\s*CC-/);
     expect($$('#view button').map(text)).toContain('Copy invite link');
+    expect(problems).toEqual([]);
+  });
+});
+
+// ------------------------------------------------------------------ names ---
+// The coordinator corrects a spelling from the screens she already uses. (The server side, and who is refused, is in rename.test.ts;
+// what is checked here is that each screen offers it, sends what was typed, and draws the new name.)
+describe('the coordinator corrects a name from the page', () => {
+  const field = () => document.querySelector('#view input[aria-label="Name as it should be"]');
+  const typeInto = (el: El, value: string) => { el.value = value; el.dispatchEvent(new win.Event('input', { bubbles: true })); };
+  const toastText = () => text(document.getElementById('toast'));
+  const save = async () => { click($$('#view button').find((b) => text(b) === 'Save name'), 'Save name'); await idle(); };
+  const students = async (w: World) => (await w.api<any>('meera', '/coordinator/schools/1/students')).body.students as { studentId: number; name: string; linked: boolean }[];
+  const peopleTeachers = async () => { await goTab('people'); click($$('#view .seg button').find((b) => text(b) === 'Teachers'), 'Teachers'); await idle(); };
+  /** A button on a teacher's card draws the whole tab again from the server. */
+  const tap = async (label: string, root: El, selector = 'button') => { click(find(selector, label, root), label); await idle(); };
+  /** On a phone that holds teachers as well, the app opens on a teacher: pick the coordinator in the role list. */
+  const asCoordinator = async () => {
+    const list = document.querySelector('select.pill-select');
+    list.value = 'coordinator:1';
+    list.dispatchEvent(new win.Event('change', { bubbles: true }));
+    await idle();
+  };
+  const teacherCard = (name: string) => $$('#view .card').find((c) => text(c.querySelector('.who')) === name);
+  const dbName = async (w: World, id: number) => (await w.rows<{ name: string }>('SELECT name FROM students WHERE id = ?', id))[0].name;
+
+  it('People → Students → Manage → Rename: the list, the record and the database all say the new name', async () => {
+    const w = await busySchool();
+    const kid = (await students(w))[3];
+    await mount(w, 'meera');
+    await goTab('people');
+
+    const search = view().querySelector('input[type="search"]');
+    typeInto(search, kid.name);
+    const row = () => $$('#view .prow').find((r) => text(r.querySelector('.rosterrow .grow')).startsWith(kid.name))!;
+    click(find('button', 'Manage', row()), 'Manage');
+    click(find('.panel button', 'Rename', row()), 'Rename');
+    expect(field()?.value, 'the field starts as the name now').toBe(kid.name);
+    expect(text(row())).toContain('keep the old spelling');
+
+    // Nothing typed, or nothing changed: a word of help, and nothing is sent.
+    typeInto(field(), '   ');
+    await save();
+    expect(toastText()).toBe('Write the name first.');
+    typeInto(field(), `  ${kid.name} `);
+    await save();
+    expect(toastText()).toContain('already');
+    // The server's own words when it turns a name away (here a name that is not a name).
+    typeInto(field(), '12345');
+    await save();
+    expect(toastText()).toBe('A name needs letters in it.');
+    expect(await dbName(w, kid.studentId)).toBe(kid.name);
+
+    typeInto(field(), `${kid.name}a`);
+    await save();
+    expect(toastText()).toBe(`Now ${kid.name}a`);
+    expect(await dbName(w, kid.studentId)).toBe(`${kid.name}a`);
+    typeInto(view().querySelector('input[type="search"]'), `${kid.name}a`);
+    expect(text(view()), 'the list shows the new spelling').toContain(`${kid.name}a`);
+    expect($$('#view .prow .rosterrow .grow').map((r) => text(r.firstChild as El)), 'and not the old one').not.toContain(kid.name);
+    noJunk('people after a rename');
+    expect(problems).toEqual([]);
+  });
+
+  it('the record of a student: Rename in About, in place; the history says it was corrected, also when it was read before', async () => {
+    const w = await busySchool();
+    const kid = (await students(w)).find((s) => s.linked)!;
+    await mount(w, 'meera');
+    await goTab('students');
+    click($$('#view .sgrid .stile').find((t) => text(t.querySelector('.sname')) === kid.name), kid.name);
+    await idle();
+    expect(text(view().querySelector('.hero h2'))).toBe(kid.name);
+    const rename = async (to: string) => {
+      click($$('#view button').find((b) => text(b) === 'Rename'), 'Rename');
+      typeInto(field(), to);
+      await save();
+    };
+    const showing = async (label: string) => { click($$('#view .seg button').find((b) => text(b) === label), label); await idle(); };
+
+    // The history is read first, so the page already holds it when the name changes.
+    await showing('Everything they did');
+    expect(text(view())).not.toContain('Name corrected');
+    await showing('Tasks');
+
+    click($$('#view button').find((b) => text(b) === 'Rename'), 'Rename');
+    expect(field()?.value).toBe(kid.name);
+    // Cancel closes it without sending anything.
+    click($$('#view button').find((b) => text(b) === 'Cancel'), 'Cancel');
+    expect(field()).toBeNull();
+    expect(await dbName(w, kid.studentId)).toBe(kid.name);
+
+    await rename(`${kid.name}n`);
+    expect(await dbName(w, kid.studentId)).toBe(`${kid.name}n`);
+    expect(text(view().querySelector('.hero h2')), 'the heading changed without opening the record again').toBe(`${kid.name}n`);
+    expect(field(), 'the form is closed').toBeNull();
+    expect($$('#view button').map(text), 'and Rename is back').toContain('Rename');
+
+    await showing('Everything they did');
+    expect(text(view()), 'the history read before holds the new line too').toContain(`${kid.name} → ${kid.name}n`);
+    // Read while she is on it: a second correction shows at once.
+    await rename(kid.name);
+    expect(text(view())).toContain(`${kid.name}n → ${kid.name}`);
+    expect((text(view()).match(/Name corrected/g) ?? []).length).toBe(2);
+    noJunk('record after a rename');
+    expect(problems).toEqual([]);
+  });
+
+  it('People → Teachers: an active teacher, with the Both button still working; the role list on a one-phone demo follows', async () => {
+    const w = await busySchool();
+    // Two more teachers join from the coordinator's own phone, as in a one-phone demo: the role list names each.
+    for (const [name, subject, section] of [['Sunita Vermaa', 'Art', '8A'], ['Rohit Nair', 'Games', '8B']]) {
+      const classId = (await w.rows<{ id: number }>('SELECT id FROM classes WHERE name = ? AND school_id = 1', section))[0].id;
+      expect((await w.api<any>('meera', '/coordinator/schools/1/teachers', { name, subject, classIds: [classId] }, 'POST')).status).toBe(200);
+    }
+    w.add('meeraArt', { ...PEOPLE.meera, invite: 'Sunita Vermaa', class: '8A' });
+    w.add('meeraGames', { ...PEOPLE.meera, invite: 'Rohit Nair', class: '8B' });
+    await w.join('meeraArt');
+    await w.join('meeraGames');
+    await mount(w, 'meera');
+    const options = () => $$('select.pill-select option').map(text);
+    expect(options().filter((o) => /Sunita|Rohit/.test(o))).toEqual(['Rohit Nair (Games · 8B)', 'Sunita Vermaa (Art · 8A)']);
+    await asCoordinator();
+
+    await peopleTeachers();
+    await tap('Manage', teacherCard('Sunita Vermaa'));
+    await tap('Rename', teacherCard('Sunita Vermaa'), '.panel button');
+    expect(field()?.value).toBe('Sunita Vermaa');
+    typeInto(field(), 'Prakash Menon');
+    await save();
+    expect(toastText(), 'a name another teacher has').toMatch(/already called Prakash Menon/);
+    typeInto(field(), 'Sunita Verma');
+    await save();
+    expect(toastText()).toBe('Now Sunita Verma');
+    expect(teacherCard('Sunita Verma')).toBeTruthy();
+    expect(teacherCard('Sunita Vermaa')).toBeUndefined();
+    expect(options().filter((o) => /Sunita|Rohit/.test(o)), 'the role list, without opening the app again').toEqual(['Rohit Nair (Games · 8B)', 'Sunita Verma (Art · 8A)']);
+    expect((await w.rows('SELECT DISTINCT display_name FROM staff WHERE subject = ?', 'Art'))).toEqual([{ display_name: 'Sunita Verma' }]);
+
+    // Farah has English in both sections: one card, renamed whole, and the Both button on her own phone still knows her.
+    await tap('Manage', teacherCard('Farah Khan'));
+    await tap('Rename', teacherCard('Farah Khan'), '.panel button');
+    expect(text(teacherCard('Farah Khan')!), 'says all her sections change together').toContain('All of Farah’s sections change together');
+    typeInto(field(), 'Farah Khanna');
+    await save();
+    expect(teacherCard('Farah Khanna')).toBeTruthy();
+    expect((await w.api<any>('farah', '/me')).body.teachers).toMatchObject([{ name: 'Farah Khanna', both: { subject: 'English' } }]);
+    noJunk('teachers after a rename');
+    expect(problems).toEqual([]);
+  });
+
+  it('People → Teachers: a teacher made inactive, and one who has not joined yet', async () => {
+    const w = await busySchool();
+    const anita = (await w.rows<{ id: number }>(`SELECT id FROM staff WHERE display_name = 'Anita Rao' AND role = 'teacher' ORDER BY id`))[0].id;
+    expect((await w.api<any>('meera', `/coordinator/teachers/${anita}/inactivate`, {}, 'POST')).status).toBe(200);
+    const classId = (await w.rows<{ id: number }>(`SELECT id FROM classes WHERE name = '8A' AND school_id = 1`))[0].id;
+    expect((await w.api<any>('meera', '/coordinator/schools/1/teachers', { name: 'Sunita Vermaa', subject: 'Art', classIds: [classId] }, 'POST')).status).toBe(200);
+    await mount(w, 'meera');
+    await peopleTeachers();
+
+    // Inactive: a Rename next to Make active, and Make active then brings her back under the new name.
+    const away = () => $$('#view .card').find((c) => text(c.querySelector('.who')) === 'Anita Rao' && /Inactive since/.test(text(c)))!;
+    await tap('Rename', away());
+    typeInto(field(), 'Anitha Rao');
+    await save();
+    expect(toastText()).toBe('Now Anitha Rao');
+    expect($$('#view .card .who').map(text)).toContain('Anitha Rao');
+    expect($$('#view .card .who').map(text)).not.toContain('Anita Rao');
+
+    // Not joined yet: a Rename on the invite waiting for them, which changes it for every code they have.
+    const waiting = () => $$('#view .prow').find((r) => text(r.firstChild as El) === 'Sunita Vermaa');
+    await tap('Rename', waiting());
+    expect(field()?.value).toBe('Sunita Vermaa');
+    typeInto(field(), 'Sunita Verma');
+    await save();
+    expect(toastText()).toBe('Now Sunita Verma');
+    expect($$('#view .prow').map((r) => text(r.firstChild as El))).toContain('Sunita Verma');
+    expect(await w.rows(`SELECT display_name FROM invites WHERE subject = 'Art'`)).toEqual([{ display_name: 'Sunita Verma' }]);
+
+    await tap('Make active', $$('#view .card').find((c) => text(c.querySelector('.who')) === 'Anitha Rao'));
+    expect((await w.rows(`SELECT DISTINCT display_name FROM staff WHERE role = 'teacher' AND display_name LIKE 'Anit%'`))).toEqual([{ display_name: 'Anitha Rao' }]);
+    noJunk('teachers after renames');
     expect(problems).toEqual([]);
   });
 });

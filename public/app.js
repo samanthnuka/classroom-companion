@@ -227,6 +227,7 @@ const EVENT_LABEL = {
   invite_declined: 'Invite refused (“not me”)',
   student_inactivated: 'Made inactive', student_activated: 'Made active', student_transferred: 'Transferred (TC)', student_deleted: 'Student deleted',
   teacher_replaced: 'Teacher replaced', teacher_inactivated: 'Teacher made inactive', teacher_activated: 'Teacher made active', teacher_deleted: 'Teacher deleted',
+  student_renamed: 'Name corrected', teacher_renamed: 'Teacher name corrected',
   cover_approved: 'Cover approved', cover_requested: 'Cover requested', cover_accepted: 'Cover accepted', cover_declined: 'Cover declined', cover_withdrawn: 'Cover request taken back', cover_ended: 'Cover ended', invite_revoked: 'Invite cancelled', work_restored: 'Work back on their list',
   work_excused: 'Closed (left the section)', work_cancelled: 'Task cancelled', work_assigned: 'Task given', work_assigned_again: 'Task given again',
 };
@@ -1102,7 +1103,7 @@ function recordTask(t, { canOpen }) {
 DETAIL.student = async ({ studentId, subject: preset }) => {
   const coordinator = role() === 'coordinator';
   const base = `/${coordinator ? 'coordinator' : 'teacher'}/students/${studentId}`;
-  const ui = { subject: preset ?? null, view: 'tasks', filter: 'all', rec: null, tasks: [], more: false, events: null, next: null };
+  const ui = { subject: preset ?? null, view: 'tasks', filter: 'all', rec: null, tasks: [], more: false, events: null, next: null, renaming: false };
   const qs = (extra = {}) => {
     const q = new URLSearchParams(extra);
     if (coordinator && ui.subject != null) q.set('subject', ui.subject); // the coordinator can narrow to one subject; a teacher's view is already theirs
@@ -1157,6 +1158,25 @@ DETAIL.student = async ({ studentId, subject: preset }) => {
           : h('div', { class: 'muted' }, 'No tasks yet.')));
   };
 
+  /** The coordinator's: the name as it is, and a way to correct it, in place so the subject and the tab she is reading stay. */
+  const renameBox = (p) => {
+    if (!ui.renaming) return h('div', { class: 'actions' }, button('Rename', () => { ui.renaming = true; drawSide(); }, 'ghost sm'));
+    return h('div', { class: 'panel' }, renameForm(p.name, async (name) => {
+      const r = await api(`${base}/rename`, { method: 'POST', body: { name } });
+      ui.renaming = false;
+      ui.rec.person.name = r.name;
+      if (state.detail) state.detail.name = r.name;
+      ui.events = null;
+      toast(`Now ${r.name}`);
+      await refreshMe();
+      chrome();
+      if (ui.view === 'history') { try { await loadEvents(); } catch (err) { toast(err.message); } }
+      drawHead();
+      drawSide();
+      drawBody();
+    }, RENAME_NOTE), h('div', { class: 'actions' }, button('Cancel', () => { ui.renaming = false; drawSide(); }, 'ghost sm')));
+  };
+
   const about = () => {
     const { person: p, stays, move } = ui.rec;
     const kv = (k, v) => (v ? h('div', { class: 'kv' }, h('span', { class: 'k' }, k), h('span', { class: 'v' }, v)) : null);
@@ -1169,6 +1189,7 @@ DETAIL.student = async ({ studentId, subject: preset }) => {
       p.teachers.length && !(coordinator && ui.rec.bySubject?.length) ? kv('Teachers', h('div', null, p.teachers.map((t) => h('div', null, [t.subject, t.name].filter(Boolean).join(' · '))))) : null,
       p.transfer ? kv('Transferred', [shortDay(p.transfer.on), p.transfer.note].filter(Boolean).join(' · ')) : null,
       p.invite ? [kv('Invite code', h('span', { class: 'pre' }, p.invite.code)), h('div', { class: 'actions' }, button('Copy invite link', () => copy(p.invite.link), 'ghost sm'))] : null,
+      coordinator ? renameBox(p) : null,
       stays.length > 1 ? kv('Sections so far', h('div', null, stays.map((x) => h('div', null, `${x.className}: ${x.from} → ${x.to ?? 'now'}`)))) : null,
       move ? h('details', { style: 'margin-top:10px' },
         h('summary', null, move.back ? `Back in ${move.to} · ${move.at}` : `Moved in from ${move.from} · ${move.at}`),
@@ -1239,7 +1260,7 @@ DETAIL.student = async ({ studentId, subject: preset }) => {
     backLink(),
     head,
     h('div', { class: 'record-grid' }, side, body),
-    coordinator ? h('p', { class: 'muted small note-line' }, 'Read-only. Each time a record is opened, it is logged.') : null,
+    coordinator ? h('p', { class: 'muted small note-line' }, 'Their work is read-only here. Each time a record is opened, it is logged.') : null,
   ];
 };
 
@@ -1760,6 +1781,32 @@ function dayBox(label, hint) {
 const firstName = (name) => String(name).split(' ')[0];
 const when = (grant) => `${grant.subject ?? 'All subjects'} · ${grant.className}`;
 
+/**
+ * Correcting a spelling: one field that starts as the name now, and a Save. The server decides whether the name can be
+ * kept (letters, 80 characters, not a name someone else here has) and says what is wrong in words, which the button shows.
+ * `save(name)` is what happens next; it gets the cleaned-up name and returns once the screen has been drawn again.
+ */
+function renameForm(current, save, note) {
+  const field = h('input', { value: current, maxLength: 80, autocomplete: 'off', 'aria-label': 'Name as it should be' });
+  return [
+    h('label', null, 'Name as it should be'),
+    field,
+    note ? h('p', { class: 'muted small' }, note) : null,
+    h('div', { class: 'actions' }, button('Save name', async () => {
+      const name = field.value.replace(/\s+/g, ' ').trim();
+      if (!name) throw new Error('Write the name first.');
+      if (name === current) throw new Error('This is the name already. Change it, then save.');
+      await save(name);
+    })),
+  ];
+}
+const RENAME_NOTE = 'It changes everywhere from now on. Messages already waiting to go, and old lines in the history, keep the old spelling.';
+
+/** The account's own list (the role switcher, the Both button) holds names too. Read it again after one is corrected. */
+async function refreshMe() {
+  try { state.me = await api('/me'); } catch { /* the screen drawn next says so if the sign-in has gone */ }
+}
+
 /** A button that asks for a second tap before it does something that cannot be undone. */
 function confirmButton(label, armedLabel, run, cls = 'danger') {
   let armed = false;
@@ -1891,12 +1938,21 @@ function studentsTab(data) {
       peopleUi.act = null;
       return show();
     };
-    const choices = s.state === 'active' ? [choose('move', 'Move'), choose('inactive', 'Make inactive'), choose('transfer', 'Transferred'), choose('delete', 'Delete', 'danger sm')]
-      : s.state === 'inactive' ? [choose('activate', 'Make active'), choose('transfer', 'Transferred'), choose('delete', 'Delete', 'danger sm')]
-      : [choose('activate', 'Re-admit'), choose('delete', 'Delete', 'danger sm')];
+    const choices = s.state === 'active' ? [choose('rename', 'Rename'), choose('move', 'Move'), choose('inactive', 'Make inactive'), choose('transfer', 'Transferred'), choose('delete', 'Delete', 'danger sm')]
+      : s.state === 'inactive' ? [choose('rename', 'Rename'), choose('activate', 'Make active'), choose('transfer', 'Transferred'), choose('delete', 'Delete', 'danger sm')]
+      : [choose('rename', 'Rename'), choose('activate', 'Re-admit'), choose('delete', 'Delete', 'danger sm')];
 
     let form = null;
-    if (act === 'move') {
+    if (act === 'rename') {
+      form = renameForm(s.name, async (name) => {
+        const r = await api(`/coordinator/students/${s.studentId}/rename`, { method: 'POST', body: { name } });
+        peopleUi.open = null;
+        peopleUi.act = null;
+        toast(`Now ${r.name}`);
+        await refreshMe();
+        return show();
+      }, RENAME_NOTE);
+    } else if (act === 'move') {
       const to = sectionChoice(classes, s.classId);
       form = [h('label', null, `Move ${first} to`), to.node, h('p', { class: 'muted small' }, 'What they still owe in the old section is closed. They get the new section’s work.'),
         h('div', { class: 'actions' }, button(`Move ${first}`, async () => {
@@ -1975,7 +2031,16 @@ function teachersTab(data) {
     const own = t.grants.filter((g) => !g.cover);
     const covers = t.grants.filter((g) => g.cover);
     let form = null;
-    if (act === 'replace') {
+    if (act === 'rename') {
+      form = renameForm(t.name, async (name) => {
+        const r = await api(`/coordinator/teachers/${t.id}/rename`, { method: 'POST', body: { name } });
+        peopleUi.open = null;
+        peopleUi.act = null;
+        toast(`Now ${r.name}`);
+        await refreshMe();
+        return show();
+      }, `All of ${first}’s sections change together. ${RENAME_NOTE}`);
+    } else if (act === 'replace') {
       const name = h('input', { placeholder: 'New teacher’s full name', maxLength: 80 });
       form = [h('label', null, `Who takes over from ${first}?`), name,
         h('p', { class: 'muted small' }, `${first} loses access now. The new teacher joins with a code for each section and takes over the tasks. Until then, what students ask waits.`),
@@ -2001,6 +2066,7 @@ function teachersTab(data) {
       covers.map((g) => h('div', { class: 'row', style: 'margin-top:10px' }, h('div', { class: 'muted small' }, `Covering ${g.subject} in ${g.className} until ${coverEnds(g)}`),
         confirmButton('End cover', 'Tap again to end', async () => { await api('/coordinator/covers/end', { method: 'POST', body: { teacherId: g.staffId } }); toast('Cover ended'); return show(); }, 'ghost sm'))),
       isOpen ? h('div', { class: 'panel' }, h('div', { class: 'actions', style: 'margin-top:0' },
+        choose('rename', 'Rename'),
         own.length ? [choose('replace', 'Replace'), choose('inactive', 'Make inactive'), choose('delete', 'Delete', 'danger sm')] : h('span', { class: 'muted small' }, 'Only covers another section.')), form) : null);
   };
 
@@ -2011,7 +2077,16 @@ function teachersTab(data) {
     const first = firstName(t.name);
     const choose = (k, label, cls = 'ghost sm') => button(label, () => { peopleUi.open = key; peopleUi.act = act === k ? null : k; show(); }, `${cls}${act === k ? ' on' : ''}`);
     let form = null;
-    if (act === 'replace') {
+    if (act === 'rename') {
+      form = renameForm(t.name, async (name) => {
+        const r = await api(`/coordinator/inactive-teachers/${t.key}/rename`, { method: 'POST', body: { name } });
+        peopleUi.open = null;
+        peopleUi.act = null;
+        toast(`Now ${r.name}`);
+        await refreshMe();
+        return show();
+      }, `All of ${first}’s sections change together. ${RENAME_NOTE}`);
+    } else if (act === 'replace') {
       const name = h('input', { placeholder: 'New teacher’s full name', maxLength: 80 });
       form = [h('label', null, `Who takes over from ${first}?`), name,
         h('div', { class: 'actions' }, confirmButton('Replace', `Tap again to replace ${first}`, async () => {
@@ -2028,8 +2103,28 @@ function teachersTab(data) {
       h('div', { class: 'quick' }, t.grants.map((g) => chip(when(g), 'grey'))),
       h('div', { class: 'actions' },
         button('Make active', async () => { await api(`/coordinator/inactive-teachers/${t.key}/activate`, { method: 'POST', body: {} }); toast(`${first} is active`); return show(); }, 'good sm'),
-        choose('replace', 'Replace'), choose('delete', 'Delete', 'danger sm')),
+        choose('rename', 'Rename'), choose('replace', 'Replace'), choose('delete', 'Delete', 'danger sm')),
       form ? h('div', { class: 'panel' }, form) : null);
+  };
+
+  // A teacher who has not joined yet: the codes waiting for them. Correcting the name changes every code of theirs.
+  const invitedRow = (i) => {
+    const key = `v${i.code}`;
+    const renaming = peopleUi.open === key && peopleUi.act === 'rename';
+    return h('div', { class: 'prow', style: 'padding:10px 0' },
+      h('div', { style: 'font-weight:700' }, i.name),
+      h('div', { class: 'muted small' }, [i.subject, i.className, i.code].filter(Boolean).join(' · ')),
+      h('div', { class: 'quick' }, button('Copy invite link', () => copy(i.link), 'ghost sm'),
+        button('Rename', () => { peopleUi.open = renaming ? null : key; peopleUi.act = renaming ? null : 'rename'; show(); }, `ghost sm${renaming ? ' on' : ''}`),
+        confirmButton('Cancel', 'Tap again to cancel', async () => { await api(`/coordinator/invites/${i.code}/revoke`, { method: 'POST', body: {} }); toast('Invite cancelled'); return show(); }, 'ghost sm')),
+      renaming ? h('div', { class: 'panel' }, renameForm(i.name, async (name) => {
+        const r = await api(`/coordinator/invites/${i.code}/rename`, { method: 'POST', body: { name } });
+        peopleUi.open = null;
+        peopleUi.act = null;
+        toast(`Now ${r.name}`);
+        await refreshMe();
+        return show();
+      }, `Every code waiting for ${firstName(i.name)} changes with it. Whoever has the link sees the new name when they join.`)) : null);
   };
 
   // A new teacher: one code per section, redeemed in the bot like any other invite.
@@ -2052,11 +2147,7 @@ function teachersTab(data) {
     sectionTitle('Teachers', data.teachers.length || null),
     data.teachers.length ? h('div', { class: 'cards' }, data.teachers.map(card)) : h('div', { class: 'card' }, emptyState('🧑‍🏫', 'No teacher has joined yet.')),
     data.inactiveTeachers.length ? [sectionTitle('Inactive teachers', data.inactiveTeachers.length), h('div', { class: 'cards' }, data.inactiveTeachers.map(inactiveCard))] : null,
-    data.teacherInvites.length ? [sectionTitle('🔑 Invites not used yet', data.teacherInvites.length), h('div', { class: 'card' }, data.teacherInvites.map((i) => h('div', { class: 'prow', style: 'padding:10px 0' },
-      h('div', { style: 'font-weight:700' }, i.name),
-      h('div', { class: 'muted small' }, [i.subject, i.className, i.code].filter(Boolean).join(' · ')),
-      h('div', { class: 'quick' }, button('Copy invite link', () => copy(i.link), 'ghost sm'),
-        confirmButton('Cancel', 'Tap again to cancel', async () => { await api(`/coordinator/invites/${i.code}/revoke`, { method: 'POST', body: {} }); toast('Invite cancelled'); return show(); }, 'ghost sm')))))] : null,
+    data.teacherInvites.length ? [sectionTitle('🔑 Invites not used yet', data.teacherInvites.length), h('div', { class: 'card' }, data.teacherInvites.map(invitedRow))] : null,
     h('div', { style: 'margin-top:14px' }, addCard),
   ];
 }
