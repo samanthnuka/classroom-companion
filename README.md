@@ -746,9 +746,10 @@ feed the Activity tab. Names and message text stay in the database and are not p
 - No automatic retention rule. The coordinator can delete a student for good, but nothing is deleted
   on a schedule. For real students (13 to 14) that needs parental consent and a decision on what
   the model provider may receive.
-- A name is corrected going forward. A message already waiting to go, and an old line in the Activity or a student's
-  history, keeps the old spelling (the Activity records the change as "old → new"). The server log says a rename
-  happened but not whose name. A coordinator's own name is set by her invite and cannot be corrected in the app.
+- A name is corrected going forward. A message already waiting to go, and an old line in a student's history, keeps the
+  old spelling. The change itself is recorded as "old → new": in the student's history, and for a teacher in the audit
+  trail (the `events` table), which no screen lists. The server log says a rename happened but not whose name. A
+  coordinator's own name is set by her invite and cannot be corrected in the app.
 - A subject with no teacher holds its alerts until a teacher the coordinator asked accepts, or a teacher
   joins. It never picks a covering teacher by itself, and it never gives one a section they have not accepted.
 - A request to cover is chased (24 hours, 48 hours) but never times out: Meera takes it back or asks someone
