@@ -2164,7 +2164,15 @@ async function settingsTab() {
       h('div', { class: 'actions' }, button('Save', async () => {
         await api(`/coordinator/schools/${hatId()}/settings`, { method: 'POST', body: { quietStart: start.value, quietEnd: end.value } });
         toast('Saved');
-      }))));
+      }))),
+    sectionTitle('👤 Your name'),
+    h('div', { class: 'card' }, h('div', { class: 'muted' }, 'A teacher sees this when you ask them to cover a subject. Only you can change it.'),
+      renameForm(data.you.name, async (name) => {
+        const r = await api(`/coordinator/schools/${hatId()}/my-name`, { method: 'POST', body: { name } });
+        toast(`Now ${r.name}`);
+        await refreshMe();
+        return show();
+      }, 'A question already sent to a teacher keeps the old spelling.')));
 }
 
 VIEWS['coordinator.health'] = async () => {

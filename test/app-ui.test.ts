@@ -597,6 +597,27 @@ describe('the coordinator corrects a name from the page', () => {
     expect(problems).toEqual([]);
   });
 
+  it('People → Settings: the coordinator corrects her own name, and a name someone has is turned away', async () => {
+    const w = await busySchool();
+    await mount(w, 'meera');
+    await goTab('people');
+    click($$('#view .seg button').find((b) => text(b) === 'Settings'), 'Settings');
+    await idle();
+    expect(text(view())).toContain('Your name');
+    expect(field()?.value, 'her name as it is now').toBe('Meera');
+
+    typeInto(field(), 'Prakash Menon');
+    await save();
+    expect(toastText()).toMatch(/already called Prakash Menon/);
+    typeInto(field(), 'Meera Joshi');
+    await save();
+    expect(toastText()).toBe('Now Meera Joshi');
+    expect(field()?.value, 'the screen shows the new name').toBe('Meera Joshi');
+    expect(await w.rows(`SELECT display_name FROM staff WHERE role = 'coordinator'`)).toEqual([{ display_name: 'Meera Joshi' }]);
+    noJunk('settings after a rename');
+    expect(problems).toEqual([]);
+  });
+
   it('People → Teachers: a teacher made inactive, and one who has not joined yet', async () => {
     const w = await busySchool();
     const anita = (await w.rows<{ id: number }>(`SELECT id FROM staff WHERE display_name = 'Anita Rao' AND role = 'teacher' ORDER BY id`))[0].id;
