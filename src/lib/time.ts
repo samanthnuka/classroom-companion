@@ -183,13 +183,26 @@ export function resolveDeadline(spec: DeadlineSpec | null | undefined, now: Date
       break;
     }
     case 'date': {
-      if (spec.day == null) return { ok: false, reason: 'missing' };
-      const month = spec.month ?? today.month;
-      due = at(month, spec.day);
-      if (due.getTime() <= now.getTime()) {
-        // "the 5th" said on the 20th means next month; "5 Jan" said in December means next year.
-        due = spec.month == null ? at(month + 1, spec.day) : at(month, spec.day, today.year + 1);
+      const day = spec.day;
+      if (day == null || !Number.isInteger(day) || day < 1 || day > 31) return { ok: false, reason: 'missing' };
+      if (spec.month != null && (!Number.isInteger(spec.month) || spec.month < 1 || spec.month > 12)) return { ok: false, reason: 'missing' };
+      // The day has to exist in the month it lands in. Without this "the 31st" said in November became 1 December,
+      // and "30 February" became 2 March. A month that has no such day is skipped; a date that never exists is asked again.
+      const real = (month: number, year = today.year) => {
+        const d = at(month, day, year);
+        return localParts(d, tz).day === day ? d : null;
+      };
+      const after = (d: Date | null) => (d && d.getTime() > now.getTime() ? d : null);
+      let found: Date | null = null;
+      if (spec.month != null) {
+        // "5 Jan" said in December means next year.
+        found = after(real(spec.month)) ?? after(real(spec.month, today.year + 1));
+      } else {
+        // "the 5th" said on the 20th means next month.
+        for (let month = today.month; month <= today.month + 12 && !found; month++) found = after(real(month));
       }
+      if (!found) return { ok: false, reason: 'missing' };
+      due = found;
       break;
     }
     case 'hours': {

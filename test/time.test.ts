@@ -21,6 +21,15 @@ describe('resolveDeadline', () => {
     ['in 3 hours', { type: 'hours', hours: 3 }, MON, 'Mon 14 Dec, 1:00 pm'],
     ['the 5th, said on the 14th', { type: 'date', day: 5 }, MON, 'Tue 5 Jan, 8:00 pm'],
     ['5 January, said in December', { type: 'date', day: 5, month: 1 }, MON, 'Tue 5 Jan, 8:00 pm'],
+    // A day the month does not have is never moved to the next month's 1st or 2nd.
+    ['the 31st, said in a 30-day month', { type: 'date', day: 31 }, '2026-11-05T10:00:00', 'Thu 31 Dec, 8:00 pm'],
+    ['the 30th, said in early February', { type: 'date', day: 30 }, '2027-02-05T10:00:00', 'Tue 30 Mar, 8:00 pm'],
+    ['30 February, which is no date', { type: 'date', day: 30, month: 2 }, MON, 'missing'],
+    ['29 February, said before a year that is not a leap year', { type: 'date', day: 29, month: 2 }, MON, 'missing'],
+    ['29 February, said in December before a leap year', { type: 'date', day: 29, month: 2 }, '2027-12-14T10:00:00', 'Tue 29 Feb, 8:00 pm'],
+    ['a day number no month has', { type: 'date', day: 32 }, MON, 'missing'],
+    ['day zero', { type: 'date', day: 0 }, MON, 'missing'],
+    ['month thirteen', { type: 'date', day: 5, month: 13 }, MON, 'missing'],
     ['tonight, but it is already past', { type: 'relative', days: 0 }, '2026-12-14T20:30:00', 'past'],
     ['no day given', { type: 'none' }, MON, 'missing'],
   ] as [string, DeadlineSpec, string, string][])('%s', (_name, spec, now, expected) => {

@@ -532,7 +532,9 @@ said on a Friday means next week; "next Friday" offers a one-tap "I meant a week
 model has missed typed words, so code reads these from the message itself: "next", a clock time ("by
 Thursday 6pm"), a part of the day ("tomorrow evening") and today's own day name ("due Monday", said
 on a Monday, is next week). It also cuts a leftover "bring it day after" from the task text, so that
-moving the date later cannot leave the instructions saying otherwise.
+moving the date later cannot leave the instructions saying otherwise. A day a month does not have is
+never moved to the next month's 1st or 2nd: "the 31st", said in November, means 31 December, and a
+date that does not exist ("30 February") is asked again.
 
 ### Testing the language understanding
 
