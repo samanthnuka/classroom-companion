@@ -115,6 +115,9 @@ const SAYS: Record<string, DeadlineSpec> = {
   'hi-agle-somvar': { type: 'weekday', weekday: 'mon', said_next: true },
   'hi-18-tarikh': { type: 'date', day: 18 },
   'hi-aaj-shaam': { type: 'relative', days: 0, time: '18:00' },
+  'hi-kal-subah': { type: 'relative', days: 1, time: '09:00' },
+  'hi-devanagari-shaam': { type: 'relative', days: 0, time: '18:00' },
+  'te-ivvala-sayantram': { type: 'relative', days: 0, time: '18:00' },
   'hi-teen-din': { type: 'relative', days: 3 },
   'hi-two-sections': { type: 'relative', days: 1 },
   'hi-exception': { type: 'relative', days: 2 },
@@ -152,6 +155,23 @@ describe('every date a case expects', () => {
       const r = resolveDeadline(SAYS[c.id], NOW, TZ);
       const shown = r.ok ? formatWhen(r.dueAt, TZ) : null;
       expect(shown, `${c.id}: "${c.message}"`).toBe(c.expect.due);
+    }
+  });
+});
+
+// The pattern that says a diagram was kept must not fire on one that was dropped: the model's answer
+// "Write up the experiment. Do not include a diagram." was right, and a stricter pattern called it wrong.
+describe('"forget the diagram"', () => {
+  it('tells instructions that still ask for a diagram from ones that dropped it', () => {
+    for (const id of ['brief-science-change', 'hi-change-not-friday']) {
+      const pattern = new RegExp(CASES.find((c) => c.id === id)!.expect.instructions_not_match!, 'i');
+      for (const kept of ['Write up the experiment. Include a labelled diagram.', 'Write up the experiment with a labelled diagram.', 'Write up the experiment. Draw a diagram.']) {
+        expect(pattern.test(kept), `${id}: ${kept}`).toBe(true);
+      }
+      for (const dropped of ['Write up the experiment.', 'Write up the experiment. Do not include a diagram.', "Write up the experiment. Don't draw a diagram.",
+        'Write up the experiment. No diagram needed.', 'Write up the experiment, without a diagram.', 'Write up the experiment. Skip the diagram.']) {
+        expect(pattern.test(dropped), `${id}: ${dropped}`).toBe(false);
+      }
     }
   });
 });
