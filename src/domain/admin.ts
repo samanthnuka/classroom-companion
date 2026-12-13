@@ -14,6 +14,7 @@ import { eventStatement, record } from '../lib/log';
 import { backfillStudent } from './assignments';
 import { coverFlagsOf, coverKey, endCovers, findGaps, INACTIVE_PREFIX, releaseAlerts, requestsInSchool, type CoverFlag, type InactiveRecord } from './covers';
 import { noticeStudents } from '../messaging/outbox';
+import { ensureCoverRequests } from '../schema';
 import { createInvite, inviteStatement, newCode } from './onboarding';
 import type { StaffRow } from './access';
 import { carryForward, doneBefore, moveKey, noticeLeft } from './transfer';
@@ -315,6 +316,102 @@ export async function cancelInvite(db: D1Database, code: string, schoolId: numbe
   const done = await run(db, `UPDATE invites SET revoked_at = ? WHERE code = ? AND used_at IS NULL AND revoked_at IS NULL`, nowIso(), code);
   if (done) await record(db, { type: 'invite_revoked', schoolId, actorUserId, detail: name });
   return done > 0;
+}
+
+// ================================ names ================================
+//
+// A spelling mistake is fixed where the person is kept, and in the few places that only copy the name. A teacher is found
+// by name (their sections, the phone that shows one of several teachers, the invites still waiting, who a cover was asked
+// of), so all of those change together, or the teacher would split in two and lose what depends on one name
+// (the Both button, for one). The Activity feed keeps old → new. Messages already waiting to go keep the old spelling.
+
+const NAME_MAX = 80;
+
+export type RenameResult = { ok: true; name: string; changed: boolean } | { ok: false; error: string };
+
+/** A name as it is kept: one space between words, at most 80 characters, at least one letter, nothing that cannot be printed. */
+export function checkedName(raw: string): { ok: true; name: string } | { ok: false; error: string } {
+  const name = raw.replace(/\s+/g, ' ').trim();
+  if (!name) return { ok: false, error: 'Write the name.' };
+  if ([...name].length > NAME_MAX) return { ok: false, error: `Keep the name to ${NAME_MAX} characters.` };
+  // Controls, and the marks that make text run backwards on the screen.
+  if (/[\p{Cc}‪-‮⁦-⁩]/u.test(name)) return { ok: false, error: 'That name has a character that cannot be used.' };
+  if (!/\p{L}/u.test(name)) return { ok: false, error: 'A name needs letters in it.' };
+  return { ok: true, name };
+}
+
+/** The same student under a better name. Their invite shows it too, so "You are joining as …" is right. */
+export async function renameStudent(db: D1Database, studentId: number, rawName: string, actorUserId: number): Promise<RenameResult> {
+  const checked = checkedName(rawName);
+  if (!checked.ok) return checked;
+  const s = await factsOf(db, studentId);
+  if (!s) return { ok: false, error: 'This student is no longer in the school.' };
+  const to = checked.name;
+  if (to === s.name) return { ok: true, name: to, changed: false };
+  if (s.class_id != null) {
+    // Adding students counts the same name in one section as the same child, so a rename may not make two of them.
+    const others = await many<{ name: string }>(
+      db, `SELECT s.name FROM students s JOIN enrolments e ON e.student_id = s.id AND e.active = 1 WHERE e.class_id = ? AND s.id <> ?`, s.class_id, studentId);
+    if (others.some((o) => o.name.toLowerCase() === to.toLowerCase())) return { ok: false, error: `${s.class_name} already has a student called ${to}.` };
+  }
+  await db.batch([
+    db.prepare('UPDATE students SET name = ? WHERE id = ?').bind(to, studentId),
+    db.prepare('UPDATE invites SET display_name = ? WHERE student_id = ?').bind(to, studentId),
+    eventStatement(db, { type: 'student_renamed', schoolId: s.school_id, classId: s.class_id, studentId, actorUserId, detail: `${s.name} → ${to}` }),
+  ]);
+  return { ok: true, name: to, changed: true };
+}
+
+/** Everyone who holds a staff name in this school: teachers, coordinators, teachers made inactive, and invites still waiting. */
+async function staffNames(db: D1Database, schoolId: number): Promise<string[]> {
+  const [staff, invited, away] = await Promise.all([
+    many<{ n: string }>(db, 'SELECT DISTINCT display_name AS n FROM staff WHERE school_id = ?', schoolId),
+    many<{ n: string }>(
+      db, `SELECT DISTINCT display_name AS n FROM invites WHERE school_id = ? AND kind IN ('teacher', 'coordinator') AND used_at IS NULL AND revoked_at IS NULL`, schoolId),
+    settingsWithPrefix(db, INACTIVE_PREFIX),
+  ]);
+  const inactive = away.flatMap((r) => {
+    try { const rec = JSON.parse(r.value) as InactiveRecord; return rec.schoolId === schoolId ? [rec.name] : []; } catch { return []; }
+  });
+  return [...staff.map((r) => r.n), ...invited.map((r) => r.n), ...inactive];
+}
+
+/** A teacher who is active, inactive, or only invited (`userId` is null: nobody has joined under the name yet). */
+export interface NamedTeacher { schoolId: number; userId: number | null; name: string; grants: { classId: number; subject: string | null }[]; inactiveKey?: string }
+
+/**
+ * The same teacher under a better name, everywhere the name is the key. Two people in a school do not share a name (a
+ * case-only change to their own is fine), because a name is how a teacher is told apart from another.
+ */
+export async function renameTeacher(db: D1Database, t: NamedTeacher, rawName: string, actorUserId: number): Promise<RenameResult> {
+  const checked = checkedName(rawName);
+  if (!checked.ok) return checked;
+  const from = t.name;
+  const to = checked.name;
+  if (to === from) return { ok: true, name: to, changed: false };
+  const twin = (await staffNames(db, t.schoolId)).find((n) => n.toLowerCase() === to.toLowerCase() && n.toLowerCase() !== from.toLowerCase());
+  if (twin) return { ok: false, error: `Someone in this school is already called ${twin}. Add an initial or a middle name to tell them apart.` };
+
+  const uid = t.userId;
+  await ensureCoverRequests(db);
+  const inName = (key: string) => db.prepare(`UPDATE settings SET value = json_set(value, '$.name', ?) WHERE key = ? AND json_valid(value)`).bind(to, key);
+  await db.batch([
+    ...(uid == null ? [] : t.inactiveKey
+      // Made inactive: the name sits in the note their sections are kept under.
+      ? [inName(t.inactiveKey)]
+      : [
+        db.prepare(`UPDATE staff SET display_name = ? WHERE school_id = ? AND user_id = ? AND role = 'teacher' AND display_name = ?`).bind(to, t.schoolId, uid, from),
+        // A phone that shows one of several teachers remembers which, by name.
+        db.prepare('UPDATE users SET acting_as = ? WHERE id = ? AND acting_as = ?').bind(`teacher:${to}`, uid, `teacher:${from}`),
+        ...coverFlagsOf(t.grants, uid).map(inName),
+      ]),
+    db.prepare(`UPDATE invites SET display_name = ? WHERE school_id = ? AND kind = 'teacher' AND display_name = ? AND (used_by IS NULL OR used_by = ?)`).bind(to, t.schoolId, from, uid ?? 0),
+    db.prepare('UPDATE cover_requests SET teacher_name = ? WHERE school_id = ? AND teacher_name = ? AND user_id = ?').bind(to, t.schoolId, from, uid ?? 0),
+    db.prepare('UPDATE cover_requests SET absent_name = ? WHERE school_id = ? AND absent_name = ?').bind(to, t.schoolId, from),
+    db.prepare('UPDATE cover_requests SET incoming_name = ? WHERE school_id = ? AND incoming_name = ?').bind(to, t.schoolId, from),
+    eventStatement(db, { type: 'teacher_renamed', schoolId: t.schoolId, actorUserId, detail: `${from} → ${to}` }),
+  ]);
+  return { ok: true, name: to, changed: true };
 }
 
 // ================================ the screen ================================

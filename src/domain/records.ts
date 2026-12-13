@@ -472,7 +472,7 @@ const BY_STUDENT = new Set([
 ]);
 const BY_STAFF = new Set([
   'assignment_created', 'assignment_published', 'assignment_updated', 'assignment_cancelled', 'work_completed', 'work_needs_revision',
-  'feedback_sent', 'teacher_replied', 'student_moved', 'student_inactivated', 'student_activated', 'student_transferred', 'student_reinvited',
+  'feedback_sent', 'teacher_replied', 'student_moved', 'student_renamed', 'student_inactivated', 'student_activated', 'student_transferred', 'student_reinvited',
   'students_added', 'cover_approved', 'cover_requested', 'cover_accepted', 'cover_declined', 'cover_withdrawn', 'cover_ended',
 ]);
 /** The system's own lines (reminders, deliveries, closing work for a student who left) are nobody's doing. */

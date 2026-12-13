@@ -13,12 +13,12 @@ import {
   requireCoordinatedCoverRequest, requireCoordinatedInvite, requireCoordinatedRecord, requireCoordinatedStudent, requireCoordinatedTeacher,
   requireCoordinator, requireCoverRequestFor, requireAttachment, requireOwnWork, requireTeacherAssignment, requireTeacherClass, requireTeacherOfStudent, requireTeacherWork, requireUploads, managedFilter,
   teacherSeenByCoordinator,
-  manages, teachingClassIds, coordinates, teacherNameSql, type Principal, type StudentProfile, type UserRow,
+  manages, teachingClassIds, coordinates, teacherNameSql, type Principal, type StaffRow, type StudentProfile, type UserRow,
 } from '../domain/access';
 import { attach, MAX_BYTES, MAX_FILES, queueTaskFiles, receiveUpload, sendWorkFiles, taskFiles, UploadRefused, workFiles } from '../domain/attachments';
 import {
   activateStudent, activateTeacher, addTeacher, cancelInvite, deleteStudent, deleteTeacher, inactivateStudent, inactivateTeacher,
-  INACTIVE_PREFIX, loadInactiveTeacher, loadTeacher, peopleOverview, replaceTeacher, transferStudent, type InactiveRecord,
+  INACTIVE_PREFIX, loadInactiveTeacher, loadTeacher, peopleOverview, renameStudent, renameTeacher, replaceTeacher, transferStudent, type InactiveRecord,
 } from '../domain/admin';
 import {
   coordinatorAlerts, coordinatorScope, markLooked, studentAlerts, studentScope, studentSubjects, teacherAlerts, teacherScope,
@@ -1012,6 +1012,18 @@ api.post('/coordinator/students/:id/delete', async (c) => {
   return c.json({ ok: true });
 });
 
+// A spelling fixed. The same permission as every other people control: the coordinator of the person's own school.
+// The name is checked in renameStudent / renameTeacher (letters, length, a name already taken), not here.
+const newName = z.object({ name: z.string().max(400) });
+const renamed = (r: Awaited<ReturnType<typeof renameStudent>>) => (r.ok ? { ok: true, name: r.name, changed: r.changed } : refuse(r.error));
+
+api.post('/coordinator/students/:id/rename', async (c) => {
+  const p = c.get('p');
+  const s = await requireCoordinatedStudent(c.env.DB, p, idParam(c.req.param('id')));
+  const input = await body(c, newName);
+  return c.json(renamed(await renameStudent(c.env.DB, s.id, input.name, p.user.id)));
+});
+
 const inviteList = async (db: D1Database, invites: { code: string; classId: number; className: string; subject: string | null }[]) => {
   const link = await inviteLinker(db);
   return invites.map((i) => ({ code: i.code, link: link(i.code), className: i.className, subject: i.subject }));
@@ -1062,6 +1074,11 @@ api.post('/coordinator/teachers/:id/delete', async (c) => {
   await deleteTeacher(c.env.DB, t, c.get('p').user.id);
   return c.json({ ok: true });
 });
+api.post('/coordinator/teachers/:id/rename', async (c) => {
+  const t = await activeTeacher(c);
+  const input = await body(c, newName);
+  return c.json(renamed(await renameTeacher(c.env.DB, t, input.name, c.get('p').user.id)));
+});
 
 api.post('/coordinator/inactive-teachers/:key/activate', async (c) => {
   const t = await inactiveTeacher(c);
@@ -1081,6 +1098,11 @@ api.post('/coordinator/inactive-teachers/:key/delete', async (c) => {
   await deleteTeacher(c.env.DB, t, c.get('p').user.id);
   return c.json({ ok: true });
 });
+api.post('/coordinator/inactive-teachers/:key/rename', async (c) => {
+  const t = await inactiveTeacher(c);
+  const input = await body(c, newName);
+  return c.json(renamed(await renameTeacher(c.env.DB, t, input.name, c.get('p').user.id)));
+});
 
 api.post('/coordinator/invites/:code/revoke', async (c) => {
   const p = c.get('p');
@@ -1089,6 +1111,20 @@ api.post('/coordinator/invites/:code/revoke', async (c) => {
   if (invite.kind !== 'teacher' || invite.used_at || invite.revoked_at) refuse('There is nothing to cancel.');
   await cancelInvite(c.env.DB, invite.code, invite.school_id, invite.display_name, p.user.id);
   return c.json({ ok: true });
+});
+
+// A teacher who has not joined yet is only a name on the invites waiting for them. If the same name has joined for another
+// section, this is that teacher: they are renamed whole, which takes the waiting invites with them.
+api.post('/coordinator/invites/:code/rename', async (c) => {
+  const p = c.get('p');
+  const invite = await requireCoordinatedInvite(c.env.DB, p, c.req.param('code').toUpperCase());
+  if (invite.kind !== 'teacher' || invite.used_at || invite.revoked_at) refuse('There is nothing to rename here. A student is renamed from their own row, and a teacher who has joined from their card.');
+  const input = await body(c, newName);
+  const joined = await one<StaffRow>(
+    c.env.DB, `SELECT id, school_id, user_id, class_id, subject, display_name FROM staff WHERE school_id = ? AND role = 'teacher' AND display_name = ? ORDER BY id LIMIT 1`,
+    invite.school_id, invite.display_name);
+  const who = joined ? await loadTeacher(c.env.DB, joined) : { schoolId: invite.school_id, userId: null, name: invite.display_name, grants: [] };
+  return c.json(renamed(await renameTeacher(c.env.DB, who, input.name, p.user.id)));
 });
 
 // A subject nobody teaches: the coordinator ASKS the same subject's teacher from another section. Nothing
