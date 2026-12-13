@@ -5,6 +5,7 @@
 // a student, or another school's people cannot do it and nothing changes when they try; and a name that cannot be kept is turned
 // away. No name goes into the server log.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createInvite } from '../src/domain/onboarding';
 import { busySchool, TEACHERS } from './helpers/busy-school';
 import { MONDAY_10AM, PEOPLE, studentId, World } from './helpers/harness';
 
@@ -289,5 +290,107 @@ describe('only the coordinator of that person’s school can rename anyone', () 
     expect(await everything()).toBe(before);
     expect((await denied()) - deniedBefore, 'every refusal is in the log').toBe(refused);
     expect((await post(w, 'meera', '/coordinator/students/abc/rename', { name: 'Somebody Else' })).status).toBe(400);
+  });
+});
+
+describe('the coordinator corrects her own name', () => {
+  it('changes it where she is kept, and a cover question she asked then names her by it', async () => {
+    const w = await school();
+    const sid = await schoolId(w);
+    expect((await get(w, 'meera', `/coordinator/schools/${sid}`)).body.you).toEqual({ name: 'Meera' });
+
+    // She asks Prakash to cover Anita's Maths: the question names who asked.
+    expect((await post(w, 'meera', `/coordinator/teachers/${await grant(w, 'Anita Rao')}/inactivate`)).status).toBe(200);
+    const asked = await post(w, 'meera', `/coordinator/schools/${sid}/covers`, { classId: await classId(w, '8B'), subject: 'Maths', teacherId: await grant(w, 'Prakash Menon') });
+    expect(asked.status, JSON.stringify(asked.body)).toBe(200);
+    const pending = async () => (await get(w, 'prakash', '/covers/pending')).body.requests as any[];
+    expect(await pending()).toMatchObject([{ by: 'Meera' }]);
+
+    const r = await post(w, 'meera', `/coordinator/schools/${sid}/my-name`, { name: '  Meera   Joshi ' });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body).toEqual({ ok: true, name: 'Meera Joshi', changed: true });
+
+    expect((await get(w, 'meera', `/coordinator/schools/${sid}`)).body.you).toEqual({ name: 'Meera Joshi' });
+    expect(await w.rows(`SELECT display_name FROM staff WHERE role = 'coordinator'`)).toEqual([{ display_name: 'Meera Joshi' }]);
+    expect(await w.rows(`SELECT display_name FROM invites WHERE kind = 'coordinator'`)).toEqual([{ display_name: 'Meera Joshi' }]);
+    expect(await pending(), 'the question already on the teacher’s screen').toMatchObject([{ by: 'Meera Joshi' }]);
+
+    expect(await renamedEvents(w, 'coordinator_renamed')).toBe(1);
+    expect((await w.rows<{ detail: string }>(`SELECT detail FROM events WHERE type = 'coordinator_renamed'`))[0].detail).toBe('Meera → Meera Joshi');
+    expect(w.logs.find((l) => l.event === 'coordinator_renamed')).not.toHaveProperty('detail');
+    expect(JSON.stringify(w.logs)).not.toContain('Joshi');
+    expect(w.problems()).toEqual([]);
+  });
+
+  it('turns away a name that cannot be kept or that someone here has, and lets her change her own capitals', async () => {
+    const w = await school();
+    const sid = await schoolId(w);
+    const events = await renamedEvents(w, 'coordinator_renamed');
+    for (const [name, message] of [['', /Write the name/], ['x'.repeat(81), /80 characters/], ['12345', /needs letters/], ['Meera\u0000J', /cannot be used/]] as [string, RegExp][]) {
+      const r = await post(w, 'meera', `/coordinator/schools/${sid}/my-name`, { name });
+      expect(r.status, JSON.stringify(name)).toBe(400);
+      expect(r.body.error).toMatch(message);
+    }
+    // A teacher, a teacher with the name in other capitals, and an invite still waiting.
+    for (const taken of ['Prakash Menon', 'anita  RAO', 'Vikram Das']) {
+      const r = await post(w, 'meera', `/coordinator/schools/${sid}/my-name`, { name: taken });
+      expect(r.status, taken).toBe(400);
+      expect(r.body.error, taken).toMatch(/already called/);
+    }
+    expect(await w.rows(`SELECT display_name FROM staff WHERE role = 'coordinator'`)).toEqual([{ display_name: 'Meera' }]);
+    expect(await renamedEvents(w, 'coordinator_renamed')).toBe(events);
+
+    expect((await post(w, 'meera', `/coordinator/schools/${sid}/my-name`, { name: 'MEERA' })).body).toEqual({ ok: true, name: 'MEERA', changed: true });
+    expect((await post(w, 'meera', `/coordinator/schools/${sid}/my-name`, { name: ' MEERA ' })).body).toEqual({ ok: true, name: 'MEERA', changed: false });
+    expect(await renamedEvents(w, 'coordinator_renamed')).toBe(events + 1);
+  });
+
+  it('is hers alone: another coordinator, a teacher persona on her own phone, and the teachers’ names do not move', async () => {
+    const w = await school();
+    const sid = await schoolId(w);
+    // A second coordinator of the same school, and a teacher who joins from Meera's own phone (as in a one-phone demo).
+    await createInvite(w.env.DB, { schoolId: sid, kind: 'coordinator', displayName: 'Rekha Iyer' });
+    w.add('rekha', { id: 1010, name: 'Rekha', invite: 'Rekha Iyer' });
+    await w.join('rekha');
+    expect((await post(w, 'meera', `/coordinator/schools/${sid}/teachers`, { name: 'Sunita Verma', subject: 'Art', classIds: [await classId(w, '8A')] })).status).toBe(200);
+    w.add('meeraArt', { ...PEOPLE.meera, invite: 'Sunita Verma', class: '8A' });
+    await w.join('meeraArt');
+    const teachersBefore = JSON.stringify(await w.rows(`SELECT id, display_name FROM staff WHERE role = 'teacher' ORDER BY id`));
+
+    expect((await post(w, 'rekha', `/coordinator/schools/${sid}/my-name`, { name: 'Rekha Iyer Nair' })).status).toBe(200);
+    expect((await post(w, 'meera', `/coordinator/schools/${sid}/my-name`, { name: 'Meera Joshi' })).status).toBe(200);
+    expect(await w.rows(`SELECT u.tg_id AS tg, g.display_name FROM staff g JOIN users u ON u.id = g.user_id WHERE g.role = 'coordinator' ORDER BY u.tg_id`))
+      .toEqual([{ tg: PEOPLE.meera.id, display_name: 'Meera Joshi' }, { tg: 1010, display_name: 'Rekha Iyer Nair' }]);
+    expect(JSON.stringify(await w.rows(`SELECT id, display_name FROM staff WHERE role = 'teacher' ORDER BY id`)), 'no teacher changed').toBe(teachersBefore);
+    // Each is now a name the other cannot take.
+    expect((await post(w, 'meera', `/coordinator/schools/${sid}/my-name`, { name: 'rekha iyer nair' })).status).toBe(400);
+    // And a teacher cannot be renamed to a coordinator's name.
+    expect((await post(w, 'meera', `/coordinator/teachers/${await grant(w, 'Anita Rao')}/rename`, { name: 'Meera Joshi' })).status).toBe(400);
+  });
+
+  it('is refused for everyone who is not her: the six teachers, a student, another school, and a school that is not hers', async () => {
+    const w = await busySchool();
+    await w.join('joseph');
+    const kid = (await w.rows<{ id: number }>(`SELECT id FROM students WHERE user_id IS NOT NULL ORDER BY id LIMIT 1`))[0].id;
+    w.add('kid', { id: 9000 + kid, name: 'Kid', invite: '' });
+    const sid = await schoolId(w);
+    const riverside = await schoolId(w, RIVER);
+    const names = async () => JSON.stringify(await w.rows(`SELECT school_id, user_id, role, display_name FROM staff ORDER BY id`));
+    const before = await names();
+    const deniedBefore = await count(w, `SELECT COUNT(*) AS n FROM events WHERE type = 'access_denied'`);
+
+    let refused = 0;
+    for (const who of [...TEACHERS, 'kid', 'joseph']) {
+      expect((await post(w, who, `/coordinator/schools/${sid}/my-name`, { name: 'Somebody Else' })).status, who).toBe(404);
+      refused++;
+    }
+    // The coordinator of Greenfield is nobody at Riverside, and an id that is nobody's school is the same answer.
+    for (const id of [riverside, 999999]) {
+      expect((await post(w, 'meera', `/coordinator/schools/${id}/my-name`, { name: 'Somebody Else' })).status, `school ${id}`).toBe(404);
+      refused++;
+    }
+    expect(await names()).toBe(before);
+    expect((await count(w, `SELECT COUNT(*) AS n FROM events WHERE type = 'access_denied'`)) - deniedBefore, 'every refusal is in the log').toBe(refused);
+    expect((await post(w, 'meera', '/coordinator/schools/abc/my-name', { name: 'Somebody Else' })).status).toBe(400);
   });
 });

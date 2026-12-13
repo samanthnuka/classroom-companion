@@ -323,7 +323,8 @@ export async function cancelInvite(db: D1Database, code: string, schoolId: numbe
 // A spelling mistake is fixed where the person is kept, and in the few places that only copy the name. A teacher is found
 // by name (their sections, the phone that shows one of several teachers, the invites still waiting, who a cover was asked
 // of), so all of those change together, or the teacher would split in two and lose what depends on one name
-// (the Both button, for one). The Activity feed keeps old → new. Messages already waiting to go keep the old spelling.
+// (the Both button, for one). The audit trail (the events table) keeps old → new. Messages already waiting to go keep the
+// old spelling. The coordinator corrects other people's names and, separately, her own.
 
 const NAME_MAX = 80;
 
@@ -410,6 +411,31 @@ export async function renameTeacher(db: D1Database, t: NamedTeacher, rawName: st
     db.prepare('UPDATE cover_requests SET absent_name = ? WHERE school_id = ? AND absent_name = ?').bind(to, t.schoolId, from),
     db.prepare('UPDATE cover_requests SET incoming_name = ? WHERE school_id = ? AND incoming_name = ?').bind(to, t.schoolId, from),
     eventStatement(db, { type: 'teacher_renamed', schoolId: t.schoolId, actorUserId, detail: `${from} → ${to}` }),
+  ]);
+  return { ok: true, name: to, changed: true };
+}
+
+/**
+ * The coordinator's own name, as a teacher she asks to cover a subject sees it. Only she can change it, and only hers: there is
+ * no one else to name here, so nothing but the school and her own account comes in. (The cover question reads her name from here
+ * when it is shown, so it follows; one already sent keeps the old spelling.)
+ */
+export async function renameCoordinator(db: D1Database, schoolId: number, userId: number, rawName: string): Promise<RenameResult> {
+  const checked = checkedName(rawName);
+  if (!checked.ok) return checked;
+  const to = checked.name;
+  const mine = await many<{ display_name: string }>(db, `SELECT display_name FROM staff WHERE school_id = ? AND user_id = ? AND role = 'coordinator'`, schoolId, userId);
+  if (!mine.length) return { ok: false, error: 'You are not a coordinator of this school.' };
+  const from = mine[0].display_name;
+  if (mine.every((r) => r.display_name === to)) return { ok: true, name: to, changed: false };
+  // Another person here, or an invite still waiting, may not hold the same name; her own, in other capitals, is hers to change.
+  const own = new Set(mine.map((r) => r.display_name.toLowerCase()));
+  const twin = (await staffNames(db, schoolId)).find((n) => n.toLowerCase() === to.toLowerCase() && !own.has(n.toLowerCase()));
+  if (twin) return { ok: false, error: `Someone in this school is already called ${twin}. Add an initial or a middle name to tell you apart.` };
+  await db.batch([
+    db.prepare(`UPDATE staff SET display_name = ? WHERE school_id = ? AND user_id = ? AND role = 'coordinator'`).bind(to, schoolId, userId),
+    db.prepare(`UPDATE invites SET display_name = ? WHERE school_id = ? AND kind = 'coordinator' AND used_by = ?`).bind(to, schoolId, userId),
+    eventStatement(db, { type: 'coordinator_renamed', schoolId, actorUserId: userId, detail: `${from} → ${to}` }),
   ]);
   return { ok: true, name: to, changed: true };
 }

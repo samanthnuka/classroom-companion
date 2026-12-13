@@ -18,7 +18,7 @@ import {
 import { attach, MAX_BYTES, MAX_FILES, queueTaskFiles, receiveUpload, sendWorkFiles, taskFiles, UploadRefused, workFiles } from '../domain/attachments';
 import {
   activateStudent, activateTeacher, addTeacher, cancelInvite, deleteStudent, deleteTeacher, inactivateStudent, inactivateTeacher,
-  INACTIVE_PREFIX, loadInactiveTeacher, loadTeacher, peopleOverview, renameStudent, renameTeacher, replaceTeacher, transferStudent, type InactiveRecord,
+  INACTIVE_PREFIX, loadInactiveTeacher, loadTeacher, peopleOverview, renameCoordinator, renameStudent, renameTeacher, replaceTeacher, transferStudent, type InactiveRecord,
 } from '../domain/admin';
 import {
   coordinatorAlerts, coordinatorScope, markLooked, studentAlerts, studentScope, studentSubjects, teacherAlerts, teacherScope,
@@ -824,6 +824,7 @@ api.get('/coordinator/schools/:id', async (c) => {
     schoolId, weekAgo, new Date(Date.now() - 86400_000).toISOString(),
   );
   const lastTick = await getSetting(db, 'last_tick');
+  const you = await one<{ display_name: string }>(db, `SELECT display_name FROM staff WHERE school_id = ? AND user_id = ? AND role = 'coordinator' LIMIT 1`, schoolId, p.user.id);
   const invites = await many<any>(
     db,
     `SELECT i.code, i.display_name, i.kind, i.subject, c.name AS class_name FROM invites i LEFT JOIN classes c ON c.id = i.class_id
@@ -833,6 +834,7 @@ api.get('/coordinator/schools/:id', async (c) => {
   const link = await inviteLinker(db);
   return c.json({
     school: { name: school.name, quietStart: school.quiet_start, quietEnd: school.quiet_end },
+    you: { name: you?.display_name ?? '' },
     classes,
     staffInvites: invites.map((i) => ({ name: i.display_name, kind: i.kind, subject: i.subject, className: i.class_name, code: i.code, link: link(i.code) })),
     health: { ...health, lastJobRun: lastTick ? formatWhen(lastTick, school.timezone) : null },
@@ -1180,6 +1182,15 @@ api.post('/coordinator/schools/:id/settings', async (c) => {
   await run(c.env.DB, `UPDATE outbox SET not_before = ? WHERE school_id = ? AND status = 'pending' AND attempts = 0`, ASAP, schoolId);
   await record(c.env.DB, { type: 'settings_changed', schoolId, actorUserId: p.user.id, detail: `quiet ${input.quietStart}-${input.quietEnd}` });
   return c.json({ ok: true });
+});
+
+// Her own name, and nobody else's: the school comes from the address and the person from who is signed in.
+api.post('/coordinator/schools/:id/my-name', async (c) => {
+  const p = c.get('p');
+  const schoolId = idParam(c.req.param('id'));
+  await requireCoordinator(c.env.DB, p, schoolId);
+  const input = await body(c, newName);
+  return c.json(renamed(await renameCoordinator(c.env.DB, schoolId, p.user.id, input.name)));
 });
 
 // The golden set against whatever model is live, a few cases per request.
