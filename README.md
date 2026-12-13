@@ -12,6 +12,25 @@ right time, and turns forty messages into one short list.
 - Put it live: [docs/DEPLOY.md](docs/DEPLOY.md)
 - Changing it: [CLAUDE.md](CLAUDE.md)
 
+## Start here
+
+**See the live scenario in about five minutes.** `/setup` → *First time* creates the fictional pilot school and
+shows one invite link per person (the setup passphrase belongs to whoever deployed it; see
+[Test accounts](#test-accounts)). Link Anita (teacher) and one student, and leave a second student unlinked.
+Then follow cases 1 to 3 under [Representative test cases](#representative-test-cases): assign with a relative
+date and change it; one student stuck and one silent, then `/remind` to run the reminders by hand; a
+wrong-class action refused.
+
+**Where to find each answer**
+
+- Why this design, and what was cut: [PRD](docs/PRD.md) · [Chat or Mini App?](#chat-or-mini-app)
+- Who can do what: [Domain and access model](#domain-and-access-model) · [Identity model](#identity-model)
+- States and reminders: [State model](#state-model) · [Reminder policy](#reminder-policy)
+- Model versus code, and how it is tested: [Where the model decides](#where-the-model-decides-and-where-code-does) ·
+  [Testing the language understanding](#testing-the-language-understanding)
+- What goes wrong and what you can see: [Failure handling](#failure-handling) · [Logs](#logs) · [Runbook](#runbook)
+- What is missing: [Known limitations](#known-limitations)
+
 ## Chat or Mini App?
 
 **Chat is for events and one-step actions. The Mini App is for state, scanning and decisions.**
