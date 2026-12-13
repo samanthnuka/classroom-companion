@@ -254,6 +254,7 @@ family phone can hold two siblings, and one adult can be a teacher and a coordin
 | Class counts, teachers, quiet hours | | | own school |
 | Accept or decline a request to cover a subject | | only the teacher it was put to | |
 | Add, move, make inactive, transfer or delete students; add, replace, make inactive or delete teachers; ask a teacher to cover a subject | | | own school |
+| Correct the spelling of a student's or teacher's name (not the coordinator's own) | | | own school |
 
 All of this is enforced in [src/domain/access.ts](src/domain/access.ts), on the server, for both
 the API and every bot button. "Not yours" and "does not exist" return the same answer, and each
@@ -270,11 +271,17 @@ transferred, and a teacher is active or inactive.
 | Student | **Move** | To the other section. Work still owed in the old one is closed; what they handed in stays theirs. They get the new section's earlier tasks to catch up on, **except** work like what they already did. Every teacher of both sections is told. [Details below](#when-a-student-moves-section). |
 | Student | **Make inactive**, **Make active** | Owes no work and gets no messages, and the bot says the account is not active. Nothing is deleted. Making them active again re-opens what is still due and brings in what the section set meanwhile, like a move (except work like what they already did); the teachers of the section are told. The teachers of the section are told when they are made inactive. |
 | Student | **Transferred** | A transfer certificate (TC) was given: a date and an optional TC number or note. Like inactive, and the invite code stops working. The record stays. The teachers of the section are told. **Re-admit** brings them back with a fresh code, with the same catch-up and notice as for inactive. |
+| Student | **Rename** | Corrects a spelling, in any state (active, inactive, transferred). Their invite shows the new name too. Two students of one section cannot have one name. |
 | Student | **Delete** | Erases the student and all their work, answers and messages. For a record made by mistake. Needs a second tap. |
 | Teacher | **Add** | Name, subject and sections. One invite code per section. |
 | Teacher | **Replace** | The old teacher loses access at once. The new name gets a code per section and takes over the tasks. |
 | Teacher | **Make inactive**, **Make active** | Loses access without being deleted. Tasks and history stay. Optionally the day they are **expected back**: Meera is reminded that day, once. Nothing changes by itself: they stay inactive until she makes them active. |
+| Teacher | **Rename** | Corrects a spelling, for an active or inactive teacher or one who has not joined yet. A teacher is found by name, so it changes in one step everywhere the name is the key: every section they teach (so **Both** still works), which teacher the phone is showing, covers and cover questions, and the codes waiting for them. Two people in a school cannot have one name. |
 | Teacher | **Delete** | Removes the teacher. What they set stays with the subject. |
+
+Rename is tested in [test/rename.test.ts](test/rename.test.ts) (who is refused, names that are turned away, a teacher
+renamed through covers, the phone's chosen teacher and **Both**) and, on the page, in
+[test/app-ui.test.ts](test/app-ui.test.ts).
 
 **A subject with no teacher.** A student's question or "I'm stuck" goes to whoever teaches that
 subject in that section now. If nobody does, it is not sent to anyone. It waits (up to 3 days), and
@@ -739,6 +746,9 @@ feed the Activity tab. Names and message text stay in the database and are not p
 - No automatic retention rule. The coordinator can delete a student for good, but nothing is deleted
   on a schedule. For real students (13 to 14) that needs parental consent and a decision on what
   the model provider may receive.
+- A name is corrected going forward. A message already waiting to go, and an old line in the Activity or a student's
+  history, keeps the old spelling (the Activity records the change as "old → new"). The server log says a rename
+  happened but not whose name. A coordinator's own name is set by her invite and cannot be corrected in the app.
 - A subject with no teacher holds its alerts until a teacher the coordinator asked accepts, or a teacher
   joins. It never picks a covering teacher by itself, and it never gives one a section they have not accepted.
 - A request to cover is chased (24 hours, 48 hours) but never times out: Meera takes it back or asks someone
@@ -763,6 +773,8 @@ feed the Activity tab. Names and message text stay in the database and are not p
   the automated tests. A pilot needs each person on their own phone, and that has not been tried.
 - The Mini App's file picker and file links were tried in desktop Chrome and Telegram Web, not in a phone's
   in-app browser. On a phone, check **Attach files** and opening a file once.
+- The **Rename** buttons (People, a student's record, the teacher cards and the invites waiting for a teacher) were
+  tried only in the simulated page, not on a phone. The server side has its own tests.
 - The Mini App is tested in a simulated page, not a real browser. `test/app-ui.test.ts` runs `public/app.js` in
   happy-dom against the real Worker and database, signs in as each teacher, the coordinator and students, taps every
   tile, chip, filter and tab it can, and checks that each number on a button is the number of people or tasks on the

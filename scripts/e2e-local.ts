@@ -427,6 +427,11 @@ async function scenario() {
     && (await api('Meera', `/coordinator/schools/${school}/people`)).body.inactiveTeachers.some((t: any) => t.name === 'Vikram Das' && t.backOn === day(1)));
   check('a day in the past is refused', (await api('Meera', `/coordinator/teachers/${await staffOf('Prakash Menon')}/inactivate`, { backOn: day(-1) })).status === 400);
   const vikramKey = (await api('Meera', `/coordinator/schools/${school}/people`)).body.inactiveTeachers.find((t: any) => t.name === 'Vikram Das').key;
+  // A spelling is corrected by the coordinator of that school and nobody else. Here the name sits inside the note a teacher who is away is kept under.
+  check('a teacher cannot rename a teacher who is away', (await api('Prakash', `/coordinator/inactive-teachers/${vikramKey}/rename`, { name: 'Vikram Dass' })).status === 404);
+  check('Meera corrects the spelling of a teacher who is away', (await api('Meera', `/coordinator/inactive-teachers/${vikramKey}/rename`, { name: 'Vikram Dass' })).status === 200
+    && (await api('Meera', `/coordinator/schools/${school}/people`)).body.inactiveTeachers.some((t: any) => t.name === 'Vikram Dass'));
+  check('and puts it back', (await api('Meera', `/coordinator/inactive-teachers/${vikramKey}/rename`, { name: 'Vikram Das' })).status === 200);
   check('Meera makes him active again', (await api('Meera', `/coordinator/inactive-teachers/${vikramKey}/activate`, {})).status === 200);
 
   // A student made inactive and active again: catch-up, and the teachers of that section are told.
@@ -441,6 +446,13 @@ async function scenario() {
   check('Prakash is told she is back', backMsgs.some((m) => m.chat_id === PEOPLE.Prakash && m.text.includes('Diya Reddy is back in 8B')));
   check('Diya is welcomed back or simply gets the new task (nothing is lost)', ((await api('Diya', `/student/${diyaId}/work`)).body.todo as any[]).some((w) => w.title === 'Ratio sheet' && w.topic === 'Ratios'));
   check('Diya is not told twice', backMsgs.filter((m) => m.chat_id === PEOPLE.Diya && m.text.includes('welcome back')).length <= 1);
+
+  // A student's spelling is corrected by the coordinator of that school, and by nobody else.
+  const listed = async (name: string) => ((await api('Meera', `/coordinator/schools/${school}/students`)).body.students as any[]).some((s) => s.name === name);
+  check('a teacher cannot rename a student', (await api('Prakash', `/coordinator/students/${diyaId}/rename`, { name: 'Diya Reddi' })).status === 404 && !(await listed('Diya Reddi')));
+  check('Meera corrects a student’s spelling, and every list shows it', (await api('Meera', `/coordinator/students/${diyaId}/rename`, { name: 'Diya Reddi' })).status === 200 && await listed('Diya Reddi') && !(await listed('Diya Reddy')));
+  check('a name that is not a name is turned away', (await api('Meera', `/coordinator/students/${diyaId}/rename`, { name: '12345' })).status === 400);
+  check('and she puts it back', (await api('Meera', `/coordinator/students/${diyaId}/rename`, { name: 'Diya Reddy' })).status === 200 && await listed('Diya Reddy'));
 
   // The edit form's route, with a topic.
   const patched = await fetch(`${APP}/api/teacher/assignments/${created.body.assignmentId}`, {
