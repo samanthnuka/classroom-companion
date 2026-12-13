@@ -511,7 +511,7 @@ others were not.
 | Student message | One of eleven intents, which task, a short note | Acts only at confidence 0.6 or more; otherwise offers buttons. Applies state rules |
 | Reminder | One line of wording with `{name}` | Decides who and when. Rejects wording with dates or times; falls back to a fixed line |
 | Morning briefing | A short introduction | Builds the list. Rejects an introduction that names someone not on it |
-| Voice note | Transcript | If it fails, the voice note itself is kept |
+| Voice note | Transcript | Shows it back to the sender (“🎙 I heard: …”, a long one cut short), so a misheard word is seen. If it fails, the voice note itself is kept |
 | Photo or file | Reads the caption, if there is one | Counted as finished work unless the caption says stuck or asks something; then the file is kept for the teacher and one tap submits it. With several tasks open it asks which, and keeps every page sent meanwhile; typing the task name works as well as tapping |
 
 How bad output is contained:

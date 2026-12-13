@@ -140,6 +140,8 @@ export async function handleStudent(ctx: Ctx, student: StudentProfile, m: Incomi
       await holdFile(ctx, student.studentId, { text: '', file: m.file, key: sourceKey(ctx, m.messageId) });
       return say(ctx, 'Got your voice note. Which task is it for?', pickButtons(open));
     }
+    // Shown back, so a word the model misheard is seen by the child who said it. A long recitation is cut short.
+    await say(ctx, `🎙 I heard: “${heard.length > 300 ? `${heard.slice(0, 300)}…` : heard}”`);
     if (detailFor) return addDetail(ctx, detailFor, heard);
     text = heard;
   }

@@ -27,8 +27,9 @@ describe('a stuck student adds detail', () => {
   it('says how to answer and what to write, and keeps the history to one "Stuck" and one "Added detail"', async () => {
     const w = await classroom();
     const told = await w.voice('aarav', 'mujhe yeh samajh nahi aa raha');
-    expect(told[0].text).toContain("I've told Anita Rao you're stuck");
-    expect(told[0].buttons.map((b) => b.text)).toContain('Add more detail');
+    expect(told[0].text).toBe('🎙 I heard: “mujhe yeh samajh nahi aa raha”'); // shown back first
+    expect(told[1].text).toContain("I've told Anita Rao you're stuck");
+    expect(told[1].buttons.map((b) => b.text)).toContain('Add more detail');
 
     const ask = await w.press('aarav', 'Add more detail');
     expect(ask[0].text).toContain('What part is confusing?');
@@ -51,7 +52,8 @@ describe('a stuck student adds detail', () => {
     await w.voice('aarav', 'mujhe yeh samajh nahi aa raha');
     await w.press('aarav', 'Add more detail');
     const reply = await w.voice('aarav', "I can't think of what to write");
-    expect(reply[0].text).toContain("I've told Anita Rao: “I can't think of what to write”");
+    expect(reply[0].text).toBe("🎙 I heard: “I can't think of what to write”");
+    expect(reply[1].text).toContain("I've told Anita Rao: “I can't think of what to write”");
     expect(await noteOf(w)).toBe("I can't think of what to write");
     expect(await w.rows('SELECT id FROM submissions')).toEqual([]);
     expect((await w.rows<{ status: string }>('SELECT status FROM work'))[0].status).toBe('blocked');
@@ -70,6 +72,22 @@ describe('a stuck student adds detail', () => {
     // Still waiting: typing it works.
     expect((await w.say('aarav', 'the second question'))[0].text).toContain('“the second question”');
     expect(await noteOf(w)).toBe('the second question');
+  });
+
+  it('cuts a long voice note short when it shows it back', async () => {
+    const w = await classroom();
+    const reply = await w.voice('aarav', 'word '.repeat(200));
+    expect(reply[0].text.startsWith('🎙 I heard: “word word')).toBe(true);
+    expect(reply[0].text.endsWith('…”')).toBe(true);
+    expect(reply[0].text.length).toBeLessThan(330);
+  });
+
+  it('does not say it heard a voice note that could not be read', async () => {
+    const w = await classroom();
+    const reply = await w.voice('aarav', '');
+    expect(reply.some((m) => m.text.includes('I heard'))).toBe(false);
+    // The recording is kept as the answer instead of being lost.
+    expect((await w.rows<{ kind: string }>('SELECT kind FROM submissions')).map((s) => s.kind)).toEqual(['voice']);
   });
 
   it('counts a double tap once, and the detail after it as added detail', async () => {
