@@ -776,7 +776,7 @@ names replaced before model calls, alerting on `model_failure` and `send_failed`
 
 ## How AI was used, and where I overrode it
 
-The code was written with an AI coding agent (Claude Code) from the assignment and from what I asked for in chat.
+The code was written with an AI coding agent (Claude) from the assignment and from what I asked for in chat.
 I tried what it built in the live bot and decided what stayed. These are the places where my decision changed what
 it first built or proposed; the commit that made each change is beside it.
 
