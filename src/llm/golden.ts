@@ -27,6 +27,8 @@ export interface GoldenCase {
   id: string;
   message: string;
   brief?: boolean; // quoted in the assignment's pilot pack
+  lang?: 'hi' | 'te'; // Hindi or Telugu, in Roman letters, in its own script or mixed with English; none means English
+  guard?: boolean; // built to catch a CONFIDENT wrong reading: see the note in cases.json
   classes?: string[];
   open?: boolean;
   expect: Expect;
