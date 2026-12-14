@@ -1652,16 +1652,20 @@ VIEWS['coordinator.students'] = async () => {
   if (everyone.subject != null && !subjects.includes(everyone.subject)) everyone.subject = null;
 
   const holder = h('div');
+  // The list under the filters is all that changes while she types, so it is drawn on its own. The search box is never taken
+  // out of the page and put back: that drops the cursor (and on a phone the keyboard) after every letter.
+  const list = h('div');
   const search = h('input', { type: 'search', placeholder: 'Find a student', value: everyone.q, autocomplete: 'off', 'aria-label': 'Find a student' });
-  search.addEventListener('input', () => { everyone.q = search.value.trim(); everyone.shown = 60; draw(); });
+  search.addEventListener('input', () => { everyone.q = search.value.trim(); everyone.shown = 60; drawList(); });
   const pickRow = (label, options, value, pick) => h('div', { class: 'pickrow' },
     h('span', { class: 'pick-label' }, label),
     h('div', { class: 'seg filters' }, options.map(([key, text]) => h('button', { type: 'button', class: key === value ? 'on' : '', 'aria-pressed': String(key === value), onclick: () => pick(key) }, text))));
 
-  const draw = () => {
-    const scoped = students.filter((x) => (everyone.grade == null || x.grade === everyone.grade) && (everyone.section == null || x.classId === everyone.section));
-    const count = (key) => (key === 'all' ? scoped.length : scoped.filter(IS[key]).length);
-    let rows = scoped.filter((x) => (everyone.filter === 'all' || IS[everyone.filter](x)) && (!everyone.q || x.name.toLowerCase().includes(everyone.q.toLowerCase())));
+  const inScope = () => students.filter((x) => (everyone.grade == null || x.grade === everyone.grade) && (everyone.section == null || x.classId === everyone.section));
+
+  /** The students who match the name and the chosen filters, with "show more" and the count under them. */
+  const drawList = () => {
+    let rows = inScope().filter((x) => (everyone.filter === 'all' || IS[everyone.filter](x)) && (!everyone.q || x.name.toLowerCase().includes(everyone.q.toLowerCase())));
     if (everyone.sort === 'attention') rows = [...rows].sort((a, b) => ATTENTION[a.state] - ATTENTION[b.state] || b.stuck - a.stuck || a.name.localeCompare(b.name));
     const page = rows.slice(0, everyone.shown);
     const tiles = [];
@@ -1671,6 +1675,16 @@ VIEWS['coordinator.students'] = async () => {
       if (everyone.sort === 'az' && first !== letter) { letter = first; tiles.push(h('div', { class: 'letter', 'aria-hidden': 'true' }, first)); }
       tiles.push(studentTile(x, (t) => openStudent({ studentId: t.studentId, name: t.name, subject: everyone.subject }), { showSection: true }));
     }
+    fill(list,
+      rows.length ? h('div', { class: 'sgrid' }, tiles) : h('div', { class: 'card', style: 'margin-top:12px' }, emptyState('🔍', students.length ? 'No one matches.' : 'No students yet.')),
+      rows.length > page.length ? h('div', { class: 'actions center' }, button(`Show ${Math.min(60, rows.length - page.length)} more`, () => { everyone.shown += 60; drawList(); }, 'ghost')) : null,
+      rows.length ? h('p', { class: 'muted small note-line' }, `${plural(rows.length, 'student')} shown. Read-only. Each time a record is opened, it is logged.`) : null);
+  };
+
+  /** The whole page, for when a filter changes. Typing only redraws the list (above). */
+  const draw = () => {
+    const scoped = inScope();
+    const count = (key) => (key === 'all' ? scoped.length : scoped.filter(IS[key]).length);
     const sectionsShown = sections.filter((x) => everyone.grade == null || x.grade === everyone.grade);
     const joined = scoped.filter((x) => x.linked).length;
     const parts = [
@@ -1685,11 +1699,10 @@ VIEWS['coordinator.students'] = async () => {
         subjects.length ? pickRow('Subject', [[null, 'Every subject'], ...subjects.map((x) => [x, x])], everyone.subject, (v) => { everyone.subject = v; everyone.shown = 60; show(); }) : null,
         pickRow('Show', FILTERS.filter(([key]) => key === 'all' || count(key) || everyone.filter === key).map(([key, label]) => [key, `${label} ${count(key)}`]), everyone.filter, (key) => { everyone.filter = key; everyone.shown = 60; draw(); }),
         pickRow('Order', [['az', 'A to Z'], ['attention', 'Needs attention first']], everyone.sort, (key) => { everyone.sort = key; draw(); })) : null,
-      rows.length ? h('div', { class: 'sgrid' }, tiles) : h('div', { class: 'card', style: 'margin-top:12px' }, emptyState('🔍', students.length ? 'No one matches.' : 'No students yet.')),
-      rows.length > page.length ? h('div', { class: 'actions center' }, button(`Show ${Math.min(60, rows.length - page.length)} more`, () => { everyone.shown += 60; draw(); }, 'ghost')) : null,
-      rows.length ? h('p', { class: 'muted small note-line' }, `${plural(rows.length, 'student')} shown. Read-only. Each time a record is opened, it is logged.`) : null,
+      list,
     ];
     holder.replaceChildren(...parts.filter(Boolean));
+    drawList();
   };
   draw();
   return holder;

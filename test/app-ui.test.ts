@@ -273,6 +273,47 @@ describe('the coordinator: class cards, the Students tab and a student’s recor
     expect(problems).toEqual([]);
   });
 
+  it('keeps the cursor in the search box while she types a whole name, one letter at a time', async () => {
+    const w = await busySchool();
+    const everyone: any[] = (await w.api('meera', '/coordinator/schools/1/students')).body.students;
+    const wanted: string = everyone.find((s) => s.name.includes(' ')).name;
+    await mount(w, 'meera');
+    await goTab('students');
+    const names = () => $$('#view .sgrid .stile .sname').map(text);
+    const search = view().querySelector('input[type="search"]');
+    search.focus();
+    expect(document.activeElement).toBe(search);
+
+    // A keyboard sends one letter at a time. If the list is drawn by taking the box out of the page and putting it back,
+    // the cursor is lost and she has to tap the box again for every letter.
+    for (let i = 1; i <= wanted.length; i++) {
+      const typed = wanted.slice(0, i);
+      search.value = typed;
+      search.dispatchEvent(new win.Event('input', { bubbles: true }));
+      expect(document.activeElement, `after "${typed}": the cursor is still in the box`).toBe(search);
+      expect(view().querySelector('input[type="search"]'), `after "${typed}": it is the same box`).toBe(search);
+      expect(names().every((n) => n.toLowerCase().includes(typed.trim().toLowerCase())), `after "${typed}": only names that match`).toBe(true);
+    }
+    expect(names()).toContain(wanted);
+
+    // Choosing another filter redraws the page, and what she typed stays.
+    const order = $$('#view .pickrow').find((r) => text(r.querySelector('.pick-label')) === 'Order');
+    click($$('button', order).find((b) => text(b) === 'Needs attention first'), 'Needs attention first');
+    await idle();
+    expect(view().querySelector('input[type="search"]').value).toBe(wanted);
+    expect(names()).toContain(wanted);
+
+    // Tapping the box again and clearing it brings everyone back, and she can go on typing.
+    const box = view().querySelector('input[type="search"]');
+    box.focus();
+    box.value = '';
+    box.dispatchEvent(new win.Event('input', { bubbles: true }));
+    expect(names()).toHaveLength(Math.min(60, everyone.length));
+    expect(document.activeElement).toBe(box);
+    noJunk('students search');
+    expect(problems).toEqual([]);
+  });
+
   it('opens a student: each subject with its teacher, and the tasks of one subject when tapped', async () => {
     const w = await busySchool();
     const kid: any = (await w.api('meera', '/coordinator/schools/1/students')).body.students.find((s: any) => s.className === '8B' && s.linked);
