@@ -274,8 +274,8 @@ transferred, and a teacher is active or inactive.
 | Student | **Transferred** | A transfer certificate (TC) was given: a date and an optional TC number or note. Like inactive, and the invite code stops working. The record stays. The teachers of the section are told. **Re-admit** brings them back with a fresh code, with the same catch-up and notice as for inactive. |
 | Student | **Rename** | Corrects a spelling, in any state (active, inactive, transferred). Their invite shows the new name too. Two students of one section cannot have one name. |
 | Student | **Delete** | Erases the student and all their work, answers and messages. For a record made by mistake. Needs a second tap. |
-| Teacher | **Add** | Name, subject and sections. One invite code per section. |
-| Teacher | **Replace** | The old teacher loses access at once. The new name gets a code per section and takes over the tasks. |
+| Teacher | **Add** | Name, subject and sections. One invite link: it joins the teacher to every section chosen, with one tap (a code is kept per section underneath, and the others are used up when one is tapped). |
+| Teacher | **Replace** | The old teacher loses access at once. The new name gets one invite link for all the sections and takes over the tasks. |
 | Teacher | **Make inactive**, **Make active** | Loses access without being deleted. Tasks and history stay. Optionally the day they are **expected back**: Meera is reminded that day, once. Nothing changes by itself: they stay inactive until she makes them active. |
 | Teacher | **Rename** | Corrects a spelling, for an active or inactive teacher or one who has not joined yet. A teacher is found by name, so it changes in one step everywhere the name is the key: every section they teach (so **Both** still works), which teacher the phone is showing, covers and cover questions, and the codes waiting for them. Two people in a school cannot have one name. |
 | Teacher | **Delete** | Removes the teacher. What they set stays with the subject. |

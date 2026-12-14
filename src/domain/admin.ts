@@ -199,7 +199,7 @@ async function inviteClash(db: D1Database, grants: { classId: number; subject: s
   return null;
 }
 
-/** Invites for a new teacher, one code per section: each is redeemed in the bot like any other invite. */
+/** Invites for a new teacher, one code per section made together: tapping any of them joins every section (see teacherSections). */
 export async function addTeacher(
   db: D1Database, schoolId: number, rawName: string, rawSubject: string, classIds: number[], actorUserId: number,
 ): Promise<{ ok: true; invites: Invites } | { ok: false; error: string }> {
@@ -246,7 +246,7 @@ function removal(db: D1Database, t: Teacher): D1PreparedStatement[] {
 }
 
 /**
- * Someone new takes over. The old teacher stops at once; the new one joins with a code per section.
+ * Someone new takes over. The old teacher stops at once; the new one joins, with one tap, to every section.
  * Until they do the subject has no teacher, and the tasks and alerts are theirs the moment they join.
  */
 export async function replaceTeacher(

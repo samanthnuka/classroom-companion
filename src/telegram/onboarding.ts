@@ -4,7 +4,7 @@ import { many, one, run } from '../lib/db';
 import { record } from '../lib/log';
 import { isStaff, loadPrincipal, persona } from '../domain/access';
 import { dashboardLink } from '../api/session';
-import { alreadyLinkedBy, findInvite, redeemInvite, tooManyBadCodes } from '../domain/onboarding';
+import { alreadyLinkedBy, findInvite, redeemInvite, teacherSections, tooManyBadCodes } from '../domain/onboarding';
 import { enqueue } from '../messaging/outbox';
 import { openApp } from '../messaging/render';
 import type { Button } from './api';
@@ -27,9 +27,12 @@ export async function handleCode(ctx: Ctx, code: string) {
     return say(ctx, BAD_CODE);
   }
   // Confirm before linking: this is what catches a code handed to the wrong child.
+  const classes = invite.kind === 'teacher'
+    ? [invite.class_name, ...(await teacherSections(ctx.db, invite)).map((o) => o.className)].filter((n): n is string => !!n).sort().join(' and ')
+    : invite.class_name;
   const who =
     invite.kind === 'student' ? `${invite.display_name}, class ${invite.class_name} at ${invite.school_name}`
-    : invite.kind === 'teacher' ? `${invite.display_name}, teacher of ${invite.class_name}${invite.subject ? ` (${invite.subject})` : ''} at ${invite.school_name}`
+    : invite.kind === 'teacher' ? `${invite.display_name}, teacher of ${classes}${invite.subject ? ` (${invite.subject})` : ''} at ${invite.school_name}`
     : `${invite.display_name}, coordinator of ${invite.school_name}`;
   return say(ctx, `You are joining as:\n${who}\n\nIs that you?`, [[
     { text: "Yes, that's me", data: `link:${code}` },
@@ -45,7 +48,7 @@ export async function confirmLink(ctx: Ctx, code: string) {
     if (await alreadyLinkedBy(ctx.db, code, ctx.p.user.id)) return say(ctx, ALREADY_LINKED, [openApp(ctx.publicUrl)]);
     return say(ctx, BAD_CODE);
   }
-  const { invite } = r;
+  const { invite, sections } = r;
   const name = invite.display_name.split(' ')[0];
   // Linking moves the chat to the new role. If there was another one, say so, or the next
   // message is read as the wrong person's.
@@ -61,7 +64,7 @@ export async function confirmLink(ctx: Ctx, code: string) {
     );
   }
   if (invite.kind === 'teacher') {
-    return say(ctx, `Welcome, ${invite.display_name} 👋 You can now assign work to ${invite.class_name}. Just type it, for example:\n${teacherExample(invite.class_name ?? undefined)}${moved}`, [openApp(ctx.publicUrl)]);
+    return say(ctx, `Welcome, ${invite.display_name} 👋 You can now assign work to ${sections.length ? [...sections].sort().join(' and ') : invite.class_name}. Just type it, for example:\n${teacherExample(invite.class_name ?? undefined)}${moved}`, [openApp(ctx.publicUrl)]);
   }
   return say(ctx, `Welcome, ${invite.display_name} 👋 Send /today to see how each class is doing, or open the app to add classes, teachers and students.${moved}`, [openApp(ctx.publicUrl)]);
 }

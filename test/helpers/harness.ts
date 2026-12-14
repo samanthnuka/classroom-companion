@@ -251,6 +251,10 @@ export class World {
   }
 
   async join(who: Who) {
+    // A teacher's codes made together open with any of them: the second section's link is used when the first joins.
+    const person = this.people[who];
+    const open = (await listOpenInvites(this.env.DB)).some((i) => i.name === person.invite && (!person.class || i.class === person.class));
+    if (!open && person.class && await this.env.DB.prepare(`SELECT 1 FROM invites WHERE kind = 'teacher' AND display_name = ? AND used_at IS NOT NULL`).bind(person.invite).first()) return null;
     await this.say(who, `/start ${await this.code(who)}`);
     return this.press(who, 'Yes');
   }

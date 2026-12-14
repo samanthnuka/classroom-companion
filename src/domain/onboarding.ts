@@ -72,6 +72,22 @@ export async function findInvite(db: D1Database, code: string): Promise<InviteVi
   return i;
 }
 
+/**
+ * One link for a teacher: the codes made together for the same person and subject (one per section) open with
+ * whichever is tapped, so a teacher of two sections joins once. Other sections, other subjects and other people
+ * stay as they were.
+ */
+export async function teacherSections(db: D1Database, invite: Invite): Promise<{ code: string; classId: number | null; className: string | null }[]> {
+  if (invite.kind !== 'teacher') return [];
+  return many(
+    db,
+    `SELECT i.code, i.class_id AS classId, c.name AS className FROM invites i LEFT JOIN classes c ON c.id = i.class_id
+      WHERE i.school_id = ? AND i.kind = 'teacher' AND i.display_name = ? AND lower(IFNULL(i.subject, '')) = lower(?)
+        AND i.code <> ? AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ? ORDER BY c.name`,
+    invite.school_id, invite.display_name, invite.subject ?? '', invite.code, nowIso(),
+  );
+}
+
 export async function tooManyBadCodes(db: D1Database, userId: number): Promise<boolean> {
   const r = await one<{ n: number }>(
     db, `SELECT COUNT(*) AS n FROM events WHERE actor_user_id = ? AND type = 'invite_failed' AND created_at > ?`,
@@ -96,11 +112,12 @@ export async function alreadyLinkedBy(db: D1Database, code: string, userId: numb
   return !!held;
 }
 
-export type RedeemResult = { ok: true; invite: InviteView } | { ok: false; reason: 'invalid' | 'already_linked' };
+export type RedeemResult = { ok: true; invite: InviteView; sections: string[] } | { ok: false; reason: 'invalid' | 'already_linked' };
 
 export async function redeemInvite(db: D1Database, code: string, userId: number): Promise<RedeemResult> {
   const invite = await findInvite(db, code);
   if (!invite) return { ok: false, reason: 'invalid' };
+  const sections: string[] = [];
 
   if (invite.kind === 'student') {
     const s = await one<{ user_id: number | null }>(db, 'SELECT user_id FROM students WHERE id = ?', invite.student_id);
@@ -117,22 +134,31 @@ export async function redeemInvite(db: D1Database, code: string, userId: number)
     await run(db, `UPDATE users SET acting_as = ? WHERE id = ?`, `student:${invite.student_id}`, userId);
     await backfillStudent(db, invite.student_id!);
   } else {
-    // A teacher of this subject joining the section ends any cover for it, before they take their place.
-    if (invite.kind === 'teacher' && invite.class_id) await endCovers(db, invite.class_id, invite.subject, { how: 'joined', name: invite.display_name });
-    await run(
-      db,
-      `INSERT OR IGNORE INTO staff (school_id, user_id, role, class_id, subject, display_name, created_at) VALUES (?,?,?,?,?,?,?)`,
-      invite.school_id, userId, invite.kind, invite.class_id, invite.subject, invite.display_name, nowIso(),
-    );
+    // A teacher's codes made together are one: every section waiting for the same person and subject joins at once.
+    const more = [];
+    for (const o of await teacherSections(db, invite)) {
+      if (await run(db, `UPDATE invites SET used_at = ?, used_by = ? WHERE code = ? AND used_at IS NULL`, nowIso(), userId, o.code)) more.push(o);
+    }
+    const grants = [{ classId: invite.class_id, className: invite.class_name }, ...more.map((o) => ({ classId: o.classId, className: o.className }))];
+    sections.push(...grants.map((g) => g.className).filter((n): n is string => !!n));
+    for (const g of grants) {
+      // A teacher of this subject joining the section ends any cover for it, before they take their place.
+      if (invite.kind === 'teacher' && g.classId) await endCovers(db, g.classId, invite.subject, { how: 'joined', name: invite.display_name });
+      await run(
+        db,
+        `INSERT OR IGNORE INTO staff (school_id, user_id, role, class_id, subject, display_name, created_at) VALUES (?,?,?,?,?,?,?)`,
+        invite.school_id, userId, invite.kind, g.classId, invite.subject, invite.display_name, nowIso(),
+      );
+    }
     await run(db, `UPDATE users SET acting_as = 'staff' WHERE id = ?`, userId);
     // Alerts that waited for this subject have someone to go to now.
-    if (invite.kind === 'teacher' && invite.class_id && invite.subject) await releaseAlerts(db, invite.class_id, invite.subject).run();
+    for (const g of grants) if (invite.kind === 'teacher' && g.classId && invite.subject) await releaseAlerts(db, g.classId, invite.subject).run();
   }
   await record(db, {
     type: `${invite.kind}_linked`, schoolId: invite.school_id, classId: invite.class_id,
     studentId: invite.student_id, actorUserId: userId, detail: invite.display_name,
   });
-  return { ok: true, invite };
+  return { ok: true, invite, sections };
 }
 
 export async function createClass(db: D1Database, schoolId: number, name: string): Promise<number | null> {

@@ -200,7 +200,7 @@ describe('the coordinator corrects a teacher’s name', () => {
     expect(waiting.filter(([, subject]: string[]) => subject === 'Art')).toEqual([['Sunita Verma', 'Art', '8A'], ['Sunita Verma', 'Art', '8B']]);
     expect(waiting.filter(([, subject]: string[]) => subject !== 'Art').map(([name]: string[]) => name)).toEqual(['Vikram Das', 'Kavita Joshi', 'Pooja Mishra', 'Pooja Mishra']);
     const [card] = await w.say('stranger', `/start ${second.code}`);
-    expect(card.text).toContain('Sunita Verma, teacher of 8B (Art)');
+    expect(card.text).toContain('Sunita Verma, teacher of 8A and 8B (Art)');
     expect(await renamedEvents(w, 'teacher_renamed')).toBe(1);
   });
 

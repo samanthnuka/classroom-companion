@@ -2004,12 +2004,25 @@ function studentsTab(data) {
   return [add, h('div', { class: 'card', style: 'margin-top:14px' }, search, filters, list)];
 }
 
+// A teacher's codes made together (one per section) open with any of them, so the screen shows one link for each person and subject.
+function oneLink(invites) {
+  const groups = new Map();
+  for (const i of invites) {
+    const key = `${i.name ?? ''}|${(i.subject ?? '').toLowerCase()}`;
+    const g = groups.get(key) ?? { ...i, className: '', codes: [] };
+    g.codes.push(i.code);
+    g.className = [g.className, i.className].filter(Boolean).sort().join(' and ');
+    groups.set(key, g);
+  }
+  return [...groups.values()];
+}
+
 // -- teachers --
 function teachersTab(data) {
   const { classes } = data;
   const sections = (t) => t.grants.map((g) => chip(`${when(g)}${g.cover ? ' · covering' : ''}`, g.cover ? 'amber' : 'blue'));
   const handOver = (title, invites) => {
-    peopleUi.notice = { title, lines: invites.map((i) => ({ label: `${i.subject ?? ''} ${i.className}`.trim(), code: i.code, link: i.link })) };
+    peopleUi.notice = { title, lines: oneLink(invites).map((i) => ({ label: `${i.subject ?? ''} ${i.className}`.trim(), code: i.code, link: i.link })) };
     peopleUi.open = null;
     peopleUi.act = null;
     return show();
@@ -2129,7 +2142,7 @@ function teachersTab(data) {
       h('div', { class: 'muted small' }, [i.subject, i.className, i.code].filter(Boolean).join(' · ')),
       h('div', { class: 'quick' }, button('Copy invite link', () => copy(i.link), 'ghost sm'),
         button('Rename', () => { peopleUi.open = renaming ? null : key; peopleUi.act = renaming ? null : 'rename'; show(); }, `ghost sm${renaming ? ' on' : ''}`),
-        confirmButton('Cancel', 'Tap again to cancel', async () => { await api(`/coordinator/invites/${i.code}/revoke`, { method: 'POST', body: {} }); toast('Invite cancelled'); return show(); }, 'ghost sm')),
+        confirmButton('Cancel', 'Tap again to cancel', async () => { for (const code of i.codes) await api(`/coordinator/invites/${code}/revoke`, { method: 'POST', body: {} }); toast('Invite cancelled'); return show(); }, 'ghost sm')),
       renaming ? h('div', { class: 'panel' }, renameForm(i.name, async (name) => {
         const r = await api(`/coordinator/invites/${i.code}/rename`, { method: 'POST', body: { name } });
         peopleUi.open = null;
@@ -2140,7 +2153,7 @@ function teachersTab(data) {
       }, `Every code waiting for ${firstName(i.name)} changes with it. Whoever has the link sees the new name when they join.`)) : null);
   };
 
-  // A new teacher: one code per section, redeemed in the bot like any other invite.
+  // A new teacher: one link for all the sections chosen, redeemed in the bot like any other invite.
   const name = h('input', { placeholder: 'Teacher’s full name', maxLength: 80 });
   const subject = h('input', { placeholder: 'Subject, e.g. Maths', maxLength: 40 });
   const picked = new Set();
@@ -2148,7 +2161,7 @@ function teachersTab(data) {
   const addCard = h('div', { class: 'card' }, h('h3', null, 'Add a teacher'),
     h('label', null, 'Name'), name, h('label', null, 'Subject'), subject,
     h('label', null, 'Sections'), h('div', { class: 'checks' }, boxes),
-    h('div', { class: 'actions' }, button('Create codes', async () => {
+    h('div', { class: 'actions' }, button('Create invite', async () => {
       if (!name.value.trim() || !subject.value.trim()) throw new Error('Write the name and the subject.');
       if (!picked.size) throw new Error('Choose at least one section.');
       const r = await api(`/coordinator/schools/${hatId()}/teachers`, { method: 'POST', body: { name: name.value, subject: subject.value, classIds: [...picked] } });
@@ -2160,7 +2173,7 @@ function teachersTab(data) {
     sectionTitle('Teachers', data.teachers.length || null),
     data.teachers.length ? h('div', { class: 'cards' }, data.teachers.map(card)) : h('div', { class: 'card' }, emptyState('🧑‍🏫', 'No teacher has joined yet.')),
     data.inactiveTeachers.length ? [sectionTitle('Inactive teachers', data.inactiveTeachers.length), h('div', { class: 'cards' }, data.inactiveTeachers.map(inactiveCard))] : null,
-    data.teacherInvites.length ? [sectionTitle('🔑 Invites not used yet', data.teacherInvites.length), h('div', { class: 'card' }, data.teacherInvites.map(invitedRow))] : null,
+    data.teacherInvites.length ? [sectionTitle('🔑 Invites not used yet', oneLink(data.teacherInvites).length), h('div', { class: 'card' }, oneLink(data.teacherInvites).map(invitedRow))] : null,
     h('div', { style: 'margin-top:14px' }, addCard),
   ];
 }

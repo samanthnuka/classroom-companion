@@ -14,7 +14,7 @@ describe('minimum live scenario', () => {
     // 1. A teacher and two students of 8B; one links, one has not yet.
     await w.join('anita');
     const welcome = await w.join('aarav');
-    expect(welcome[0].text).toContain('Welcome, Aarav'); // roster name, not the phone owner's
+    expect(welcome![0].text).toContain('Welcome, Aarav'); // roster name, not the phone owner's
 
     // 2. Relative deadline, confirmed before anything is sent, then changed.
     const draft = await w.say('anita', TASK);

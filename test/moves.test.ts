@@ -198,10 +198,7 @@ describe('who is told', () => {
 
   it('a teacher of both sections is told once', async () => {
     const w = await week();
-    await w.join('farah'); // English in 8B (and 8A, with the second code)
-    const code8A = (await w.rows<{ code: string }>(`SELECT i.code FROM invites i JOIN classes c ON c.id = i.class_id WHERE i.display_name = 'Farah Khan' AND c.name = '8A' AND i.used_at IS NULL`))[0].code;
-    await w.say('farah', `/start ${code8A}`);
-    await w.press('farah', 'Yes');
+    await w.join('farah'); // English in 8B and 8A: the codes made together open with one tap
     await moveKabir(w);
     const m = said(w, 'farah', 'Kabir Nair');
     expect(m).toHaveLength(1);

@@ -743,3 +743,25 @@ describe('the coordinator corrects a name from the page', () => {
     expect(problems).toEqual([]);
   });
 });
+
+describe('the coordinator: a teacher of two sections has one invite', () => {
+  it('shows one row and one link for Ramesh, naming both sections, and Cancel takes away both codes', async () => {
+    const w = await busySchool();
+    const ids = (await w.rows<{ id: number }>(`SELECT id FROM classes WHERE school_id = 1 ORDER BY name`)).map((c) => c.id);
+    expect((await w.api<any>('meera', '/coordinator/schools/1/teachers', { name: 'Ramesh', subject: 'Social', classIds: ids }, 'POST')).status).toBe(200);
+    await mount(w, 'meera');
+    await goTab('people');
+    click($$('#view .seg button').find((b) => text(b) === 'Teachers'), 'Teachers');
+    await idle();
+    const tap = async (label: string, root: El) => { click(find('button', label, root), label); await idle(); };
+    const rows = () => $$('#view .prow').filter((r) => text(r.firstChild as El) === 'Ramesh');
+    expect(rows()).toHaveLength(1);
+    expect(text(rows()[0])).toContain('Social · 8A and 8B');
+    expect($$('button', rows()[0]).filter((b) => text(b) === 'Copy invite link')).toHaveLength(1);
+    await tap('Cancel', rows()[0]);
+    await tap('Tap again to cancel', rows()[0]);
+    await idle();
+    expect(rows()).toHaveLength(0);
+    expect((await w.rows(`SELECT 1 FROM invites WHERE display_name = 'Ramesh' AND revoked_at IS NULL`)).length).toBe(0);
+  });
+});

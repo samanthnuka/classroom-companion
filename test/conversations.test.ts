@@ -77,6 +77,8 @@ async function school() {
 
   const join = async (who: Who, name: string, typed = false) => {
     for (const invite of (await listOpenInvites(w.env.DB)).filter((i) => i.name === name && i.school === 'Greenfield Public School')) {
+      // A teacher's codes made together are one: joining with the first has used the others.
+      if (!(await listOpenInvites(w.env.DB)).some((i) => i.code === invite.code)) continue;
       await say(who, 'joining', typed ? invite.code : `/start ${invite.code}`, /Is that you\?/);
       await press(who, 'joining', 'Yes', /Welcome/);
     }
