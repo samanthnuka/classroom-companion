@@ -2211,6 +2211,16 @@ function languageCheckCard() {
       let passed = 0;
       for (;;) {
         const r = await api(`/coordinator/schools/${hatId()}/language-check`, { method: 'POST', body: { from: done } });
+        // A whole group the AI did not answer means it is not answering at all, most often because its free daily allowance is
+        // used up. Going on would repeat that for the rest of the set (and log every one), so stop and say so.
+        if (r.results.length && r.results.every((x) => x.unavailable)) {
+          out.textContent = [
+            done ? `${passed} of ${done} passed before the AI stopped answering.` : null,
+            'The AI is not answering, so the check has stopped. Most often its free daily allowance is used up. Nothing is broken: teachers get the form and students get buttons until it is back. Try again later.',
+            ...failed,
+          ].filter(Boolean).join('\n');
+          return;
+        }
         done += r.results.length;
         for (const x of r.results) { if (x.wrong.length) failed.push(`✘ ${x.id}: ${x.wrong.join('; ')}`); else passed++; }
         const running = r.results.length && done < r.total;

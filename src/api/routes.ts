@@ -1202,7 +1202,8 @@ api.post('/coordinator/schools/:id/language-check', async (c) => {
   const { from } = await body(c, z.object({ from: z.number().int().min(0) }));
   const results = await Promise.all(CASES.slice(from, from + 5).map((x) => runCase(c.env, x, { actorUserId: p.user.id, schoolId })));
   log('language_check', { from, passed: results.filter((r) => !r.wrong.length).length, of: results.length });
-  return c.json({ total: CASES.length, results: results.map(({ id, group, wrong }) => ({ id, group, wrong })) });
+  // `unavailable` tells the page the model did not answer, as against answering wrongly, so it can stop and say so.
+  return c.json({ total: CASES.length, results: results.map(({ id, group, wrong, unavailable }) => ({ id, group, wrong, unavailable })) });
 });
 
 // ================================= demo ==================================

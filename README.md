@@ -636,6 +636,8 @@ week's, as in English, and "aaj" keeps today.
   said on each miss. A run of chosen messages never fails on its score.
 - In the running app (with `DEMO_MODE` on), coordinator → Health → **Check language understanding**
   runs the same 89 messages against whatever model is live, including Cloudflare's built-in one, five at a time.
+  If the AI does not answer a whole group of five, most often because the free daily allowance is used up, the check
+  stops there and says so, instead of going on to fail all 89 and log every one.
   On `gpt-oss-120b` (11 December 2026, when the set had 38 messages) it scored 26 of the first 30, then 28 and 30
   after the misses were fixed, and 38 of 38 on the last run that evening. Model output varies, so a later run can
   differ.

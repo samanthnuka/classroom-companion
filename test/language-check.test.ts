@@ -37,7 +37,7 @@ describe('language check', () => {
       ? { intent: 'create_assignment', confidence: 0.95, title: 'Exercise 4.2', instructions: 'Do questions 1 to 8. Skip q8 if you did the extra sheet.', deadline: { type: 'relative', days: 2 } }
       : { intent: 'other', confidence: 0.2 };
     const { body } = await check('meera', 0);
-    expect(body.results[0]).toEqual({ id: first.id, group: 'teacher', wrong: [] });
+    expect(body.results[0]).toEqual({ id: first.id, group: 'teacher', wrong: [], unavailable: false });
     expect(body.results[1].wrong[0]).toContain('intent other, wanted change_assignment');
   });
 
@@ -47,6 +47,16 @@ describe('language check', () => {
     const { status, body } = await check('meera', 0);
     expect(status).toBe(200);
     expect(body.results.map((r: any) => r.wrong)).toEqual(Array(5).fill(['model call failed: unavailable']));
+    // The page tells "the AI did not answer" from "the AI answered wrongly" by this flag.
+    expect(body.results.every((r: any) => r.unavailable === true)).toBe(true);
+  });
+
+  it('does not call a wrong answer an outage', async () => {
+    const { w, check } = await school();
+    w.model = () => ({ intent: 'other', confidence: 0.2 });
+    const { body } = await check('meera', 0);
+    expect(body.results.some((r: any) => r.wrong.length)).toBe(true);
+    expect(body.results.every((r: any) => r.unavailable === false)).toBe(true);
   });
 
   it('is for coordinators in demo mode only', async () => {

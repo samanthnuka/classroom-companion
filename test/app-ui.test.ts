@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { Window } from 'happy-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/index';
+import { CASES } from '../src/llm/golden';
 import { busySchool, TEACHERS } from './helpers/busy-school';
 import { MONDAY_10AM, PEOPLE, type World } from './helpers/harness';
 
@@ -64,6 +65,8 @@ async function mount(w: World, who: string) {
   vi.unstubAllGlobals();
   vi.stubGlobal('fetch', async (input: unknown, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : (input as Request).url;
+    // The Worker's own call to the model is the harness's to answer (its fake model); the page itself may only ask for /api/.
+    if (url.endsWith('/chat/completions')) return (w as any).fetch(input, init);
     if (!url.startsWith('/api/')) throw new Error(`The page asked for ${url}`);
     inflight++;
     try { return await app.request(url, init, w.env); } finally { inflight--; }
@@ -367,6 +370,53 @@ describe('the coordinator: class cards, the Students tab and a student’s recor
         await goBack();
       }
     }
+    expect(problems).toEqual([]);
+  });
+});
+
+// ------------------------------------------------- the coordinator's Health tab ---
+describe('the coordinator: Health → Check language understanding', () => {
+  const card = () => $$('#view .card').find((c) => text(c).startsWith('How well does the live AI read'));
+  const press = async () => { click(find('button', 'Check language understanding', card()), 'the check button'); await idle(); };
+
+  it('says so and stops after the first five when the AI does not answer at all', async () => {
+    const w = await busySchool();
+    await mount(w, 'meera');
+    await goTab('health');
+    w.model = () => ({ httpStatus: 503 });
+    const before = w.modelCalls.length;
+    await press();
+    expect(text(card())).toContain('The AI is not answering');
+    expect(text(card())).not.toContain('✘');
+    // Five messages, each tried twice. Going on through all 89 would be 178 refused calls and 178 failures in the log.
+    expect(w.modelCalls.length - before).toBeLessThanOrEqual(10);
+    expect(problems).toEqual([]);
+  });
+
+  it('keeps what it scored when the AI stops partway', async () => {
+    const w = await busySchool();
+    await mount(w, 'meera');
+    await goTab('health');
+    let answered = 0;
+    w.model = () => (answered++ < 5 ? { intent: 'other', confidence: 0.2 } : { httpStatus: 503 });
+    await press();
+    expect(text(card())).toMatch(/\d of 5 passed before the AI stopped answering/);
+    expect(text(card())).toContain('The AI is not answering');
+    expect(text(card())).toContain('✘'); // what the first five got wrong is still listed
+    expect(problems).toEqual([]);
+  });
+
+  it('goes through the whole set when the AI answers, even wrongly', async () => {
+    const w = await busySchool();
+    await mount(w, 'meera');
+    await goTab('health');
+    w.model = () => ({ intent: 'other', confidence: 0.2 });
+    const before = w.modelCalls.length;
+    await press();
+    expect(text(card())).toContain(`of ${CASES.length} passed`);
+    expect(text(card())).not.toContain('still running');
+    expect(text(card())).not.toContain('The AI is not answering');
+    expect(w.modelCalls.length - before).toBeGreaterThanOrEqual(CASES.length); // a reply that does not fit is asked for again
     expect(problems).toEqual([]);
   });
 });
