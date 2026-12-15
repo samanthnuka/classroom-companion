@@ -622,14 +622,18 @@ week's, as in English, and "aaj" keeps today.
   (Mon 21 Dec, 8:00 pm) but without the "next" flag, so the draft would not offer "I meant a week later". Neither fix
   touches that. Run again, the model left the flag off in 5 of 5 tries before the day's AI allowance ran out (the
   two earlier full runs both passed it), so the cause is not confirmed: it may be the model, or the new prompt line.
-  A run of that message with and without the line, after the allowance is back, would tell. Do not give the Worker an `LLM_API_KEY` for this: that would switch the app off its
+  A full run on 15 December passed all 89, including this message, but that is one run, so it is not a fix. Do not give the Worker an `LLM_API_KEY` for this: that would switch the app off its
   built-in model.
 - The free AI allowance is shared. Cloudflare's free plan gives the whole account 10,000 "neurons" a day, for the
   live app and these runs together. On 14 December, after several full runs and repeats, it ran out partway through a
   run: the log said HTTP 429 ("you have used up your daily free allocation"), and the messages after that read "model
-  call failed: unavailable". It comes back at 00:00 UTC (05:30 India time). While it is out the app does not break:
-  teachers get the form and students get buttons (Failure handling, below). Keep repeats small, and do not run the
-  set just before a demo.
+  call failed: unavailable". Cloudflare's documentation says the limits reset daily at 00:00 UTC (05:30 India time),
+  but that did not match what happened: the app and the runs stayed refused on 14 December and into the early hours
+  of 15 December, while the usage page showed 0 used that day. It answered again by 15 December, 14:16 India time (a
+  one-message run, then a full run of 89 of 89), so the time it comes back is not confirmed. If you need the AI at a set
+  time, test it first with a one-message run (**only** = `hi-aaj-shaam`, **repeat** = 1). While it is out the app does
+  not break: teachers get the form and students get buttons (Failure handling, below). Keep repeats small, and do not
+  run the set just before a demo.
 - A message that sometimes misses is measured, not judged on one run: Actions → Language check → Run workflow,
   with **only** = part of a message's id (several, separated by commas) and **repeat** = 10, or
   `npm run eval -- --only no-homework --repeat 10`. It prints how many times each message passed, and what the model
